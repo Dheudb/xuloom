@@ -17,7 +17,7 @@ test("Core rejects optional built-in RPC before routing but keeps extension name
     assert.throws(() => requireMethod(core, method), /Core/);
     assert.doesNotThrow(() => requireMethod({ id: "full", ...profiles.full }, method));
   }
-  for (const method of ["prompt", "config.get", "agents.cancel", "mcp.list", "custom_extension.invoke"]) assert.doesNotThrow(() => requireMethod(core, method));
+  for (const method of ["prompt", "config.get", "agents.cancel", "mcp.list", "media.read", "custom_extension.invoke"]) assert.doesNotThrow(() => requireMethod(core, method));
 });
 
 test("Core bootstrap uses separate configuration/data and leaves explicit test paths intact", () => {

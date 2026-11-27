@@ -211,6 +211,12 @@ print("isolated")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "isolated")
 
+    def test_basic_image_preview_is_not_blocked_as_media_generation(self):
+        from xuloom.editions import require_method
+        require_method("media.read", "core")
+        with self.assertRaises(ValueError):
+            require_method("media.models", "core")
+
     def test_engine_config_keeps_existing_positional_model_argument(self):
         self.assertEqual(EngineConfig("existing-model").model, "existing-model")
 

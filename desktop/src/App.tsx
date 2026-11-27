@@ -225,7 +225,7 @@ export default function App() {
     setGoalDialog(null);
     setExecutionDialog(false);
     setActivityQuery("");
-    if (activeId) window.xuloom.invoke("goal.get", { session: activeId }).then((goal) => update({ goal }, activeId)).catch(onError);
+    if (activeId && !CORE) window.xuloom.invoke("goal.get", { session: activeId }).then((goal) => update({ goal }, activeId)).catch(onError);
   }, [activeId]);
   useEffect(() => {
     input.current?.focus();

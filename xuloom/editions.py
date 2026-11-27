@@ -36,5 +36,6 @@ def configure_core():
 
 
 def require_method(method, value=None):
-    if any(method.startswith(prefix) for prefix in profile(value)["blockedRpcPrefixes"]):
+    selected = profile(value)
+    if method not in selected.get("allowedRpcMethods", ()) and any(method.startswith(prefix) for prefix in selected["blockedRpcPrefixes"]):
         raise ValueError("This capability is not included in Xuloom Core; use an explicit extension or the full edition")

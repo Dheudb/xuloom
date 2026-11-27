@@ -121,7 +121,7 @@ const pluginMethods = require("./plugin-methods.cjs").createPluginMethods({
   request: (method, params) => globalConfig().request(method, params), builtin: engineMethods,
 });
 const pluginMethod = pluginMethods.lookup;
-const remote = CORE ? { projects: () => [], issues: () => [], remoteId: () => false, handle: async () => ({ handled: false }) } : require("./remote-workspace.cjs").remoteWorkspaces({
+const remote = CORE ? { projects: () => [], issues: () => 0, remoteId: () => false, handle: async () => ({ handled: false }) } : require("./remote-workspace.cjs").remoteWorkspaces({
   settings, saveSettings, sessions, send, broadcast: broadcastCatalog, dispose: disposeSession, running,
   active: () => activeSessionId, activate: value => { activeSessionId = value; }, saveWorkspace,
   methods: engineMethods, config: globalConfig, admit: ensureCapacity,

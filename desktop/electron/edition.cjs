@@ -17,6 +17,7 @@ function initializeEdition(app) {
 }
 
 function requireMethod(product, method) {
+  if (product.allowedRpcMethods?.includes(method)) return;
   if (product.blockedRpcPrefixes.some(prefix => method.startsWith(prefix)) || product.id === "core" && ["computerUse.get", "computerUse.set", "agents.pipeline", "task.readiness", "browser.capture"].includes(method))
     throw new Error("This capability is not included in Xuloom Core");
 }

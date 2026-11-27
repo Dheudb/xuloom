@@ -66,6 +66,9 @@ const server = http.createServer((req, res) => {
     assert(catalog.agents.some(agent => agent.name === 'general-purpose'), JSON.stringify(catalog));
     assert(!toolNames.some(name => /media|scaling|ultra|pipeline/.test(name)), toolNames);
     assert.deepEqual(errors, []);
+    assert.equal(await page.locator('.global-notice, .error-notice, [role="alert"]').count(), 0, await page.locator('body').innerText());
+    await page.waitForFunction(() => document.body.innerText.includes('CORE_LOCAL_RESPONSE') && !document.querySelector('.send-button.stop'));
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     fs.mkdirSync(path.join(root, 'test-results'), { recursive: true });
     const png = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG().toString('base64'));
     fs.writeFileSync(path.join(root, 'test-results', process.env.XULOOM_TEST_EXECUTABLE ? 'core-installed.png' : 'core-source.png'), Buffer.from(png, 'base64'));
