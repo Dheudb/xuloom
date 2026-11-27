@@ -159,7 +159,7 @@ class MCPConfigStore:
         from xuloom.skills.registry import SkillRegistry
         defaults = {}
         root = self.path.resolve().parent
-        if root.name in {".xuloom"}:
+        if root.name in {".xuloom", ".xuloom-core"}:
             root = root.parent
         for skill in SkillRegistry(root).active():
             manifest = Path(skill["root"]) / "mcp_servers.json"

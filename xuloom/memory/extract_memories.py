@@ -18,6 +18,7 @@ import os
 from xuloom.core.storage import atomic_text, data_directory, migrate_user_file
 import time
 from pathlib import Path
+from xuloom.branding import CONFIG_DIRECTORY
 from typing import Optional
 
 EXTRACT_MEMORY_PROMPT = """\
@@ -76,7 +77,7 @@ class MemoryExtractor:
             ).hexdigest()[:16]
             home = str(Path.home())
             self._memory_dir = str(data_directory() / "memory/projects" / project_hash)
-            old = Path(home) / ".xuloom/projects" / project_hash / "memory"
+            old = Path(home) / CONFIG_DIRECTORY / "projects" / project_hash / "memory"
             if old.is_dir() and not old.is_symlink():
                 for child in old.glob("*.md"): migrate_user_file(child, Path(self._memory_dir) / child.name)
         return self._memory_dir

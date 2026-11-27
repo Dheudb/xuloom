@@ -108,7 +108,8 @@ def format_costs(amounts: Mapping[str, float]) -> str:
 
 
 def pricing_path(home: Optional[Path] = None) -> Path:
-    return Path(home or Path.home()) / ".xuloom" / "pricing.json"
+    from xuloom.branding import configuration_file
+    return configuration_file(home or Path.home(), "pricing.json")
 
 
 def load_prices(path: Optional[Path] = None) -> Dict[str, ModelPrice]:

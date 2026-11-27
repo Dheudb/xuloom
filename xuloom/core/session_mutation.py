@@ -8,7 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from xuloom.branding import configuration_file
+from xuloom.branding import CONFIG_DIRECTORY, configuration_file
 import re
 import stat
 import time
@@ -85,10 +85,10 @@ def _workspace(base, target, identity, seed=None):
     if not isinstance(inherited, dict):
         raise ValueError("Invalid workspace capability configuration")
     roots = {kind: list(dict.fromkeys(inherited.get(key, []) + [str(base / name / kind)
-        for name in (".xuloom", ".agents", ".claude") if (base / name / kind).is_dir()]))
+        for name in (CONFIG_DIRECTORY, ".agents", ".claude") if (base / name / kind).is_dir()]))
         for kind, key in (("skills", "skill_roots"), ("agents", "agent_roots"))}
     if settings.exists() or any(roots.values()):
-        files[".xuloom/capabilities.json"] = json.dumps({**inherited, "skill_roots": roots["skills"], "agent_roots": roots["agents"]}, ensure_ascii=False, indent=2)
+        files[CONFIG_DIRECTORY + "/capabilities.json"] = json.dumps({**inherited, "skill_roots": roots["skills"], "agent_roots": roots["agents"]}, ensure_ascii=False, indent=2)
     mcp = configuration_file(base, "mcp_servers.json")
     if mcp.is_file() and not mcp.is_symlink() and not getattr(mcp.lstat(), "st_file_attributes", 0) & 0x400:
         files[mcp.relative_to(base).as_posix()] = mcp.read_text(encoding="utf-8")

@@ -13,7 +13,7 @@ from xuloom.agents.builtin_agents import VERIFICATION_SYSTEM_PROMPT, VERIFICATIO
 VERIFICATION_THRESHOLD = 3
 
 _SKIP_PATTERNS = (
-    ".xuloom", ".xuloom", ".git", "__pycache__", "node_modules",
+    ".xuloom", ".xuloom-core", ".git", "__pycache__", "node_modules",
     ".egg-info", ".tox", ".mypy_cache",
 )
 

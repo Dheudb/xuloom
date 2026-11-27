@@ -20,6 +20,7 @@ class SandboxManager:
             ".git",
             self.sandbox_root,
             ".xuloom",
+            ".xuloom-core",
             "__pycache__",
             "node_modules",
             "venv",

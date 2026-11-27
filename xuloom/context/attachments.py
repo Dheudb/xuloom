@@ -110,7 +110,7 @@ class AttachmentCollector:
                 relative = os.path.relpath(abs_path, cwd)
             except ValueError:
                 relative = abs_path
-            if relative.replace("\\", "/").split("/")[0].lower() in {".xuloom", ".git", "mcp_servers.json"}:
+            if relative.replace("\\", "/").split("/")[0].lower() in {".xuloom", ".xuloom-core", ".git", "mcp_servers.json"}:
                 continue
             if inspected >= 10:
                 break

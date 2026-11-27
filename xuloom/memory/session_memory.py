@@ -10,6 +10,7 @@ import asyncio
 import copy
 from xuloom.core.storage import atomic_text, data_directory, migrate_user_file, IOPath
 from pathlib import Path
+from xuloom.branding import CONFIG_DIRECTORY
 from typing import Optional
 
 DEFAULT_SESSION_MEMORY_TEMPLATE = """\
@@ -120,7 +121,7 @@ class SessionMemoryManager:
             home = str(Path.home())
             session_dir = str(data_directory() / "memory/sessions" / self.session_id)
             IOPath(session_dir).mkdir(parents=True, exist_ok=True)
-            self._memory_path = str(migrate_user_file(Path(home) / ".xuloom/sessions" / self.session_id / "session-memory/summary.md", Path(session_dir) / "summary.md"))
+            self._memory_path = str(migrate_user_file(Path(home) / CONFIG_DIRECTORY / "sessions" / self.session_id / "session-memory/summary.md", Path(session_dir) / "summary.md"))
         return self._memory_path
 
     def record_tool_call(self):

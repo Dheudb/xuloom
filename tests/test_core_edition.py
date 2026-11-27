@@ -165,6 +165,52 @@ print("separate")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "separate")
 
+    def test_core_prices_memory_instructions_and_workspace_inheritance_are_separate(self):
+        result = self.run_core(code='''
+from xuloom.editions import configure_core
+configure_core()
+from pathlib import Path
+from xuloom.observability.cost import pricing_path
+from xuloom.context.context import ContextBuilder
+from xuloom.context.memory_files import MemoryFileManager
+from xuloom.memory.extract_memories import MemoryExtractor
+from xuloom.memory.session_memory import SessionMemoryManager
+from xuloom.features.plans import get_plans_directory
+from xuloom.core.session_mutation import _workspace
+from xuloom.core.storage import data_directory
+import hashlib,json,os
+home=Path.home(); cwd=Path.cwd()
+assert pricing_path().parent.name == ".xuloom-core"
+full = home / ".xuloom"
+full.mkdir()
+(full / "instructions.md").write_text("FULL_ONLY_SENTINEL")
+core = home / ".xuloom-core"
+core.mkdir()
+(core / "instructions.md").write_text("CORE_ONLY_SENTINEL")
+text = ContextBuilder(str(cwd))._load_project_instructions()
+assert "CORE_ONLY_SENTINEL" in text and "FULL_ONLY_SENTINEL" not in text
+project_hash = hashlib.sha256(os.path.abspath(cwd).encode()).hexdigest()[:16]
+old_project = full / "projects" / project_hash / "memory/MEMORY.md"
+old_project.parent.mkdir(parents=True);old_project.write_text("FULL_MEMORY")
+old_session = full / "sessions/owned/session-memory/summary.md"
+old_session.parent.mkdir(parents=True);old_session.write_text("FULL_SESSION")
+old_plan = full / "plans/full.md"
+old_plan.parent.mkdir();old_plan.write_text("FULL_PLAN")
+assert MemoryFileManager(str(cwd))._get_auto_memory_paths() == []
+assert not Path(MemoryExtractor(project_dir=str(cwd)).memory_dir).exists()
+assert not Path(SessionMemoryManager("owned").memory_path).exists()
+get_plans_directory()
+assert old_project.is_file() and old_session.is_file() and old_plan.is_file()
+assert not (data_directory() / "plans/full.md").exists()
+(cwd / ".xuloom-core/skills/example").mkdir(parents=True,exist_ok=True)
+spec = _workspace(cwd, cwd / "chat-owned", "owned")
+assert ".xuloom-core/capabilities.json" in spec["files"]
+assert ".xuloom/capabilities.json" not in spec["files"]
+print("isolated")
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "isolated")
+
     def test_engine_config_keeps_existing_positional_model_argument(self):
         self.assertEqual(EngineConfig("existing-model").model, "existing-model")
 

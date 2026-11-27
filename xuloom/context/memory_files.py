@@ -1,3 +1,4 @@
+from xuloom.branding import CONFIG_DIRECTORY
 import hashlib
 import os
 from pathlib import Path
@@ -23,7 +24,7 @@ class MemoryFileManager:
         ).hexdigest()[:16]
         from xuloom.core.storage import data_directory, migrate_user_file
         memory_dir = data_directory() / "memory/projects" / project_hash
-        old = Path(self.home) / ".xuloom/projects" / project_hash / "memory"
+        old = Path(self.home) / CONFIG_DIRECTORY / "projects" / project_hash / "memory"
         if old.is_dir() and not old.is_symlink():
             for child in old.glob("*.md"): migrate_user_file(child, memory_dir / child.name)
         if not memory_dir.is_dir():

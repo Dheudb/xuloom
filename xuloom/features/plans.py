@@ -1,6 +1,7 @@
 import os
 import hashlib
 from xuloom.core.storage import data_directory, migrate_user_file
+from xuloom.branding import CONFIG_DIRECTORY
 
 
 def _make_plan_slug(session_id: str) -> str:
@@ -12,7 +13,7 @@ def _make_plan_slug(session_id: str) -> str:
 def get_plans_directory() -> str:
     """Return the directory where plan files are stored."""
     target = data_directory() / "plans"
-    legacy = os.path.join(os.path.expanduser("~"), ".xuloom", "plans")
+    legacy = os.path.join(os.path.expanduser("~"), CONFIG_DIRECTORY, "plans")
     if os.path.isdir(legacy) and not os.path.islink(legacy):
         for name in os.listdir(legacy):
             if name.endswith(".md"): migrate_user_file(os.path.join(legacy, name), target / name)
