@@ -1,5 +1,7 @@
 # Xuloom
 
+
+[Xuloom Core: minimal harness edition](docs/core.md)
 An open-source agent harness for developers: a Python engine you can embed in your own programs. It handles model calls, tool execution, permissions, subagents, context compaction, session persistence and interruption recovery. A desktop workbench and a CLI run on the same engine.
 
 [中文](README.md) · [Getting started](docs/en/getting-started.md) · [Extending](docs/en/extending.md) · [All docs](docs/README.md) (Chinese) · [Capabilities](docs/current-capabilities.md) · [Changelog](CHANGELOG.md) · [Windows desktop download](https://github.com/Dheudb/xuloom/releases)

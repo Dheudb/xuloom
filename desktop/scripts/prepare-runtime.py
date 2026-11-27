@@ -33,7 +33,7 @@ def main():
     base = Path(sys.base_prefix)
     if not (base / "python.exe").is_file() or not (base / "Lib" / "os.py").is_file():
         raise SystemExit("Use a standard Windows CPython installation to build the bundled runtime.")
-    inputs = [ROOT / "setup.py", ROOT / "pyproject.toml", Path(__file__), Path(__file__).with_name('package_content.py'), Path(__file__).with_name('bundled_search.py')] + sorted((ROOT / "xuloom").rglob("*.py"))
+    inputs = [ROOT / "setup.py", ROOT / "pyproject.toml", ROOT / "xuloom/editions.json", Path(__file__), Path(__file__).with_name('package_content.py'), Path(__file__).with_name('bundled_search.py')] + sorted((ROOT / "xuloom").rglob("*.py"))
     inputs += sorted((ROOT / "xuloom" / "skills" / "builtin").rglob("*.md"))
     fingerprint = hashlib.sha256(sys.version.encode() + b"".join(path.relative_to(ROOT).as_posix().encode() + path.read_bytes() for path in inputs)).hexdigest()
     manifest = RUNTIME / "xuloom-runtime.json"

@@ -13,7 +13,9 @@ from xuloom.core.reasoning import EFFORTS
 from xuloom.core.session import SessionManager
 from xuloom.core.session_lock import SessionBusyError, SessionConflictError
 from xuloom.cli_commands import BUILTIN_COMMANDS, mark_command_failed, plugin_commands
-from xuloom.features import goals, schedules
+from xuloom.editions import edition, profile
+if edition() != "core":
+    from xuloom.features import goals, schedules
 from xuloom.security.permissions import ApprovalPolicy
 
 EXIT_CODES = {"completed": 0, "cancelled": 130, "session_busy": 4, "session_conflict": 4, "persistence_error": 5, "remote_disconnected": 9,
@@ -21,10 +23,11 @@ EXIT_CODES = {"completed": 0, "cancelled": 130, "session_busy": 4, "session_conf
 
 
 def parser():
-    p = argparse.ArgumentParser(prog="xuloom", description="Non-interactive tasks, persisted goals and timed messages")
+    p = argparse.ArgumentParser(prog=profile()["command"], description="Model, tools, sessions and extensions" if edition() == "core" else "Non-interactive tasks, persisted goals and timed messages")
     sub = p.add_subparsers(dest="command", required=True)
-    from xuloom.scaling.cli import add_parser as add_scaling_parser
-    add_scaling_parser(sub)
+    if edition() != "core":
+        from xuloom.scaling.cli import add_parser as add_scaling_parser
+        add_scaling_parser(sub)
     context = sub.add_parser("context", help="Inspect context or explicitly compact an existing session")
     context.add_argument("action", choices=("status", "compact"), nargs="?", default="status")
     context.add_argument("--session", required=True)
@@ -90,9 +93,12 @@ def parser():
     mode = link.add_mutually_exclusive_group(required=True)
     mode.add_argument("--session")
     mode.add_argument("--resolve", metavar="URL")
-    link.add_argument("--remote", metavar="CONNECTION_ID", help="Verify an existing SSH session and create its link")
+    if edition() != "core":
+        link.add_argument("--remote", metavar="CONNECTION_ID", help="Verify an existing SSH session and create its link")
     link.add_argument("--json", action="store_true")
     for name in ("exec", "goal", "schedule", "pipeline"):
+        if name in profile()["disabledCommands"]:
+            continue
         item = sub.add_parser(name)
         item.add_argument("--cwd", default=os.getcwd())
         item.add_argument("--session", help="Existing session ID; required for resume/control or scheduling an existing conversation")
@@ -101,7 +107,7 @@ def parser():
         item.add_argument("--skill", action="append", default=[])
         item.add_argument("--sandbox", choices=("host", "workspace"), default=None,
                           help="OS execution isolation, separate from approvals; workspace fails closed if unavailable")
-        item.add_argument("--collaboration", choices=("solo", "auto", "ultra"), default=None,
+        item.add_argument("--collaboration", choices=profile()["collaborationModes"], default=None,
                           help="Delegation policy, independent of reasoning and permissions; resume keeps the saved mode unless supplied")
         item.add_argument("--effort", choices=("default", *EFFORTS), help="Model reasoning effort, independent of collaboration")
         item.add_argument("--thinking", choices=("default", "enabled", "disabled"), help="Requires the model's declared Thinking parameter format")
@@ -148,8 +154,9 @@ def parser():
     serve.add_argument("--permission", choices=("ask", "full"), default="ask",
                        help="Default for new sessions; ask sends approval requests to the client")
     serve.add_argument("--approval-timeout", type=float, default=600.0, help="Seconds before an unanswered approval is denied")
-    from xuloom.remote.cli import add_parser as add_remote_parser
-    add_remote_parser(sub)
+    if edition() != "core":
+        from xuloom.remote.cli import add_parser as add_remote_parser
+        add_remote_parser(sub)
     for name, (configure, _, help_text) in plugin_commands().items():
         if name in sub.choices:  # built-in commands always win
             continue
@@ -308,6 +315,8 @@ async def run_server_command(args):
 
 
 async def dispatch(args, emit):
+    if args.command in profile()["disabledCommands"]:
+        raise ValueError("This command is not included in Xuloom Core")
     if args.command == "scaling":
         from xuloom.scaling.cli import dispatch as scaling_dispatch
         return await scaling_dispatch(args, emit)

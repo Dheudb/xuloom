@@ -7,8 +7,12 @@ import os
 from pathlib import Path
 import tempfile
 
-OWNER = "xuloom-cli-v1"
-HEADER = "@echo off\r\nrem Xuloom user CLI launcher v1\r\n"
+_marker = Path(__file__).with_name("edition.json")
+CORE = _marker.is_file() and json.loads(_marker.read_text(encoding="utf-8")).get("edition") == "core"
+COMMAND = "xuloom-core" if CORE else "xuloom"
+PRODUCT = "XuloomCore" if CORE else "Xuloom"
+OWNER = "xuloom-core-cli-v1" if CORE else "xuloom-cli-v1"
+HEADER = "@echo off\r\nrem " + PRODUCT + " user CLI launcher v1\r\n"
 
 
 def launcher(python):
@@ -21,7 +25,7 @@ def launcher(python):
             + f'if not exist "{target}" (\r\n'
             + '  echo Xuloom runtime not found. Run Install-CLI.cmd from the extracted application. 1>&2\r\n'
             + '  set "_xuloom_exit=1"\r\n  goto xuloom_done\r\n)\r\n'
-            + f'"{target}" -I -X utf8 -m xuloom %*\r\n'
+            + f'"{target}" -I -X utf8 -m ' + ('xuloom.core_entry' if CORE else 'xuloom') + ' %*\r\n'
             + 'set "_xuloom_exit=%errorlevel%"\r\n:xuloom_done\r\n'
             + 'if defined _xuloom_old_cp chcp %_xuloom_old_cp% >nul\r\n'
             + 'exit /b %_xuloom_exit%\r\n').encode("utf-8")
@@ -92,7 +96,7 @@ def atomic_write(path, content):
 
 
 def owned_state(directory):
-    command, state = directory / "xuloom.cmd", directory / "cli-install.json"
+    command, state = directory / (COMMAND + ".cmd"), directory / "cli-install.json"
     if command.is_symlink() or state.is_symlink():
         raise ValueError("Refusing linked CLI files")
     if not command.exists() and not state.exists():
@@ -115,7 +119,7 @@ def install(package, directory):
     if directory.is_symlink():
         raise ValueError("Refusing a linked CLI directory")
     python = package / "resources/python/python.exe"
-    if not (package / "Xuloom.exe").is_file() or not python.is_file():
+    if not (package / (PRODUCT + ".exe")).is_file() or not python.is_file():
         raise ValueError("Extract the complete Windows application before installing the CLI")
     previous = owned_state(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -125,7 +129,7 @@ def install(package, directory):
     state = {"owner": OWNER, "python": str(python), "sha256": hashlib.sha256(content).hexdigest(),
              "addedPath": added or bool(previous and previous["addedPath"]),
              "pathExisted": previous["pathExisted"] if previous else snapshot["exists"]}
-    files = {directory / "xuloom.cmd": content,
+    files = {directory / (COMMAND + ".cmd"): content,
              directory / "cli-install.json": (json.dumps(state, indent=2) + "\n").encode("utf-8")}
     before = {path: path.read_bytes() if path.exists() else None for path in files}
     try:
@@ -141,7 +145,7 @@ def install(package, directory):
                 atomic_write(path, data)
         raise
     notify_environment()
-    return {"installed": True, "command": str(directory / "xuloom.cmd"), "python": str(python), "restartTerminal": True}
+    return {"installed": True, "command": str(directory / (COMMAND + ".cmd")), "python": str(python), "restartTerminal": True}
 
 
 def uninstall(directory):
@@ -155,7 +159,7 @@ def uninstall(directory):
     if state["addedPath"]:
         value = remove_path(snapshot["value"], str(directory))
         write_user_path({**snapshot, "value": value, "exists": bool(value) or state["pathExisted"]})
-    for name in ("xuloom.cmd", "cli-install.json"):
+    for name in (COMMAND + ".cmd", "cli-install.json"):
         (directory / name).unlink(missing_ok=True)
     notify_environment()
     return {"installed": False, "configurationPreserved": True}
@@ -169,13 +173,13 @@ def main():
     if os.name != "nt":
         parser.error("This installer is for the Windows desktop package")
     base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
-    directory = args.bin_dir or base / "Xuloom/bin"
+    directory = args.bin_dir or base / PRODUCT / "bin"
     try:
         result = uninstall(directory) if args.uninstall else install(Path(__file__).resolve().parent, directory)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Xuloom CLI: {error}\n")
     print(json.dumps(result))
-    print("Close and reopen your terminal to refresh PATH. Then run: xuloom --help")
+    print("Close and reopen your terminal to refresh PATH. Then run: " + COMMAND + " --help")
 
 
 if __name__ == "__main__":

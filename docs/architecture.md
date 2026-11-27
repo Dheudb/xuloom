@@ -78,3 +78,7 @@ CLI 直接使用 QueryEngine。Windows 便携包通过内置 Python 的隔离模
 | `desktop/test-results/` | 隐藏窗口验收截图与测试记录 |
 
 模型配置、会话和构建产物均不进入源码版本控制。
+
+## 产品边界
+
+Core 与 Full 共享 QueryEngine；`xuloom/editions.json` 是 CLI、引擎和 Electron 的默认能力清单。Core 的入口先选择独立路径，工具按清单延迟加载，前端构建排除高级页面；插件仍通过同一公开接口显式扩展。详见 [Core](core.md)。

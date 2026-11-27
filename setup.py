@@ -3,7 +3,7 @@ from pathlib import Path
 
 setup(
     name="xuloom",
-    version="0.2.15",
+    version="0.2.16",
     description="Xuloom — General-purpose Agent framework for desktop and CLI",
     long_description=Path(__file__).with_name("README.md").read_text(encoding="utf-8"),
     long_description_content_type="text/markdown",
@@ -30,7 +30,7 @@ setup(
     ],
     keywords=["agent", "llm", "harness", "tool-use", "anthropic", "openai"],
     packages=find_packages(include=["xuloom", "xuloom.*"]),
-    package_data={"xuloom": ["py.typed"], "xuloom.skills": ["builtin/*/SKILL.md", "builtin/*/agents/*.md"]},
+    package_data={"xuloom": ["py.typed", "editions.json"], "xuloom.skills": ["builtin/*/SKILL.md", "builtin/*/agents/*.md"]},
     python_requires=">=3.10",
     install_requires=[
         "anthropic>=0.40.0",
@@ -50,6 +50,7 @@ setup(
     entry_points={
         "console_scripts": [
             "xuloom=xuloom.main:main",
+            "xuloom-core=xuloom.core_entry:main",
         ],
     },
     extras_require={

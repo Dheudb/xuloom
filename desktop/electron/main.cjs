@@ -1,4 +1,6 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, protocol, nativeImage, clipboard, Notification } = require("electron");
+const { initializeEdition, requireMethod } = require("./edition.cjs");
+const product = initializeEdition(app), CORE = product.id === "core";
 const fs = require("node:fs");
 const path = require("node:path");
 const { SessionCatalog, projectKey, sessionKey } = require("./catalog.cjs");
@@ -14,10 +16,10 @@ protocol.registerSchemesAsPrivileged([{ scheme: PREVIEW_SCHEME, privileges: { st
   { scheme: MEDIA_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 const htmlPreviews = new HtmlPreviews();
 const mediaPreviews = new MediaPreviews();
-const { BrowserCaptures } = require("./browser-capture.cjs");
-const browserCaptures = new BrowserCaptures();
-app.setName("Xuloom");
-if (process.platform === "win32") app.setAppUserModelId("Xuloom");
+const browserCaptures = CORE ? { cancel: () => {}, capture: async () => ({ error: "Browser automation is not included in Xuloom Core" }) }
+  : new (require("./browser-capture.cjs").BrowserCaptures)();
+app.setName(product.name);
+if (process.platform === "win32") app.setAppUserModelId(CORE ? "XuloomCore" : "Xuloom");
 // A notification that is garbage-collected drops its click handler.
 const notifications = new Set();
 if (process.env.XULOOM_USER_DATA)
@@ -119,7 +121,7 @@ const pluginMethods = require("./plugin-methods.cjs").createPluginMethods({
   request: (method, params) => globalConfig().request(method, params), builtin: engineMethods,
 });
 const pluginMethod = pluginMethods.lookup;
-const remote = require("./remote-workspace.cjs").remoteWorkspaces({
+const remote = CORE ? { projects: () => [], issues: () => [], remoteId: () => false, handle: async () => ({ handled: false }) } : require("./remote-workspace.cjs").remoteWorkspaces({
   settings, saveSettings, sessions, send, broadcast: broadcastCatalog, dispose: disposeSession, running,
   active: () => activeSessionId, activate: value => { activeSessionId = value; }, saveWorkspace,
   methods: engineMethods, config: globalConfig, admit: ensureCapacity,
@@ -205,6 +207,7 @@ function send(id, payload) {
 }
 let tickingSchedules = false;
 async function tickSchedules() {
+  if (CORE) return;
   if (tickingSchedules || quitting || !uiReady || !restoration) return;
   tickingSchedules = true;
   try {
@@ -433,10 +436,11 @@ function notifyFinished(id, body) {
   note.show();
   return true;
 }
-const maintenance = require("./maintenance.cjs").createMaintenance({ app, dialog, shell, dataRoot,
+const maintenance = CORE ? { handle: async () => ({ handled: false }) } : require("./maintenance.cjs").createMaintenance({ app, dialog, shell, dataRoot,
   python: () => resolveEnginePython({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, projectRoot: path.resolve(__dirname, "../..") }),
   rpc: (method, params) => globalConfig().request(method, params), isBusy: () => [...sessions.values()].some(running) });
 async function invoke(method, params) {
+  requireMethod(product, method);
   const maintained = await maintenance.handle(method);
   if (maintained.handled) return maintained.value;
   if (method === "app.ready") { uiReady = true; deliverLinks(); return true; }
@@ -450,10 +454,10 @@ async function invoke(method, params) {
     return { url };
   }
   if (method === "chat.protocol" || method === "chat.register") {
-    const supported = app.isPackaged && ["win32", "linux"].includes(process.platform);
+    const supported = !CORE && app.isPackaged && ["win32", "linux"].includes(process.platform);
     if (method === "chat.register" && (!supported || !app.setAsDefaultProtocolClient("xuloom")))
       throw new Error("此安装尚不能注册系统聊天链接，请使用设置中的粘贴打开，或 CLI --chat；Linux 需要桌面安装集成");
-    return { supported, registered: app.isDefaultProtocolClient("xuloom") };
+    return { supported, registered: !CORE && app.isDefaultProtocolClient("xuloom") };
   }
   if (method === "chat.open") {
     parseLink(params.url);

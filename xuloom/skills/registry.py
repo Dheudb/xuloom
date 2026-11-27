@@ -5,7 +5,7 @@ import re
 import sys
 from pathlib import Path
 import yaml
-from xuloom.branding import configuration_file
+from xuloom.editions import profile
 
 
 def read_frontmatter(path):
@@ -23,10 +23,12 @@ def read_frontmatter(path):
 
 
 class SkillRegistry:
-    def __init__(self, cwd=None, home=None):
+    def __init__(self, cwd=None, home=None, *, edition=None):
+        from xuloom.editions import edition as resolve_edition
+        self.edition = resolve_edition(edition)
         self.cwd = Path(cwd or os.getcwd()).resolve()
         self.home = Path(home or Path.home()).resolve()
-        self.settings_path = configuration_file(self.cwd, "capabilities.json")
+        self.settings_path = self.cwd / profile(self.edition)["configurationDirectory"] / "capabilities.json"
         # Directories contributed by loaded plugins, kept in memory only.
         self.plugin_roots = {"skills": [], "agents": []}
 
@@ -48,15 +50,18 @@ class SkillRegistry:
 
     def roots(self, kind="skills"):
         settings = self.settings()
-        roots = [(self.cwd / name / kind, "project") for name in (".xuloom", ".agents", ".claude")]
+        from xuloom.editions import profile
+        config_directory = profile(self.edition)["configurationDirectory"]
+        roots = [(self.cwd / name / kind, "project") for name in (config_directory, ".agents", ".claude")]
         roots += [(Path(p).expanduser().resolve(), "imported") for p in settings.get("skill_roots" if kind == "skills" else "agent_roots", [])]
         roots += [(Path(p), "plugin") for p in getattr(self, "plugin_roots", {}).get(kind, [])]
         if kind == "skills":
             roots += [(Path(p).expanduser().resolve(), "environment") for p in os.environ.get("XULOOM_SKILLS_PATHS", "").split(os.pathsep) if p]
-        roots += [(self.home / name / kind, "global") for name in (".xuloom", ".agents", ".claude")]
+        roots += [(self.home / name / kind, "global") for name in (config_directory, ".agents", ".claude")]
         if kind == "skills":
             # Ship actual SKILL.md resources; user/project skills take precedence.
-            roots.append((Path(__file__).with_name("builtin"), "builtin"))
+            if self.edition != "core":
+                roots.append((Path(__file__).with_name("builtin"), "builtin"))
         elif kind == "agents":
             # Valid mounted skills may carry their native roles with their resources.
             roots += [(Path(skill["root"]) / "agents", skill["scope"]) for skill in self.active()]

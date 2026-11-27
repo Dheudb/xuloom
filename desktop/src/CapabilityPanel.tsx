@@ -16,6 +16,7 @@ import ActivityPanel from "./ActivityPanel";
 import WorkspaceTree from "./WorkspaceTree";
 import WorkerHistory from "./WorkerHistory";
 import PipelineTree from "./PipelineTree";
+import { CORE } from "./edition";
 import ContextPanel from "./ContextPanel";
 import { t, tx } from "./i18n";
 
@@ -86,8 +87,8 @@ export default function CapabilityPanel({
                 <button className="icon-button" aria-label={t("刷新子代理")} onClick={() => refresh().catch(onError)}><RefreshCw size={15} /></button>
               </div>
               <div className="panel-scroll">
-                <PipelineTree sessionId={session.id} busy={session.busy || !!session.controlledExecution} invoke={invoke} onError={onError}
-                  onHistory={(id, name) => setHistoryWorker({ id, name })} />
+                {!CORE && <PipelineTree sessionId={session.id} busy={session.busy || !!session.controlledExecution} invoke={invoke} onError={onError}
+                  onHistory={(id, name) => setHistoryWorker({ id, name })} />}
                 {session.workers.length > 0 ? session.workers.map((worker) => (
                       <article
                         className="capability-card"

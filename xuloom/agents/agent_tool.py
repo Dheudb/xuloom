@@ -67,10 +67,22 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
 
     def _roles(self):
         registry = self.context.get("agent_registry") or AgentRegistry(self.context.get("session_cwd"))
-        return registry.definitions()
+        roles = registry.definitions()
+        if self.context.get("edition") == "core":
+            roles = {name: role for name, role in roles.items() if role.get("backend", "native") == "native" and role.get("executor", "local") == "local"}
+        return roles
 
     def get_tool_definition(self):
         definition = super().get_tool_definition()
+        if self.context.get("edition") == "core":
+            schema = definition["input_schema"]
+            for name in ("run_id", "items", "stages"):
+                schema["properties"].pop(name, None)
+            schema.pop("$defs", None)
+            if "action" in schema["properties"]:
+                schema["properties"]["action"]["enum"] = [name for name in schema["properties"]["action"]["enum"] if name != "pipeline"]
+            if "count" in schema["properties"]:
+                schema["properties"]["count"]["description"] = "Independent workers for this assignment; excess work is queued."
         field = definition["input_schema"]["properties"]["subagent_type"]
         for option in field.get("anyOf", [field]):
             if option.get("type") == "string":
@@ -78,6 +90,8 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         return definition
 
     def validate_input(self, action="spawn", subagent_type=None, **kwargs):
+        if self.context.get("edition") == "core" and (action == "pipeline" or any(kwargs.get(key) for key in ("run_id", "items", "stages"))):
+            return "Pipelines are not included in Xuloom Core; use ordinary subagents"
         if action == "spawn" and subagent_type is not None and subagent_type not in self._roles():
             return "Unknown or invalid subagent: " + str(subagent_type) + ". Available roles: " + ", ".join(sorted(self._roles())) + "; omit subagent_type for general-purpose."
 
@@ -88,6 +102,8 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         return action in {"capacity", "list", "result", "wait", "tree"}
 
     def prompt(self) -> str:
+        if self.context.get("edition") == "core":
+            return "Delegate bounded independent work when useful. Provide relevant context. Use real worker IDs to wait, message, continue or cancel; collect results and failures before the final answer."
         registry = self.context.get("agent_registry") or AgentRegistry(self.context.get("session_cwd"))
         roles = "\n".join(f"- {name}: {role.get('description', role.get('when_to_use', ''))}" for name, role in registry.definitions().items())
         return ("Follow the selected collaboration policy. Give each worker a bounded assignment, relevant constraints and output requirements. Parent history is reference only.\n"
@@ -263,6 +279,7 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         if inherited_contract is not None and callable(self.context.get('native_search_options')):
             inherited_contract['search'] = copy.deepcopy(self.context['native_search_options']()['profile'])
         sub_engine = QueryEngine(
+            edition=self.context.get("edition"),
             model=child_model,
             fallback_model=child_model if connection_binding is not None else self.context.get("fallback_model"),
             permission_handler=self.context.get("permission_handler"),
@@ -532,6 +549,8 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         items: List[dict] = None,
         stages: List[dict] = None,
     ) -> str:
+        if self.context.get("edition") == "core" and (action == "pipeline" or run_id or items or stages):
+            raise ValueError("Pipelines are not included in Xuloom Core; use ordinary subagents")
         limit = concurrency_limit(self.context)
         tasks = self.context.setdefault("subagent_tasks", SubagentTasks(limit))
         if not any(not task.done() for task in tasks.tasks.values()):
@@ -590,6 +609,8 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         builtin_def = registry.resolve(subagent_type or "general-purpose")
         builtin_def = copy.deepcopy(builtin_def)
         builtin_def["disallowed_tools"] = list(builtin_def.get("disallowed_tools", []))
+        if self.context.get("edition") == "core" and (builtin_def.get("backend", "native") != "native" or builtin_def.get("executor", "local") != "local"):
+            raise ValueError("Xuloom Core supports native local subagents; connect other executors through an explicit extension")
         from xuloom.agents.executors import executor, profile as execution_profile
         location = executor(builtin_def.get("executor"))
         remote = location != "local"

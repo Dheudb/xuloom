@@ -207,7 +207,8 @@ def _existing_dir(directory) -> Path:
 
 
 def plugins_home(home: Optional[Path] = None) -> Path:
-    return Path(home or Path.home()) / ".xuloom"
+    from xuloom.editions import profile
+    return Path(home or Path.home()) / profile()["configurationDirectory"]
 
 
 def _read_plugin_settings(home: Optional[Path]) -> dict:
@@ -238,9 +239,11 @@ def disabled_plugin_names(home: Optional[Path] = None) -> List[str]:
 
 
 def default_plugin_names(home: Optional[Path] = None, *, bundled: bool = True, user: bool = True,
-                         exclude: Iterable[str] = ()) -> List[str]:
+                         exclude: Iterable[str] = (), edition: Optional[str] = None) -> List[str]:
     """Names an app session loads: bundled plugins (unless disabled) then the user's enabled plugins."""
     skip = set(exclude)
+    from xuloom.editions import profile
+    bundled = bundled and profile(edition)["bundledPlugins"]
     names = []
     settings = _read_plugin_settings(home) if user else {"enabled": [], "disabled": []}
     if bundled:
@@ -255,6 +258,9 @@ def set_plugin_enabled(name: str, enabled: bool, home: Optional[Path] = None) ->
     """Enable/disable a plugin for new sessions; returns the plugins that will load by default."""
     if not _NAME.fullmatch(name or ""):
         raise PluginError("Plugin names use lowercase letters, digits, '-' or '_'")
+    from xuloom.editions import profile
+    if enabled and name in BUNDLED_PLUGINS and not profile()["bundledPlugins"]:
+        raise PluginError("This bundled capability is not included in Xuloom Core; install an explicit external extension")
     settings = _read_plugin_settings(home)
     if name in BUNDLED_PLUGINS:
         settings["disabled"] = [item for item in settings["disabled"] if item != name] + ([] if enabled else [name])
@@ -278,7 +284,8 @@ def _entry_points():
 def available_plugins(home: Optional[Path] = None) -> List[dict]:
     """Bundled and installed plugins (entry points, ``~/.xuloom/plugins/<name>``) with their state."""
     enabled = set(default_plugin_names(home))
-    rows = {name: {"name": name, "source": "bundled:" + module, "bundled": True} for name, module in BUNDLED_PLUGINS.items()}
+    from xuloom.editions import profile
+    rows = {name: {"name": name, "source": "bundled:" + module, "bundled": True} for name, module in BUNDLED_PLUGINS.items() if profile()["bundledPlugins"]}
     for point in _entry_points():
         rows.setdefault(point.name, {"name": point.name, "source": "package:" + point.value})
     root = plugins_home(home) / "plugins"

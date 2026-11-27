@@ -10,7 +10,11 @@ Names are imported lazily so ``import xuloom`` stays cheap for CLI startup.
 from importlib import import_module
 from typing import TYPE_CHECKING
 
-__version__ = "0.2.15"
+from xuloom.editions import edition as _edition, configure_core as _configure_core
+if _edition() == "core":
+    _configure_core()
+
+__version__ = "0.2.16"
 
 _EXPORTS = {
     "QueryEngine": "xuloom.core.engine",

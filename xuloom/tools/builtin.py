@@ -1,93 +1,74 @@
-"""The built-in tool set shared by every QueryEngine.
-
-``default_tools()`` returns fresh instances keyed by tool name. Tools whose
-names are in ``LATENT_TOOL_NAMES`` are installed but hidden from the model
-until activated through ``tool_search_tool`` (or ``engine.activate_tools``).
-Hosts can drop built-ins with ``EngineConfig(disabled_tools={...})``.
-"""
-from xuloom.agents.agent_tool import AgentTool, SpawnAgentTool
-from xuloom.skills.skill_tool import SkillTool
-from xuloom.tools.ask_user_question_tool import AskUserQuestionTool
-from xuloom.tools.bash_tool import BashTool
-from xuloom.tools.brief_tool import BriefTool
-from xuloom.tools.browser_tool import BrowserTool
-from xuloom.tools.command_tool import CommandTool
-from xuloom.tools.chat_read_tool import ChatReadTool
-from xuloom.tools.file_edit_tool import FileEditTool
-from xuloom.tools.file_read_tool import FileReadTool
-from xuloom.tools.file_write_tool import FileWriteTool
-from xuloom.tools.glob_tool import GlobTool
-from xuloom.tools.goal_tool import GoalReportTool
-from xuloom.tools.grep_tool import GrepTool
-from xuloom.tools.notebook_edit_tool import NotebookEditTool
-from xuloom.tools.notebook_tool import NotebookTool
-from xuloom.tools.plan_mode_tools import EnterPlanModeTool, ExitPlanModeTool
-from xuloom.tools.plan_tool import PlanTool
-from xuloom.tools.repl_tool import ReplTool
-from xuloom.tools.sandbox_tool import SandboxTool
-from xuloom.tools.schedule_tool import ScheduleTool
-from xuloom.tools.send_message_tool import SendMessageTool
-from xuloom.tools.task_tools import TaskCreateTool, TaskKillTool, TaskListTool, TaskReadTool, TaskStatusTool
-from xuloom.tools.team_tools import TeamCreateTool, TeamDeleteTool
-from xuloom.tools.todo_tool import TodoWriteTool
-from xuloom.tools.tool_search_tool import ToolSearchTool
-from xuloom.tools.web_tool import WebFetchTool, WebSearchTool
+"""Built-ins are imported only when the selected edition actually installs them."""
+from importlib import import_module
+from xuloom.editions import profile
 
 __all__ = ["default_tools", "LATENT_TOOL_NAMES"]
 
 LATENT_TOOL_NAMES = frozenset({
-    "tool_sequence", "chat_read_tool",
-    "goal_report_tool",
-    "schedule_tool",
-    "browser_tool",
-    "notebook_tool",
-    "notebook_edit_tool", "repl_tool", "sandbox_tool", "brief_tool",
-    "task_create_tool", "task_status_tool", "task_read_tool", "task_kill_tool", "task_list_tool",
-    "team_create_tool", "team_delete_tool", "send_message_tool",
+    'brief_tool',
+    'browser_tool',
+    'chat_read_tool',
+    'goal_report_tool',
+    'notebook_edit_tool',
+    'notebook_tool',
+    'repl_tool',
+    'sandbox_tool',
+    'schedule_tool',
+    'send_message_tool',
+    'task_create_tool',
+    'task_kill_tool',
+    'task_list_tool',
+    'task_read_tool',
+    'task_status_tool',
+    'team_create_tool',
+    'team_delete_tool',
+    'tool_sequence',
 })
 
+_TOOL_TYPES = [
+    ('bash_tool', 'xuloom.tools.bash_tool', 'BashTool'),
+    ('command_tool', 'xuloom.tools.command_tool', 'CommandTool'),
+    ('chat_read_tool', 'xuloom.tools.chat_read_tool', 'ChatReadTool'),
+    ('file_read_tool', 'xuloom.tools.file_read_tool', 'FileReadTool'),
+    ('file_edit_tool', 'xuloom.tools.file_edit_tool', 'FileEditTool'),
+    ('file_write_tool', 'xuloom.tools.file_write_tool', 'FileWriteTool'),
+    ('grep_tool', 'xuloom.tools.grep_tool', 'GrepTool'),
+    ('glob_tool', 'xuloom.tools.glob_tool', 'GlobTool'),
+    ('sandbox_tool', 'xuloom.tools.sandbox_tool', 'SandboxTool'),
+    ('task_create_tool', 'xuloom.tools.task_tools', 'TaskCreateTool'),
+    ('task_status_tool', 'xuloom.tools.task_tools', 'TaskStatusTool'),
+    ('task_read_tool', 'xuloom.tools.task_tools', 'TaskReadTool'),
+    ('task_kill_tool', 'xuloom.tools.task_tools', 'TaskKillTool'),
+    ('task_list_tool', 'xuloom.tools.task_tools', 'TaskListTool'),
+    ('web_search_tool', 'xuloom.tools.web_tool', 'WebSearchTool'),
+    ('web_fetch_tool', 'xuloom.tools.web_tool', 'WebFetchTool'),
+    ('notebook_tool', 'xuloom.tools.notebook_tool', 'NotebookTool'),
+    ('notebook_edit_tool', 'xuloom.tools.notebook_edit_tool', 'NotebookEditTool'),
+    ('plan_tool', 'xuloom.tools.plan_tool', 'PlanTool'),
+    ('todo_write_tool', 'xuloom.tools.todo_tool', 'TodoWriteTool'),
+    ('agent_tool', 'xuloom.agents.agent_tool', 'AgentTool'),
+    ('spawn_agent', 'xuloom.agents.agent_tool', 'SpawnAgentTool'),
+    ('browser_tool', 'xuloom.tools.browser_tool', 'BrowserTool'),
+    ('repl_tool', 'xuloom.tools.repl_tool', 'ReplTool'),
+    ('skill_tool', 'xuloom.skills.skill_tool', 'SkillTool'),
+    ('tool_search_tool', 'xuloom.tools.tool_search_tool', 'ToolSearchTool'),
+    ('goal_report_tool', 'xuloom.tools.goal_tool', 'GoalReportTool'),
+    ('schedule_tool', 'xuloom.tools.schedule_tool', 'ScheduleTool'),
+    ('team_create_tool', 'xuloom.tools.team_tools', 'TeamCreateTool'),
+    ('team_delete_tool', 'xuloom.tools.team_tools', 'TeamDeleteTool'),
+    ('send_message_tool', 'xuloom.tools.send_message_tool', 'SendMessageTool'),
+    ('ask_user_question_tool', 'xuloom.tools.ask_user_question_tool', 'AskUserQuestionTool'),
+    ('brief_tool', 'xuloom.tools.brief_tool', 'BriefTool'),
+    ('enter_plan_mode', 'xuloom.tools.plan_mode_tools', 'EnterPlanModeTool'),
+    ('exit_plan_mode', 'xuloom.tools.plan_mode_tools', 'ExitPlanModeTool'),
+    ('tool_sequence', 'xuloom.tools.tool_sequence', 'ToolSequenceTool'),
+    ('ultra_answer', 'xuloom.agents.ultra_execution', 'UltraAnswerTool'),
+    ('ultra_prepare', 'xuloom.agents.ultra_execution', 'UltraPrepareTool'),
+]
 
-def default_tools() -> dict:
-    """Return new instances of every built-in tool, keyed by name."""
-    tools = {
-        "bash_tool": BashTool(),
-        "command_tool": CommandTool(),
-        "chat_read_tool": ChatReadTool(),
-        "file_read_tool": FileReadTool(),
-        "file_edit_tool": FileEditTool(),
-        "file_write_tool": FileWriteTool(),
-        "grep_tool": GrepTool(),
-        "glob_tool": GlobTool(),
-        "sandbox_tool": SandboxTool(),
-        "task_create_tool": TaskCreateTool(),
-        "task_status_tool": TaskStatusTool(),
-        "task_read_tool": TaskReadTool(),
-        "task_kill_tool": TaskKillTool(),
-        "task_list_tool": TaskListTool(),
-        "web_search_tool": WebSearchTool(),
-        "web_fetch_tool": WebFetchTool(),
-        "notebook_tool": NotebookTool(),
-        "notebook_edit_tool": NotebookEditTool(),
-        "plan_tool": PlanTool(),
-        "todo_write_tool": TodoWriteTool(),
-        "agent_tool": AgentTool(),
-        "spawn_agent": SpawnAgentTool(),
-        "browser_tool": BrowserTool(),
-        "repl_tool": ReplTool(),
-        "skill_tool": SkillTool(),
-        "tool_search_tool": ToolSearchTool(),
-        "goal_report_tool": GoalReportTool(),
-        "schedule_tool": ScheduleTool(),
-        "team_create_tool": TeamCreateTool(),
-        "team_delete_tool": TeamDeleteTool(),
-        "send_message_tool": SendMessageTool(),
-        "ask_user_question_tool": AskUserQuestionTool(),
-        "brief_tool": BriefTool(),
-        "enter_plan_mode": EnterPlanModeTool(),
-        "exit_plan_mode": ExitPlanModeTool(),
-    }
-    from xuloom.tools.tool_sequence import ToolSequenceTool
-    from xuloom.agents.ultra_execution import UltraAnswerTool, UltraPrepareTool
-    tools["tool_sequence"] = ToolSequenceTool()
-    tools.update(ultra_answer=UltraAnswerTool(), ultra_prepare=UltraPrepareTool())
-    return tools
+
+def default_tools(*, edition=None) -> dict:
+    """Return fresh tools. Explicit extension tools are installed separately."""
+    allowed = profile(edition).get("tools")
+    return {name: getattr(import_module(module), kind)() for name, module, kind in _TOOL_TYPES
+            if allowed is None or name in allowed}

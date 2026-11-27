@@ -221,6 +221,7 @@ export type FileChange = {
 declare global {
   interface Window {
     xuloom: {
+      edition?: "full" | "core";
       flushDrafts(drafts: { id: string; draft: string; draftEditId: string; draftAttachments: string[] }[]): boolean;
       reloadWindow?(): void;
       importFiles(session: string, files: File[], existing: string[], ids?: string[]): Promise<Attachment[]>;

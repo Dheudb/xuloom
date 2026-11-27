@@ -269,9 +269,11 @@ class DesktopBridge:
         engine.model_selection = copy.deepcopy(self.model_selection)
 
     def capabilities(self):
+        from xuloom.editions import profile
+        configuration_directory = profile(self.skills.edition)["configurationDirectory"]
         definitions = self.agents.definitions()
         builtins = [{"name": name, "description": item.get("when_to_use", ""), "scope": "builtin", "valid": True, "shadowed": False} for name, item in definitions.items() if "path" not in item]
-        return {"skills": self.skills.discover(), "agents": builtins + [{k: v for k, v in item.items() if k != "disallowed_tools"} for item in self.agents.discover()], "settings": {**self.skills.settings(), "projectSkillsRoot": str(self.cwd / ".xuloom" / "skills"), "projectAgentsRoot": str(self.cwd / ".xuloom" / "agents"), "globalSkillsRoot": str(self.skills.home / ".xuloom" / "skills"), "globalAgentsRoot": str(self.skills.home / ".xuloom" / "agents")}}
+        return {"skills": self.skills.discover(), "agents": builtins + [{k: v for k, v in item.items() if k != "disallowed_tools"} for item in self.agents.discover()], "settings": {**self.skills.settings(), "projectSkillsRoot": str(self.cwd / configuration_directory / "skills"), "projectAgentsRoot": str(self.cwd / configuration_directory / "agents"), "globalSkillsRoot": str(self.skills.home / configuration_directory / "skills"), "globalAgentsRoot": str(self.skills.home / configuration_directory / "agents")}}
 
     def sessions(self):
         root = session_directory(self.cwd)
@@ -529,6 +531,10 @@ class DesktopBridge:
                 "cnyCapFromEnvironment": bool(os.environ.get("XULOOM_MAX_COST_CNY"))}
 
     async def dispatch(self, method, params):
+        from xuloom.editions import require_method, profile, edition
+        require_method(method)
+        if edition() == "core" and method in {"computerUse.get", "computerUse.set", "agents.pipeline", "task.readiness"}:
+            raise ValueError("This capability is not included in Xuloom Core")
         if method in {"computerUse.get", "computerUse.set"}:
             from xuloom.computer_use.plugin import settings
             return settings(method, params)
@@ -557,7 +563,7 @@ class DesktopBridge:
         if method == "runtime.info":
             import socket
             from xuloom import __version__
-            return {"protocol": 1, "version": __version__, "hostname": socket.gethostname(),
+            return {"protocol": 1, "version": __version__, "edition": edition(), "product": profile()["name"], "hostname": socket.gethostname(),
                 "platform": sys.platform, "cwd": str(self.cwd), "attachments": 1, "transport": "ssh" if os.environ.get("XULOOM_REMOTE") == "1" else "stdio"}
         if method.startswith("attachments."):
             from xuloom.desktop import attachment_transfer
@@ -1013,15 +1019,18 @@ class DesktopBridge:
             if kind not in {"skills", "agents"}:
                 raise ValueError("Unknown capability kind")
             root = self.skills.home if params.get("scope") == "global" else self.cwd
-            directory = root / ".xuloom" / kind
+            from xuloom.editions import profile
+            directory = root / profile(self.skills.edition)["configurationDirectory"] / kind
             directory.mkdir(parents=True, exist_ok=True)
             return str(directory)
         if method == "capabilities.example":
             self.require_idle()
+            from xuloom.editions import profile
+            configuration_directory = profile(self.skills.edition)["configurationDirectory"]
             files = {
-                self.cwd / ".xuloom/skills/project-review/SKILL.md": "---\nname: project-review\ndescription: Review project structure, implementation and tests.\n---\n\nRead references/checklist.md before reviewing. Inspect relevant source and report concrete findings with file paths. Do not modify code unless explicitly requested.\n",
-                self.cwd / ".xuloom/skills/project-review/references/checklist.md": "# Review checklist\n\nCheck correctness, error handling, project boundaries and meaningful test coverage. Clearly distinguish verified findings from uncertainty.\n",
-                self.cwd / ".xuloom/agents/reviewer.md": "---\nname: reviewer\ndescription: Review code independently and report concrete issues.\nmodel: inherit\ntools: Read, Grep, Glob, Skill\nskills: [project-review]\n---\n\nInspect the assigned code using the project-review skill. Report actionable issues with file paths and reasons. Do not modify files.\n",
+                self.cwd / configuration_directory / "skills/project-review/SKILL.md": "---\nname: project-review\ndescription: Review project structure, implementation and tests.\n---\n\nRead references/checklist.md before reviewing. Inspect relevant source and report concrete findings with file paths. Do not modify code unless explicitly requested.\n",
+                self.cwd / configuration_directory / "skills/project-review/references/checklist.md": "# Review checklist\n\nCheck correctness, error handling, project boundaries and meaningful test coverage. Clearly distinguish verified findings from uncertainty.\n",
+                self.cwd / configuration_directory / "agents/reviewer.md": "---\nname: reviewer\ndescription: Review code independently and report concrete issues.\nmodel: inherit\ntools: Read, Grep, Glob, Skill\nskills: [project-review]\n---\n\nInspect the assigned code using the project-review skill. Report actionable issues with file paths and reasons. Do not modify files.\n",
             }
             if any(path.exists() for path in files):
                 raise ValueError("示例文件已存在；请导入或刷新现有定义，不会覆盖文件。")

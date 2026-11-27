@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Capabilities, ModelConnection } from "./types";
 import { t, tServer, tx } from "./i18n";
 import CapabilityGuide from "./CapabilityGuide";
+import { CORE } from "./edition";
 
 export default function ExtensionSettings({ kind, busy, invoke, changed, assign }: {
   kind: "skills" | "agents"; busy: boolean;
@@ -28,7 +29,7 @@ export default function ExtensionSettings({ kind, busy, invoke, changed, assign 
   }
   useEffect(() => { void action("capabilities.list"); }, []);
   useEffect(() => { previewRef.current?.scrollIntoView({ block: "nearest" }); }, [preview]);
-  useEffect(() => { if (kind === "agents") { let active = true; void invoke("remote.profiles").then(value => { if (active) setHosts(value.connections || []); }).catch(e => { if (active) setError(String(e)); }); return () => { active = false; }; } }, [kind]);
+  useEffect(() => { if (!CORE && kind === "agents") { let active = true; void invoke("remote.profiles").then(value => { if (active) setHosts(value.connections || []); }).catch(e => { if (active) setError(String(e)); }); return () => { active = false; }; } }, [kind]);
   useEffect(() => { if (kind === "agents") {
     let active = true; setLoadingModels(true); setConnections([]); setError("");
     void invoke(form.executor === "local" ? "config.get" : "remote.models", form.executor === "local" ? {} : { id: form.executor.slice(4) })
@@ -51,8 +52,8 @@ export default function ExtensionSettings({ kind, busy, invoke, changed, assign 
         <p className="extension-path">{root}</p>
         <label>{t("名称")}<input aria-label={t("扩展名称")} required maxLength={64} pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="my-research" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /></label>
         <label>{t("描述与使用时机")}<input aria-label={t("扩展描述")} required maxLength={1024} value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} /></label>
-        {kind === "agents" && <><label>{t("执行位置")}<select aria-label={t("代理执行位置")} value={form.executor} onChange={e => setForm({ ...form, executor: e.target.value, connection: "", model: "inherit" })}><option value="local">{t("本机 · 当前工作目录")}</option>{hosts.map(host => <option key={host.id} value={`ssh:${host.id}`}>SSH · {host.name} · {host.host}</option>)}</select></label>
-          <label>{t("Agent 后端")}<select aria-label={t("代理后端")} value={form.backend} onChange={e => setForm({ ...form, backend: e.target.value, backend_program: "" })}><option value="native">{t("Xuloom · 原生引擎")}</option><option value="claude">{t("Claude Code · 已安装 CLI")}</option><option value="pi">{t("Pi · 已安装 CLI")}</option><option value="codex">{t("Codex · 已安装 CLI")}</option><option value="dsh">{t("DSH · 已安装 CLI")}</option></select></label>
+        {kind === "agents" && <>{!CORE && <label>{t("执行位置")}<select aria-label={t("代理执行位置")} value={form.executor} onChange={e => setForm({ ...form, executor: e.target.value, connection: "", model: "inherit" })}><option value="local">{t("本机 · 当前工作目录")}</option>{hosts.map(host => <option key={host.id} value={`ssh:${host.id}`}>SSH · {host.name} · {host.host}</option>)}</select></label>}
+          {!CORE && <label>{t("Agent 后端")}<select aria-label={t("代理后端")} value={form.backend} onChange={e => setForm({ ...form, backend: e.target.value, backend_program: "" })}><option value="native">{t("Xuloom · 原生引擎")}</option><option value="claude">{t("Claude Code · 已安装 CLI")}</option><option value="pi">{t("Pi · 已安装 CLI")}</option><option value="codex">{t("Codex · 已安装 CLI")}</option><option value="dsh">{t("DSH · 已安装 CLI")}</option></select></label>}
           {form.backend !== "native" && <><label>{t("外部程序路径")}<input aria-label={t("代理程序路径")} placeholder={form.backend === "pi" ? t("已安装 Pi 的 dist/bundle/cli.js；留空查找 PATH") : form.backend === "dsh" ? t("已安装 DSH 的 lib/bin.js；留空查找 PATH") : t("留空查找执行主机 PATH 中的 {value}", { value: form.backend === "codex" ? "Codex" : "Claude Code" })} value={form.backend_program} onChange={e => setForm({ ...form, backend_program: e.target.value })} /></label><p className="fine-print">{tx("需要执行主机已安装所选 CLI，以及{value}连接。{value2}不会下载程序或使用该 CLI 的个人登录。{value3}", { value: form.backend === "codex" ? " OpenAI Responses API " : ["pi", "dsh"].includes(form.backend) ? t(" Anthropic Messages 或 OpenAI Chat ") : " Anthropic Messages ", value2: form.backend === "codex" ? t("模型与工具调用经受控接口核对；文件和命令仍由 Xuloom 授权。") : t("内置执行工具关闭；文件和命令仍由 Xuloom 授权。"), value3: form.backend === "dsh" && t("当前验证 DSH 0.2.1-rc.5；初始任务接受文本，工具仍可返回图片。") })}</p></>}
           <label>{t("供应商连接")}<select aria-label={t("代理连接")} disabled={loadingModels} value={form.connection} onChange={e => setForm({ ...form, connection: e.target.value, model: "inherit" })}><option value="">{form.executor === "local" ? t("继承主代理连接") : t("执行主机的默认连接")}</option>{connections.map(item => <option key={item.connectionId} value={item.connectionId}>{item.connectionName} · {item.provider}</option>)}</select></label>
           {loadingModels && <p role="status" className="fine-print">{t("正在读取执行主机的模型连接…")}</p>}

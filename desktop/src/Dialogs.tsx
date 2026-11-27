@@ -6,6 +6,7 @@ import ArchivePanel from "./ArchivePanel";
 import ExtensionSettings from "./ExtensionSettings";
 import RemoteSettings from "./RemoteSettings";
 import MediaSettings from "./MediaSettings";
+import { CORE } from "./edition";
 import type { Capabilities } from "./types";
 import { ReasoningSettings } from "./ReasoningControls";
 import { ContextSettings } from "./ContextSettings";
@@ -66,7 +67,7 @@ export function SettingsDialog({
   mediaControl?: (action: "status" | "cancel", identity: string) => Promise<void>;
   initialTab?: string;
 }) {
-  const [tab, setTab] = useState(initialTab || "model");
+  const [tab, setTab] = useState(CORE && ["readiness", "media", "maintenance", "remote"].includes(initialTab || "") ? "model" : initialTab || "model");
   const dialogRef = useRef<HTMLElement>(null);
   // Pages backed by plugins appear only while their plugin is loaded (e.g. media → 生成模型).
   const [pluginMethods, setPluginMethods] = useState<string[]>([]);
@@ -77,7 +78,7 @@ export function SettingsDialog({
       .catch(() => { if (active) setPluginMethods([]); });
     return () => { active = false; };
   }, []);
-  const mediaAvailable = pluginMethods.includes("media.connections");
+  const mediaAvailable = !CORE && pluginMethods.includes("media.connections");
   const [directory, setDirectory] = useState("");
   const [directoryLoad, setDirectoryLoad] = useState<{ error?: string }>();
   const [directoryBusy, setDirectoryBusy] = useState(false);
@@ -182,7 +183,7 @@ export function SettingsDialog({
               const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
               buttons[event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowUp" ? -1 : 1) + buttons.length) % buttons.length]?.click();
             }}>
-            {[{ id: "readiness", label: t("任务准备"), icon: Check }, { id: "model", label: t("模型连接"), icon: KeyRound }, { id: "media", label: t("生成模型"), icon: ImagePlus }, { id: "cost", label: t("费用"), icon: Coins }, { id: "maintenance", label: t("备份与维护"), icon: Archive }, { id: "skills", label: "Skills", icon: Puzzle }, { id: "agents", label: "Subagents", icon: Bot }, { id: "mcp", label: t("MCP 服务"), icon: Plug }, { id: "remote", label: t("SSH 远程"), icon: Server }, { id: "workspace", label: t("工作区"), icon: FolderOpen }, { id: "archives", label: t("已归档会话"), icon: Archive }].filter(({ id }) => id !== "media" || mediaAvailable).map(({ id, label, icon: Icon }) =>
+            {[{ id: "readiness", label: t("任务准备"), icon: Check }, { id: "model", label: t("模型连接"), icon: KeyRound }, { id: "media", label: t("生成模型"), icon: ImagePlus }, { id: "cost", label: t("费用"), icon: Coins }, { id: "maintenance", label: t("备份与维护"), icon: Archive }, { id: "skills", label: "Skills", icon: Puzzle }, { id: "agents", label: "Subagents", icon: Bot }, { id: "mcp", label: t("MCP 服务"), icon: Plug }, { id: "remote", label: t("SSH 远程"), icon: Server }, { id: "workspace", label: t("工作区"), icon: FolderOpen }, { id: "archives", label: t("已归档会话"), icon: Archive }].filter(({ id }) => (!CORE || !["readiness", "media", "maintenance", "remote"].includes(id)) && (id !== "media" || mediaAvailable)).map(({ id, label, icon: Icon }) =>
               <button key={id} role="tab" id={"settings-tab-" + id} aria-selected={tab === id} aria-controls={"settings-panel-" + id} tabIndex={tab === id ? 0 : -1}
                 onClick={(event) => { setTab(id); setError(""); event.currentTarget.focus(); }}><Icon size={16} />{label}</button>)}
           </nav>
@@ -370,7 +371,7 @@ export function SettingsDialog({
         </div>
         <div className="form-section" role="tabpanel" id="settings-panel-workspace" aria-labelledby="settings-tab-workspace" hidden={tab !== "workspace"}>
           <BuildDetails />
-          {tab === "workspace" && <ComputerUseSettings />}
+          {!CORE && tab === "workspace" && <ComputerUseSettings />}
           <h3><Link2 size={16} /> {t("聊天链接")}</h3>
           <p className="fine-print">{t("右键会话可复制本机或 SSH 聊天链接。链接不包含聊天正文或凭据；远端地址只使用已配置的 SSH 目标，不自动导入主机。")}</p>
           <label>{t("打开聊天链接")}<input aria-label={t("聊天链接")} placeholder="xuloom://chat/…" value={chatUrl} onChange={event => setChatUrl(event.target.value)} /></label>

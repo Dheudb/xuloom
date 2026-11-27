@@ -1,5 +1,6 @@
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 contextBridge.exposeInMainWorld("xuloom", {
+  edition: process.env.XULOOM_EDITION === "core" ? "core" : "full",
   flushDrafts: (drafts) => ipcRenderer.sendSync("workbench:drafts", drafts),
   reloadWindow: () => ipcRenderer.send("workbench:reload"),
   importFiles: async (session, files, existing, ids) => {

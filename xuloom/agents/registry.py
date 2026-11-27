@@ -17,8 +17,8 @@ def tool_list(value, aliases=True):
 
 
 class AgentRegistry:
-    def __init__(self, cwd=None, home=None):
-        self.skills = SkillRegistry(cwd, home)
+    def __init__(self, cwd=None, home=None, *, edition=None):
+        self.skills = SkillRegistry(cwd, home, edition=edition)
 
     def discover(self):
         entries, names = [], set()
@@ -53,6 +53,8 @@ class AgentRegistry:
                     from xuloom.agents.executors import executor
                     location = executor(metadata.get("executor"))
                     backend = metadata.get("backend", "native")
+                    if self.skills.edition == "core" and (backend != "native" or location != "local"):
+                        raise ValueError("Xuloom Core supports ordinary local native subagents")
                     program = metadata.get("backend_program")
                     if backend not in {"native", "claude", "pi", "codex", "dsh"}:
                         raise ValueError("backend must be native, claude, pi, codex or dsh (an installed CLI)")

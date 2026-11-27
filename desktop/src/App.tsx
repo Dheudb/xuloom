@@ -58,6 +58,7 @@ import SideChat from "./SideChat";
 import { quoteDraft, type QuotedSelection } from "./quoted-selection";
 import FileChanges, { relativeFile } from "./FileChanges";
 import GeneratedImages from "./GeneratedImages";
+import { CORE, PRODUCT_NAME } from "./edition";
 import FilePreview from "./FilePreview";
 import { clampPanelWidth, clampSidebarWidth, defaultSidebarWidth, DEFAULT_PANEL_WIDTH } from "./panel-width";
 import useConversationScroll from "./useConversationScroll";
@@ -621,7 +622,7 @@ export default function App() {
             <Workflow size={21} />
           </span>
           <strong>
-            Xuloom<span>{t("序织")}</span>
+            {PRODUCT_NAME}<span>{!CORE && t("序织")}</span>
           </strong>
         </div>
         <button
@@ -641,7 +642,7 @@ export default function App() {
         <SessionSidebar catalog={catalog} activeId={activeId} live={sessions} opening={opening}
           action={workspaceAction} openProject={openProject} onError={onError} />
         <div className="sidebar-bottom">
-          <button className="sidebar-action" aria-label={t("Scaling 蜂群")} onClick={() => setScalingOpen(true)}><Workflow size={16} />{t("Scaling 蜂群")} <span className="scaling-beta">{t("实验阶段")}</span></button>
+          {!CORE && <button className="sidebar-action" aria-label={t("Scaling 蜂群")} onClick={() => setScalingOpen(true)}><Workflow size={16} />{t("Scaling 蜂群")} <span className="scaling-beta">{t("实验阶段")}</span></button>}
           <button
             className="sidebar-action"
             title={t("管理 Skills、子代理角色和 MCP 服务")}
@@ -937,11 +938,11 @@ export default function App() {
               </div>
               <div className="send-options">
                 <select className="collaboration-picker" aria-label={t("协作档位")}
-                  title={t("Solo 独立完成；Auto 按需委派；Ultra 更积极寻找协作机会。两者不限制子代理数量，与模型思考强度、权限及宿主运行配置独立。")}
+                  title={CORE ? t("Auto · 自动") : t("Solo 独立完成；Auto 按需委派；Ultra 更积极寻找协作机会。两者不限制子代理数量，与模型思考强度、权限及宿主运行配置独立。")}
                   disabled={opening || !active || collaborationChanging || active.busy || !!runningWorkers || !!runningCommands || !!active.controlledExecution}
                   value={active?.collaborationMode || "auto"}
                   onChange={(event) => void setCollaborationMode(event.target.value as SessionView["collaborationMode"])}>
-                  <option value="solo">{t("Solo · 独立")}</option><option value="auto">{t("Auto · 自动")}</option><option value="ultra">{t("Ultra · 增强")}</option>
+                  <option value="solo">{t("Solo · 独立")}</option><option value="auto">{t("Auto · 自动")}</option>{!CORE && <option value="ultra">{t("Ultra · 增强")}</option>}
                 </select>
                 {active?.controlledExecution ? <span className="model-button">{active.controlledModel || t("子代理历史")}</span> : selectedModel?.connections?.some((connection) => connection.models.length) ? <select
                   className="model-picker" aria-label={t("选择模型")} title={`${selectedModel.connectionName || "API"} · ${selectedModel.model}`}
@@ -1099,7 +1100,7 @@ export default function App() {
         />
       )}
       {attachmentPreview && <AttachmentPreview image={attachmentPreview} close={() => setAttachmentPreview(undefined)} />}
-      {scalingOpen && <ScalingWorkbench close={() => setScalingOpen(false)} />}
+      {!CORE && scalingOpen && <ScalingWorkbench close={() => setScalingOpen(false)} />}
       {mcpOpen && (
         <McpDialog
           key={active?.id || "browse"}

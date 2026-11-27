@@ -4,6 +4,7 @@
 
 | 文档 | 用途 |
 | --- | --- |
+| [Xuloom Core](core.md) | 与完整版共存的简洁 CLI / 桌面基座、范围与独立配置 |
 | [桌面 App](desktop.md) / [CLI](cli.md) | 安装、模型配置、会话与操作入口 |
 | [模型连接](models.md) / [凭据](credentials.md) | 支持协议、Key、代理与能力声明 |
 | [Skills 与子代理](capabilities.md) / [MCP](mcp.md) | 配置、发现、角色与工具连接 |

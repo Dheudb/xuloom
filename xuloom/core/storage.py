@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from xuloom.editions import profile
 
 
 class IOPath(type(Path())):  # type: ignore[misc]  # concrete WindowsPath/PosixPath of this platform
@@ -125,7 +126,7 @@ def migrate_project(cwd=None):
     from contextlib import ExitStack
     from xuloom.core.session_lock import SessionLock
     project = Path(os.path.realpath(cwd or os.getcwd()))
-    legacy, target = IOPath(project / ".xuloom"), IOPath(history_root(project))
+    legacy, target = IOPath(project / profile()["configurationDirectory"]), IOPath(history_root(project))
     kinds = ("sessions", "session-index.json", "tool-results", "browser", "shell-tasks", "vcr", "notebooks")
     with ExitStack() as stack:
         if any((legacy / kind).exists() for kind in kinds):
@@ -146,7 +147,7 @@ def migrate_project(cwd=None):
 
 
 def _migrate_project(cwd=None):
-    project = Path(os.path.realpath(cwd or os.getcwd())); target = IOPath(history_root(project)); legacy = IOPath(project / ".xuloom")
+    project = Path(os.path.realpath(cwd or os.getcwd())); target = IOPath(history_root(project)); legacy = IOPath(project / profile()["configurationDirectory"])
     journal_path = target / "migration.json"
     journal = json.loads(journal_path.read_text(encoding="utf-8")) if journal_path.exists() else {}
     artifacts = legacy / "tool-results"
@@ -166,7 +167,7 @@ def _migrate_project(cwd=None):
                 value = json.loads(original)
                 for name in ["tool-results", *runtime_kinds]:
                     value = rebase(value, legacy / name, target / name)
-                    value = rebase(value, Path(".xuloom") / name, target / name)
+                    value = rebase(value, Path(profile()["configurationDirectory"]) / name, target / name)
                 content = json.dumps(value, ensure_ascii=False, indent=2).encode()
             except (ValueError, UnicodeError): pass
         # A journal entry is not proof the destination still exists or is unchanged.

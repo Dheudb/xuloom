@@ -4,6 +4,7 @@ import re
 import yaml
 from xuloom.agents.builtin_agents import BUILTIN_AGENTS
 from xuloom.agents.registry import tool_list
+from xuloom.editions import profile as edition_profile
 
 
 def create_definition(registry, params):
@@ -25,6 +26,8 @@ def create_definition(registry, params):
         from xuloom.agents.executors import executor, profile
         location = executor(params.get("executor"))
         backend = params.get("backend", "native")
+        if registry.edition == "core" and (backend != "native" or location != "local"):
+            raise ValueError("Xuloom Core supports ordinary local native subagents")
         if backend not in {"native", "claude", "pi", "codex", "dsh"}:
             raise ValueError("请选择原生引擎或已安装的 Claude Code / Pi / Codex / DSH")
         program = params.get("backend_program")
@@ -63,7 +66,7 @@ def create_definition(registry, params):
             for skill in skills: registry.resolve(skill)
         if skills: metadata["skills"] = skills
     base = registry.home if scope == "global" else registry.cwd
-    root = base / ".xuloom" / kind
+    root = base / edition_profile(registry.edition)["configurationDirectory"] / kind
     target = root / name / "SKILL.md" if kind == "skills" else root / (name + ".md")
     probe = target
     while probe != base:

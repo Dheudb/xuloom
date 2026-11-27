@@ -19,7 +19,7 @@ def source_hashes():
     files = set()
     for name in ("xuloom", "tests", "scripts", "examples", "docs", "desktop/src", "desktop/electron", "desktop/tests", "desktop/scripts", "desktop/cli"):
         files.update(p for p in (ROOT/name).rglob("*") if p.is_file() and p.suffix in {".py", ".md", ".tsx", ".ts", ".css", ".cjs", ".ps1", ".cmd"} and "__pycache__" not in p.parts)
-    files.update(ROOT/name for name in ("setup.py", "pyproject.toml", "README.md", "README.en.md", "desktop/package.json", "desktop/package-lock.json"))
+    files.update(ROOT/name for name in ("setup.py", "pyproject.toml", "README.md", "README.en.md", "desktop/package.json", "desktop/package-lock.json", "xuloom/editions.json"))
     return {p.relative_to(ROOT).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(files)}
 
 
@@ -73,6 +73,8 @@ def main():
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(archive.read(member))
     source = ROOT / "xuloom"
+    if (source / "editions.json").read_bytes() != (stage / "xuloom/editions.json").read_bytes():
+        raise SystemExit("Edition manifest does not match public source")
     for pattern in ("*.py", "*.md"):
         expected = {path.relative_to(source) for path in source.rglob(pattern)}
         actual = {path.relative_to(stage / "xuloom") for path in (stage / "xuloom").rglob(pattern)}

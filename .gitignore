@@ -19,5 +19,7 @@ env/
 .ruff_cache/
 node_modules/
 desktop/dist/
+desktop/dist-core/
+.xuloom-core/
 desktop/release/
 desktop/test-results/

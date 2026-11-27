@@ -1,5 +1,7 @@
 # Xuloom
 
+
+[Xuloom Core: minimal harness edition / 简洁基座](docs/core.md)
 面向开发者的开源 Agent harness：一个可以嵌入自己程序的 Python 引擎，负责模型调用、工具执行、权限、子代理、上下文压缩、会话持久化和中断恢复；同时附带一个使用同一引擎的桌面工作台和 CLI。
 
 [English](README.en.md) · [文档导航](docs/README.md) · [当前能力表](docs/current-capabilities.md) · [更新日志](CHANGELOG.md) · [下载 Windows 桌面版](https://github.com/Dheudb/xuloom/releases)

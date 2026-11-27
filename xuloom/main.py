@@ -15,6 +15,7 @@ from rich.text import Text
 
 from xuloom.core.config import CONFIG_FILE, load_config_into_env, save_current_env_to_config, load_config
 from xuloom.core.model_catalog import connections, select_model, active_connection, apply_connection_env
+from xuloom.editions import edition, profile
 
 console = Console()
 
@@ -207,6 +208,9 @@ class InteractiveTerminalTUI:
 
 
 def print_welcome_screen():
+    if edition() == "core":
+        console.print("Xuloom Core · /model · /help", style="bold cyan", markup=False)
+        return
     console.print()
     
     art_lines = [
@@ -320,7 +324,7 @@ def run_command_palette(tui: InteractiveTerminalTUI) -> str:
             "Select a built-in command.",
             "Press Enter to cancel and return to input mode.",
         ],
-        options=[
+        options=[option for option in [
             {"value": "/help", "label": "Show help"},
             {"value": "/status", "label": "View runtime status"},
             {"value": "/git", "label": "View repository and branch"},
@@ -349,10 +353,12 @@ def run_command_palette(tui: InteractiveTerminalTUI) -> str:
             {"value": "/continue", "label": "Continue the stopped task"},
             {"value": "/pending", "label": "List undelivered instructions"},
             {"value": "/quit", "label": "Quit CLI"},
-        ],
+        ] if edition() != "core" or option["value"].split()[0] in profile()["slashCommands"]],
         prompt_label="Command",
         default_value="",
     )
+    if edition() == "core" and choice and choice.split()[0] not in profile()["slashCommands"]:
+        return ""
     if choice == "/resume":
         with tui.suspend_streaming():
             sid = console.input("[bold yellow]Session ID[/bold yellow]: ").strip()
@@ -722,6 +728,9 @@ async def interactive_loop(resume_session_id: str = None, initial_prompt: str = 
             turn_options = {}
 
             command_name = normalized_input.split(maxsplit=1)[0]
+            if edition() == "core" and command_name.startswith("/") and command_name not in profile()["slashCommands"]:
+                console.print("This command is not included in Xuloom Core / 此命令不属于基座版", markup=False)
+                continue
             if command_name in {"/mode", "/permissions", "/sandbox", "/attach", "/media"}:
                 try:
                     with tui.suspend_streaming():
@@ -791,6 +800,12 @@ async def interactive_loop(resume_session_id: str = None, initial_prompt: str = 
                     "  /palette          Open command palette\n"
                     "  /quit             Exit CLI\n"
                 )
+                if edition() == "core":
+                    help_text = ("/model · /thinking · /attach · /permissions · /sandbox\n"
+                                 "/mode (solo|auto|status) · /agents · /tools\n"
+                                 "/new · /sessions · /resume ID · /continue · /pending · /withdraw ID\n"
+                                 "/context · /compact · /history · /summary · /git · /link · /undo ID\n"
+                                 "/palette · /quit")
                 console.print(Panel(help_text, title="Commands", border_style="cyan", expand=False))
                 continue
             elif normalized_input == "/new":
@@ -1161,7 +1176,7 @@ def commands_epilog() -> str:
             for name in action.choices:
                 rows[name] = helps.get(name) or COMMAND_SUMMARIES.get(name, "")
     width = max(map(len, rows)) + 2
-    lines = ["commands (xuloom <command> --help for details):"]
+    lines = ["commands (" + profile()["command"] + " <command> --help for details):"]
     lines += [f"  {name.ljust(width)}{text}".rstrip() for name, text in sorted(rows.items())]
     lines += ["", "Docs: https://github.com/Dheudb/xuloom/tree/main/docs"]
     return "\n".join(lines)
@@ -1181,7 +1196,7 @@ def main():
     import argparse
     # Listing the commands imports the CLI module, so only do it when help is requested.
     wants_help = any(argument in ("-h", "--help") for argument in sys.argv[1:])
-    parser = argparse.ArgumentParser(prog="xuloom", description="Xuloom Agentic CLI Engine. Run without a command for the "
+    parser = argparse.ArgumentParser(prog=profile()["command"], description=profile()["name"] + " Agentic CLI Engine. Run without a command for the "
                                      "interactive terminal, or use one of the commands below.",
                                      epilog=commands_epilog() if wants_help else None,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)

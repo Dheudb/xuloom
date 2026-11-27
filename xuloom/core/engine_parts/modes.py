@@ -7,12 +7,15 @@ class ModesMixin(EngineState):
     """Collaboration, plan and coordinator modes plus Ultraplan entry points."""
 
     def set_collaboration_mode(self, mode, *, persist=True):
+        from xuloom.editions import profile as edition_profile
+        if mode not in edition_profile(self.config.edition)["collaborationModes"]:
+            raise ValueError("This collaboration mode is not available in " + edition_profile(self.config.edition)["name"])
         from xuloom.agents.collaboration import policy, new_run
         active = getattr(self, "active_run_task", None)
         workers = self.tool_context.get("subagent_tasks")
         if (active and not active.done()) or (workers and any(not task.done() for task in workers.tasks.values())):
             raise ValueError("请先停止或等待当前任务，再切换协作档位")
-        profile = policy(mode, self.tool_context["skill_registry"].settings())
+        profile = policy(mode, self.tool_context["skill_registry"].settings(), edition=self.config.edition)
         if persist:
             self.require_writer()
         previous = (self.collaboration_mode, self.tool_context.get("collaboration"), self.tool_context.get("collaboration_run"))
@@ -38,7 +41,8 @@ class ModesMixin(EngineState):
             if policy == "full" else "The runtime requests tool approval when required; do not duplicate it with a question.")]
         if self.tool_context.get("review_scope"):
             return "Read-only Git review: use only the supplied tools to inspect evidence."
-        sections.append(PROTOCOL)
+        if self.config.edition != "core":
+            sections.append(PROTOCOL)
         if self.execution_sandbox.enabled:
             sections.append("System workspace isolation: file tools, command_tool and repl_tool run in restricted OS processes. "
                 "Network access and unconfined MCP/browser/LSP/legacy shell tools are blocked. Do not attempt host fallbacks. "

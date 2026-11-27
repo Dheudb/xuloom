@@ -12,11 +12,14 @@ DEFAULTS = {
 }
 
 
-def policy(mode="auto", settings=None):
+def policy(mode="auto", settings=None, *, edition=None):
     if mode not in MODES:
         raise ValueError("Collaboration mode must be solo, auto or ultra")
     settings = settings or {}
     values = dict(DEFAULTS[mode])
+    from xuloom.editions import edition as resolve_edition
+    if resolve_edition(edition) == "core" and mode == "auto":
+        values["concurrency"] = 4
     if mode != "solo":
         if "agent_concurrency" in settings:
             values["concurrency"] = settings["agent_concurrency"]

@@ -142,7 +142,7 @@ class QueryEngine(
         explicit = {item.name for item in loaded}
         try:
             names = default_plugin_names(bundled=config.bundled_plugins, user=config.load_enabled_plugins,
-                                         exclude=explicit | set(config.disabled_plugins))
+                                         exclude=explicit | set(config.disabled_plugins), edition=config.edition)
         except Exception as error:
             return loaded + [LoadedPlugin("plugins.json", "", None, None, f"{type(error).__name__}: {error}")]
         return loaded + load_plugins(names, strict=False)
@@ -393,7 +393,7 @@ class QueryEngine(
 
     def _init_tools(self, config: EngineConfig):
         """Install the built-in tool set; latent tools stay hidden until activated."""
-        all_tools = default_tools()
+        all_tools = default_tools(edition=config.edition)
         for name in config.disabled_tools:
             all_tools.pop(name, None)
         self.builtin_tool_names = frozenset(all_tools)
@@ -409,10 +409,11 @@ class QueryEngine(
         """Build the shared context handed to every tool and wire runtime callbacks."""
         # Share state across instances for locks and cross-tool persistence
         self.tool_context = {
+            "edition": self.config.edition,
             "execution_sandbox": self.execution_sandbox,
             "workflow_completion": WorkflowCompletion(),
-            "skill_registry": SkillRegistry(self.session_cwd),
-            "agent_registry": AgentRegistry(self.session_cwd),
+            "skill_registry": SkillRegistry(self.session_cwd, edition=self.config.edition),
+            "agent_registry": AgentRegistry(self.session_cwd, edition=self.config.edition),
             "subagent_tasks": SubagentTasks(),
             "session_cwd": self.session_cwd,
             "read_file_state": {},
@@ -482,8 +483,9 @@ class QueryEngine(
         self.set_collaboration_mode(self.collaboration_mode, persist=False)
         self.execution_sandbox.notify = lambda event: self.tool_context["capability_event"](event) if callable(self.tool_context.get("capability_event")) else None
         self._sync_model_runtime_context()
-        from xuloom.features.schedules import add as add_schedule
-        self.tool_context["schedule_add"] = lambda prompt, **options: add_schedule(self, prompt, **options)
+        if self.config.edition != "core":
+            from xuloom.features.schedules import add as add_schedule
+            self.tool_context["schedule_add"] = lambda prompt, **options: add_schedule(self, prompt, **options)
         for t in self.available_tools.values():
             t.context = self.tool_context
         for t in self.latent_tools.values():

@@ -1,0 +1,22 @@
+{
+  "full": {
+    "name": "Xuloom",
+    "command": "xuloom",
+    "configurationDirectory": ".xuloom",
+    "bundledPlugins": true,
+    "disabledCommands": [],
+    "blockedRpcPrefixes": [],
+    "collaborationModes": ["solo", "auto", "ultra"]
+  },
+  "core": {
+    "name": "Xuloom Core",
+    "command": "xuloom-core",
+    "configurationDirectory": ".xuloom-core",
+    "bundledPlugins": false,
+    "disabledCommands": ["media", "maintenance", "computer-use", "scaling", "remote", "goal", "schedule", "pipeline"],
+    "blockedRpcPrefixes": ["media.", "maintenance.", "computer_use.", "scaling.", "remote.", "goal.", "goals.", "schedule.", "schedules."],
+    "collaborationModes": ["solo", "auto"],
+    "slashCommands": ["/help", "/quit", "/q", "/exit", "/palette", "/menu", "/commands", "/new", "/sessions", "/delete", "/clear", "/resume", "/continue", "/pending", "/withdraw", "/model", "/thinking", "/attach", "/mode", "/permissions", "/sandbox", "/agents", "/tools", "/status", "/git", "/git-status", "/link", "/summary", "/history", "/context", "/compact", "/undo"],
+    "tools": ["command_tool", "file_read_tool", "file_edit_tool", "file_write_tool", "grep_tool", "glob_tool", "agent_tool", "spawn_agent", "skill_tool", "tool_search_tool", "ask_user_question_tool", "send_message_tool"]
+  }
+}

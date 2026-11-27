@@ -162,6 +162,9 @@ class EngineConfig:
     """Append every live model response of the top-level engine to this JSONL cassette
     (replay it with :class:`xuloom.testing.ReplayModel`). Env: ``XULOOM_RECORD_RESPONSES``."""
 
+    edition: Optional[str] = None
+    """Product defaults: full (default) or core. Does not change explicit extension APIs."""
+
     def __post_init__(self):
         if self.reasoning_effort is not None and self.reasoning_effort not in EFFORTS:
             raise ValueError("Unsupported reasoning_effort")
@@ -193,6 +196,11 @@ class EngineConfig:
     def resolved(self, environ: Optional[Mapping[str, str]] = None) -> "EngineConfig":
         """Apply environment defaults once, returning a fully specified copy."""
         env = os.environ if environ is None else environ
+        from xuloom.editions import edition, packaged_edition, profile
+        product = edition(self.edition or env.get("XULOOM_EDITION") or packaged_edition())
+        selected_mode = self.collaboration_mode or env.get("XULOOM_COLLABORATION_MODE", "auto")
+        if selected_mode not in profile(product)["collaborationModes"]:
+            raise ValueError("This collaboration mode is not available in " + profile(product)["name"])
         provider = resolve_model_provider(self.model_provider, self.model, env)
         model = resolve_primary_model(provider, self.model, env)
         max_cost = self.max_cost_usd
@@ -209,13 +217,15 @@ class EngineConfig:
                 raise ValueError("XULOOM_MAX_COST_CNY must be a number") from error
         return dataclasses.replace(
             self,
+            edition=product,
+            bundled_plugins=self.bundled_plugins and profile(product)["bundledPlugins"],
             max_cost_usd=max_cost,
             max_cost_cny=cny_cost,
             record_responses=(self.record_responses if self.record_responses is not None
                               else (env.get("XULOOM_RECORD_RESPONSES", "") or None)),
             cwd=os.path.abspath(self.cwd or os.getcwd()),
             execution_mode=self.execution_mode or env.get("XULOOM_EXECUTION_MODE", "host"),
-            collaboration_mode=self.collaboration_mode or env.get("XULOOM_COLLABORATION_MODE", "auto"),
+            collaboration_mode=selected_mode,
             model_provider=provider,
             model=model,
             fallback_model=resolve_fallback_model(provider, self.fallback_model, model, env),

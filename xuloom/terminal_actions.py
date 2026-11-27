@@ -96,6 +96,8 @@ async def settings_command(engine, text, tui, console):
     name, _, argument = text.strip().partition(" ")
     name = name[1:].lower()
     choices = {"mode": ("solo", "auto", "ultra"), "permissions": ("ask", "full"), "sandbox": ("host", "workspace")}
+    from xuloom.editions import profile
+    choices["mode"] = tuple(profile(engine.config.edition)["collaborationModes"])
     argument = argument.strip().lower()
     if argument == "status":
         console.print({"mode": engine.collaboration_mode, "permissions": engine.permission_manager.approval_policy.mode,

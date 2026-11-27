@@ -31,7 +31,7 @@ def visible(engine):
     return {name: tool for name, tool in effective.items() if name not in NAMES and (name in selected or name not in builtin)}
 
 
-def compact_definition(definition):
+def compact_definition(definition, *, edition=None):
     """Keep JSON types, references, required fields and all validation bounds."""
     def project(value, names=False):
         if isinstance(value, list):
@@ -55,6 +55,8 @@ def compact_definition(definition):
     result = copy.deepcopy(definition)
     result["input_schema"] = project(result.get("input_schema", {}))
     result["description"] = BRIEFS.get(result.get("name"), " ".join(result.get("description", "").split())[:160])
+    if edition == "core" and result.get("name") == "tool_search_tool":
+        result["description"] = "Find and activate local search, skills, ordinary subagents and explicit extension tools."
     if result.get("name") in CORE_TOOLS:
         hints = {"argv": "Literal executable/arguments; no shell interpolation.",
             "wait_ms": "Wait milliseconds; may return earlier.", "stdin": "Exact UTF-8 input.",

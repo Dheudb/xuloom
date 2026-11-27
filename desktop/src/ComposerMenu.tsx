@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Paperclip, Target, Lightbulb, Puzzle, Store, Settings2, Clock3, Check, ShieldCheck, Gauge } from "lucide-react";
 import { t } from "./i18n";
+import { CORE } from "./edition";
 
 export default function ComposerMenu({ sessionId, disabled, plan, action }: {
   sessionId: string; disabled: boolean; plan: boolean;
@@ -40,7 +41,7 @@ export default function ComposerMenu({ sessionId, disabled, plan, action }: {
       aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)}><Plus size={21} /></button>
     {open && <div className="composer-add-menu" role="menu" aria-label={t("添加工具与模式")}>
       <div className="composer-menu-heading">{t("添加")}</div>
-      {options.map(({ name, label, description, icon: Icon }) => <button type="button" role="menuitem" key={name}
+      {options.filter(({ name }) => !CORE || !["goal", "schedule", "plan"].includes(name)).map(({ name, label, description, icon: Icon }) => <button type="button" role="menuitem" key={name}
         className={name === "skills" ? "composer-menu-divider" : ""} onClick={() => { setOpen(false); trigger.current?.focus(); action(name); }}>
         <Icon size={17} /><span>{label}</span><small>{description}</small>{name === "plan" && plan && <Check size={14} />}
       </button>)}

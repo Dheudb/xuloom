@@ -1,6 +1,7 @@
 """Names of ``xuloom <command>`` entry points; kept light for interactive startup."""
 import re
 import sys
+from xuloom.editions import profile
 
 _PLUGIN_COMMANDS = None
 _FAILED_COMMANDS: dict = {}
@@ -37,11 +38,13 @@ def mark_command_failed(name: str, error: BaseException) -> None:
 
 
 def command_names():
-    return BUILTIN_COMMANDS | set(plugin_commands())
+    return (BUILTIN_COMMANDS | set(plugin_commands())) - set(profile()["disabledCommands"])
 
 
 def is_command(argument: str) -> bool:
     """True when ``argument`` names a non-interactive command (built-in or from a plugin)."""
+    if argument in profile()["disabledCommands"]:
+        return False
     if argument in BUILTIN_COMMANDS:
         return True
     return bool(re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", argument or "")) and argument in plugin_commands()
@@ -49,6 +52,8 @@ def is_command(argument: str) -> bool:
 
 def disabled_command_hint(argument: str):
     """Explain why a bundled plugin's command is missing instead of treating it as a chat prompt."""
+    if argument in profile()["disabledCommands"]:
+        return "This command is not included in Xuloom Core. Use an explicit extension or the full edition."
     from xuloom.plugins import BUNDLED_PLUGINS, disabled_plugin_names
     try:
         if argument in BUNDLED_PLUGINS and argument in disabled_plugin_names():
