@@ -101,6 +101,8 @@ class CoreEntryTests(unittest.TestCase):
         result = self.run_core("--help")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("xuloom-core", result.stdout)
+        self.assertIn("{solo,auto}", result.stdout)
+        self.assertNotIn("ultra", result.stdout.lower())
         for word in ("scaling", "media", "maintenance", "pipeline", "remote"):
             self.assertNotIn(word, result.stdout.lower())
         for word in ("exec", "plugins", "mcp", "context", "serve"):

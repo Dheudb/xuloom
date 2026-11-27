@@ -1211,7 +1211,7 @@ def main():
                         action="store_true",
                         help="Auto-approve all tool calls (use for unattended/overnight runs)")
     parser.add_argument("prompt", nargs="*", help="Optional initial prompt (positional)")
-    parser.add_argument("--collaboration", choices=("solo", "auto", "ultra"), default=None,
+    parser.add_argument("--collaboration", choices=profile()["collaborationModes"], default=None,
                         help="Subagent collaboration policy; independent of reasoning effort")
     parser.add_argument("--sandbox", choices=("host", "workspace"), default=None, help="OS execution isolation; workspace fails closed if unavailable")
     args = parser.parse_args()
