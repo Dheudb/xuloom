@@ -3,7 +3,10 @@ import json
 import unittest
 from unittest.mock import AsyncMock, patch
 
-import test_tool_recovery as recovery
+try:
+    import test_tool_recovery as recovery
+except ImportError:
+    from tests import test_tool_recovery as recovery
 from xuloom.features import goals
 from xuloom.core.run_result import PersistenceError
 

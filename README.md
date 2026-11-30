@@ -79,7 +79,7 @@ config = config.replace(extra_tools=(ticket_lookup,))
 ```python
 def register(api):
     api.add_tool(ticket_lookup)
-    api.add_hook("BeforeToolUse", block_production_writes, tools=["bash_tool"])
+    api.add_hook("BeforeToolUse", block_production_writes, tools=["command_tool", "bash_tool"])
     api.add_model_adapter(MyAdapter())
     api.add_trace_exporter(MyExporter())
 ```

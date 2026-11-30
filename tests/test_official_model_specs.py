@@ -12,7 +12,10 @@ from xuloom.core.model_specs import official, with_defaults, OPENAI_MODELS
 from xuloom.core.model_catalog import public_config, select_reasoning
 from xuloom.context.compaction import policy
 from xuloom.core.config import safe_llm_call
-import test_tool_recovery as recovery
+try:
+    import test_tool_recovery as recovery
+except ImportError:
+    from tests import test_tool_recovery as recovery
 
 BASE = 'https://api.openai.com/v1'
 

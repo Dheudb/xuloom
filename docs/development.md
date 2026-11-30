@@ -97,7 +97,7 @@ codemod 不改比较、`switch` 分支、对象键、类型和字符串方法参
 
 ## 类型检查覆盖范围
 
-`mypy` 检查 `pyproject.toml` 的 `files` 列表，包括 `QueryEngine`（`engine.py`）、全部混入类（`engine_parts/`）和 `model_stream.py`。这些文件的方法大多没有注解，所以对它们打开了 `check_untyped_defs`，方法体照样检查。
+`mypy` 检查 `pyproject.toml` 的 `files` 列表（现已覆盖 89 个源文件），包括 `QueryEngine`（`engine.py`）、全部混入类（`engine_parts/`）、`model_stream.py`、`security/`、`memory/`、`utils/`、核心工具（`tools/`）以及拆分后的终端/桌面 RPC 子模块。引擎文件的方法大多没有注解，所以对它们打开了 `check_untyped_defs`，方法体照样检查。
 
 混入类彼此使用对方的属性和方法，单独检查一个混入类时 mypy 看不到这些成员。`xuloom/core/engine_state.py` 的 `EngineState` 把它们集中声明：实例属性写成注解，方法写成只在类型检查时存在的签名。所有混入类继承它；运行时它是空类，排在 MRO 最后（`object` 之前），不改变行为。每个真实方法都按对它所声明签名的覆盖来检查，签名改了没同步时 mypy 会报错。
 

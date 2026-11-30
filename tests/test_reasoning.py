@@ -4,7 +4,10 @@ import json
 import unittest
 from unittest.mock import patch
 
-import test_tool_recovery as recovery
+try:
+    import test_tool_recovery as recovery
+except ImportError:
+    from tests import test_tool_recovery as recovery
 from xuloom.core.engine import QueryEngine
 from xuloom.core.model_catalog import save_connection, select_model, select_reasoning, public_config
 from xuloom.core.reasoning import normalize_profile, configured_profile, request_options

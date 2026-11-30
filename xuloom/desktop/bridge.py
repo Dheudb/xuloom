@@ -12,18 +12,15 @@ from pathlib import Path
 from xuloom.branding import configuration_file
 
 from xuloom.core.config import load_config, load_config_into_env, update_config
-from xuloom.core.model_catalog import public_config, active_connection, save_connection, delete_connection, select_model, select_reasoning, discover_models, apply_connection_env, apply_catalog_env
-from xuloom.core.model_catalog import session_config, model_selection, connections
+from xuloom.core.model_catalog import public_config, active_connection, apply_connection_env, apply_catalog_env
+from xuloom.core.model_catalog import session_config
 from xuloom.security.permissions import ApprovalPolicy
-from xuloom.desktop.activity import restore_activity
 from xuloom.desktop.turns import TurnRecorder, conversation_history
-from xuloom.features.file_changes import legacy_changes, preview_file, preview_image_file
-from xuloom.features.workspace_files import list_directory, git_changes, git_file_diff, git_status
-from xuloom.core.storage import session_directory, artifact_directory
+from xuloom.core.storage import session_directory
 from xuloom.skills.registry import SkillRegistry
 from xuloom.agents.registry import AgentRegistry
 from xuloom.protocols.mcp_config import MCPConfigStore
-from xuloom.protocols.mcp_market import MCPMarket, materialize
+from xuloom.protocols.mcp_market import MCPMarket
 from xuloom.protocols.mcp_bridge import MCPBridge, runtime_info
 
 
@@ -153,28 +150,33 @@ class DesktopBridge:
     def config_stamp(self):
         try:
             stat = self.mcp_store.path.stat()
-            document=json.loads(self.mcp_store.path.read_text(encoding="utf-8"))
-            base=(stat.st_mtime_ns, stat.st_size)
+            document = json.loads(self.mcp_store.path.read_text(encoding="utf-8"))
+            base = (stat.st_mtime_ns, stat.st_size)
         except FileNotFoundError:
-            document={};base=None
-        except (OSError,ValueError):
+            document = {}
+            base = None
+        except (OSError, ValueError):
             return None
         # Include only the public file identity of this project's OAuth receipts.
         # CLI/another process can authorize a previously disconnected service;
         # its next turn must reconnect without touching model credentials.
         from xuloom.protocols.oauth_store import OAuthStore
-        manifests=[]
-        servers=self.mcp_store.skill_servers(manifests=manifests)
-        if isinstance(document,dict) and isinstance(document.get("mcpServers",{}),dict): servers.update(document.get("mcpServers",{}))
-        receipts=[]
-        for name,server in sorted(servers.items()):
-            if not isinstance(server,dict) or not isinstance(server.get("auth"),dict) or server["auth"].get("type")!="oauth":continue
-            path=OAuthStore(self.mcp_store,name,{}).path
+        manifests = []
+        servers = self.mcp_store.skill_servers(manifests=manifests)
+        if isinstance(document, dict) and isinstance(document.get("mcpServers", {}), dict):
+            servers.update(document.get("mcpServers", {}))
+        receipts = []
+        for name, server in sorted(servers.items()):
+            if not isinstance(server, dict) or not isinstance(server.get("auth"), dict) or server["auth"].get("type") != "oauth":
+                continue
+            path = OAuthStore(self.mcp_store, name, {}).path
             try:
-                stat=path.stat();identity=(stat.st_mtime_ns,stat.st_size)
-            except FileNotFoundError:identity=None
-            receipts.append((name,identity))
-        return base,tuple(receipts),tuple(manifests)
+                stat = path.stat()
+                identity = (stat.st_mtime_ns, stat.st_size)
+            except FileNotFoundError:
+                identity = None
+            receipts.append((name, identity))
+        return base, tuple(receipts), tuple(manifests)
 
     def mcp_snapshot(self):
         statuses = getattr(getattr(self.engine, "mcp_bridge", None), "statuses", {})
@@ -531,548 +533,30 @@ class DesktopBridge:
                 "cnyCapFromEnvironment": bool(os.environ.get("XULOOM_MAX_COST_CNY"))}
 
     async def dispatch(self, method, params):
-        from xuloom.editions import require_method, profile, edition
+        from xuloom.editions import edition, require_method
+        from xuloom.desktop.bridge_protocol_rpc import dispatch_protocol_rpc
+        from xuloom.desktop.bridge_workspace_rpc import dispatch_workspace_rpc
+
         require_method(method)
         if edition() == "core" and method in {"computerUse.get", "computerUse.set", "agents.pipeline", "task.readiness"}:
             raise ValueError("This capability is not included in Xuloom Core")
-        if method in {"computerUse.get", "computerUse.set"}:
-            from xuloom.computer_use.plugin import settings
-            return settings(method, params)
-        if method == 'task.readiness':
-            from .readiness import inspect
-            return await asyncio.to_thread(inspect,self.config(),self.execution_mode)
-        if method.startswith("scaling."):
-            if method in {"scaling.config", "scaling.save"}:
-                from xuloom.scaling import config as scaling_config
-                if method == "scaling.config":
-                    return await asyncio.to_thread(scaling_config.public_config)
-                return await asyncio.to_thread(scaling_config.save, params.get("nodes"))
-            from xuloom.scaling.control import invoke
-            return await invoke(method, params)
-        if method in {"context.get", "context.compact"}:
-            from xuloom.context.compaction import status
-            if method == "context.compact": self.require_idle()
-            engine = await self.ensure_engine(write=method == "context.compact")
-            if method == "context.compact":
-                engine.abort_event.clear()
-                try:
-                    await engine._apply_layered_compaction_if_needed(lambda _: None, force=True, focus=str(params.get("focus") or "")[:4000])
-                except asyncio.CancelledError:
-                    raise ValueError("上下文压缩已取消，原始记录已保留") from None
-            return status(engine)
-        if method == "runtime.info":
-            import socket
-            from xuloom import __version__
-            return {"protocol": 1, "version": __version__, "edition": edition(), "product": profile()["name"], "hostname": socket.gethostname(),
-                "platform": sys.platform, "cwd": str(self.cwd), "attachments": 1, "transport": "ssh" if os.environ.get("XULOOM_REMOTE") == "1" else "stdio"}
-        if method.startswith("attachments."):
-            from xuloom.desktop import attachment_transfer
-            return await attachment_transfer.dispatch(self, method, params)
-        if method.startswith("remote."):
-            if method in {"remote.references", "remote.forget"}:
-                from xuloom.remote import navigation
-                if method == "remote.references": return {"references": navigation.references()}
-                return navigation.forget(params.get("id"), params.get("version"), confirm=params.get("confirm"))
-            from xuloom.remote import config as remote_config
-            if method == "remote.profiles": return {"connections": remote_config.profiles()}
-            if method == "remote.save": return remote_config.save(params)
-            if method == "remote.remove":
-                remote_config.remove(params.get("id")); return {"removed": True}
-            if method == "remote.check":
-                from xuloom.remote.ssh import SSHClient
-                client = SSHClient(remote_config.resolve(params.get("id")))
-                try: return await client.start()
-                finally: await client.aclose()
-            if method == "remote.models":
-                from xuloom.remote.ssh import SSHClient
-                client = SSHClient(remote_config.resolve(params.get("id")))
-                try:
-                    await client.start()
-                    config = await client.request("config.get")
-                    return {"connections": config["connections"]}
-                finally:
-                    await client.aclose()
-            raise ValueError("Unknown SSH configuration operation")
-        if method == "sessions.list":
-            return self.sessions()
-        if method == "sessions.side":
-            # A fresh session, never a fork/replay of the parent's active tools.
-            if not self.resume_id or self.side_chat:
-                raise ValueError("Side chat requires a parent conversation, not another side chat")
-            draft = params.get("draft", "")
-            if not isinstance(draft, str) or len(draft) > 20000:
-                raise ValueError("Invalid side chat context")
-            scope = params.get("scope", "project")
-            if scope not in {"project", "standalone"}:
-                raise ValueError("Invalid side chat scope")
-            from xuloom.core.session_mutation import mutate
-            from xuloom.core.session import SessionManager
-            identity = str(uuid.uuid4())
-            await asyncio.to_thread(mutate, {"action": "create", "project": str(self.cwd),
-                "session_id": identity, "scope": scope, "created": int(time.time() * 1000)})
-            metadata = {"side_chat": {"parentSessionId": self.resume_id},
-                "model_selection": copy.deepcopy(self.model_selection or model_selection(session_config(load_config(), self.model_selection))),
-                "collaboration_mode": "solo", "execution_mode": self.execution_mode}
-            with SessionManager(cwd=self.cwd) as manager:
-                manager.acquire_writer(identity)
-                manager.load_session_state(identity)
-                if not manager.save_session_state(identity, [], metadata):
-                    raise OSError("Could not save the side conversation")
-            return {"sessionId": identity, "project": str(self.cwd)}
-        if method == "sessions.create":
-            from xuloom.core.session import SessionManager
-            identity = str(uuid.uuid4())
-            with SessionManager(cwd=self.cwd) as manager:
-                manager.acquire_writer(identity)
-                if not manager.save_session_state(identity, [], {}):
-                    raise OSError("Could not save the new conversation")
-            return {"sessionId": identity, "project": str(self.cwd)}
-        if method == 'preferences.seed':
-            if not (load_config().get('new_session_preferences') or {}).get('model'):
-                await self.remember_preferences()
-            return True
-        if method == "session.status":
-            from xuloom.core.session import SessionManager
-            from xuloom.core.session_lock import SessionLock, SessionBusyError
-            identity = params.get("sessionId")
-            if not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", identity):
-                raise ValueError("Invalid session ID")
-            path = session_directory(self.cwd) / (identity + ".json")
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            owned = self.engine is not None and self.engine.session_id == identity and self.engine.session_manager.owns_writer(identity)
-            writer = "current" if owned else "available"
-            if not owned:
-                with SessionManager(cwd=self.cwd) as manager:
-                    probe = SessionLock(manager.lock_directory, identity)
-                    try: probe.acquire()
-                    except SessionBusyError: writer = "elsewhere"
-                    finally: probe.close()
-            metadata = raw.get("metadata", {}) if isinstance(raw, dict) else {}
-            return {"sessionId": identity, "writer": writer, "busy": self.busy() if owned else None,
-                "lastResult": metadata.get("last_run_result"), "revision": raw.get("revision") if isinstance(raw, dict) else None}
-        if method == "browser.capture_result":
-            future = self.capture_pending.get(params.get("requestId"))
-            if future is None or future.done():
-                return False
-            future.set_result(params.get("result"))
-            return True
-        if method.startswith("goal."):
-            from xuloom.features import goals
-            if method == "goal.get":
-                if self.engine and self.engine.session_manager.owns_writer(self.engine.session_id): return copy.deepcopy(self.engine.goal)
-                from xuloom.core.session import SessionManager
-                with SessionManager(cwd=self.cwd) as manager:
-                    sid = self.engine.session_id if self.engine else self.resume_id
-                    raw = manager.load_session_state(sid) if sid else {}
-                    return goals.snapshot(manager, sid, raw.get("metadata", {}).get("goal"))
-            if method == "goal.control":
-                engine = await self.ensure_engine(write=True)
-                result = await goals.control(engine, params["action"], params.get("reason", ""))
-                self.emit({"type": "goal_changed", "goal": result})
-                return result
-            if method == "goal.update":
-                if not isinstance(params.get("objective"), str) or not params["objective"].strip():
-                    raise ValueError("请填写目标")
-                if self.busy(): await self.dispatch("stop", {})
-                self.require_idle()
-                engine = await self.ensure_engine(write=True)
-                result = goals.update_objective(engine, params["objective"])
-                self.emit({"type": "goal_changed", "goal": result})
-                if params.get("resume"):
-                    self.stop_requested = False
-                    self.turn_task = asyncio.create_task(self.goal_turn(engine))
-                return result
-            self.require_idle()
-            engine = await self.ensure_engine(write=True)
-            if method == "goal.create":
-                result = goals.create(engine, params["objective"], params["criteria"], checks=params.get("checks"),
-                    rounds=params.get("rounds", 20), seconds=params.get("seconds", 1800),
-                    output_tokens=params.get("output_tokens", 50000), skills=params.get("skills"), continuous=True, limits=params.get("limits"))
-                engine.set_mode("normal")
-                if not engine.persist_session_state():
-                    raise OSError("目标已创建，但执行模式保存失败；请重新打开会话检查目标状态")
-                self.emit({"type": "goal_changed", "goal": result})
-                return result
-            if method == "goal.run":
-                if engine.goal and not engine.goal.get("continuous"):
-                    engine.goal.update(continuous=True)
-                    goals.save(engine)
-                self.stop_requested = False
-                self.turn_task = asyncio.create_task(self.goal_turn(engine))
-                return {"started": True}
-            raise ValueError("Unknown goal operation")
-        if method.startswith("schedule."):
-            from xuloom.features import schedules
-            if method == "schedule.list": return schedules.list_items()
-            if method == "schedule.due": return schedules.list_items(due=True)
-            if method == "schedule.control": return schedules.change(params["id"], params["action"])
-            if method == "schedule.add":
-                engine = await self.ensure_engine(write=True)
-                return schedules.add(engine, params["prompt"], due_at=params.get("due_at", time.time()), interval=params.get("interval"), skills=params.get("skills"),
-                    trigger=params.get("trigger"), request_id=params.get("request_id"))
-            if method == "schedule.deliver":
-                if self.busy() or self.mcp_testing: return {"status": "queued"}
-                engine = await self.ensure_engine(write=True)
-                async def execute(text, skills):
-                    self.stop_requested = False
-                    self.emit({"type": "managed_turn_started", "text": text})
-                    return await self.turn(text, skills, "normal")
-                async def delivery():
-                    try: await schedules.deliver(engine, params["id"], execute)
-                    except Exception as error:
-                        self.emit({"type": "turn_error", "message": str(error)})
-                        self.emit({"type": "turn_finished"})
-                self.turn_task = asyncio.create_task(delivery())
-                return {"started": True}
-            raise ValueError("Unknown schedule operation")
-        if method == "storage.mutate":
-            from xuloom.core.session_mutation import mutate
-            return mutate(params)
-        if method == "chat.resolve":
-            from xuloom.features.chat_links import resolve_link
-            return resolve_link(params.get("url"), require_openable=True)
-        if method == "config.get":
-            return self.config()
-        if method == "collaboration.get":
-            return {"collaborationMode": self.collaboration_mode}
-        if method == "execution.cleanup":
-            self.require_idle()
-            from xuloom.security.sandbox_cleanup import retry
-            from xuloom.security.execution import ExecutionSandbox
-            retry(str(self.cwd), params.get("id"))
-            return ExecutionSandbox(str(self.cwd), self.execution_mode).status()
-        if method in {"execution.get", "execution.set"}:
-            from xuloom.security.execution import ExecutionSandbox
-            if method == "execution.set":
-                self.require_idle()
-                mode = params.get("mode")
-                candidate = ExecutionSandbox(str(self.cwd), mode)
-                if candidate.enabled and not candidate.status()["available"]:
-                    raise ValueError(candidate.status()["message"])
-                if self.engine:
-                    self.engine.require_writer()
-                    if self.engine.sandbox_manager.active_sandbox:
-                        raise ValueError("请先退出工作区副本隔离，再切换系统执行隔离")
-                    previous = self.engine.execution_sandbox.mode
-                    self.engine.execution_sandbox.mode = mode
-                    if not self.engine.persist_session_state():
-                        self.engine.execution_sandbox.mode = previous
-                        raise OSError("执行隔离设置保存失败")
-                    if candidate.enabled:
-                        await asyncio.gather(*(server.stop() for server in getattr(getattr(self.engine, "lsp_manager", None), "servers", {}).values()))
-                    await self.reload_mcp()
-                elif self.resume_id:
-                    from xuloom.core.session import SessionManager
-                    with SessionManager(cwd=str(self.cwd)) as manager:
-                        manager.acquire_writer(self.resume_id)
-                        raw = manager.load_session_state(self.resume_id)
-                        if not raw.get("_valid"):
-                            raise ValueError("Session could not be resumed")
-                        raw["metadata"]["execution_mode"] = mode
-                        if not manager.save_session_state(self.resume_id, raw["messages"], raw["metadata"]):
-                            raise OSError("执行隔离设置保存失败")
-                self.execution_mode = mode
-            result = ExecutionSandbox(str(self.cwd), self.execution_mode).status()
-            return {"executionMode": self.execution_mode, **result}
-        if method == "collaboration.set":
-            self.require_idle()
-            from xuloom.agents.collaboration import policy
-            mode = params.get("mode")
-            profile = policy(mode, self.skills.settings())
-            if self.engine:
-                self.engine.set_collaboration_mode(mode)
-            elif self.resume_id:
-                # Changing a local preference must not require an API connection.
-                from xuloom.core.session import SessionManager
-                with SessionManager(cwd=str(self.cwd)) as manager:
-                    manager.acquire_writer(self.resume_id)
-                    raw = manager.load_session_state(self.resume_id)
-                    if not raw.get("_valid"):
-                        raise ValueError("Session could not be resumed")
-                    raw["metadata"]["collaboration_mode"] = mode
-                    raw["metadata"].pop("collaboration_run", None)
-                    if not manager.save_session_state(self.resume_id, raw["messages"], raw["metadata"]):
-                        raise OSError("协作档位保存失败: " + manager.last_save_error)
-            self.collaboration_mode = mode
-            await self.remember_preferences()
-            value = {"collaborationMode": mode, "limits": profile}
-            self.emit({"type": "collaboration_mode_changed", **value})
+
+        handled, value = await dispatch_protocol_rpc(self, method, params)
+        if handled:
             return value
-        if method == "permissions.get":
-            return {"permissionMode": self.approval_policy.mode}
-        if method == "permissions.set":
-            self.approval_policy.set_mode(params.get("mode"))
-            if self.engine and self.approval_policy.mode == "ask":
-                self.engine.permission_manager.always_allow_tools.clear()
-                if self.engine.session_manager.owns_writer(self.engine.session_id):
-                    self.engine.persist_session_state()
-            if self.approval_policy.mode == "full":
-                for request_id, future in list(self.pending.items()):
-                    if self.pending_kinds.get(request_id) in {"permission", "plan_approval"} and not future.done():
-                        future.set_result("allow")
-            await self.remember_preferences()
-            self.emit({"type": "permission_mode_changed", "permissionMode": self.approval_policy.mode})
-            return {"permissionMode": self.approval_policy.mode}
-        if method == "config.models":
-            return await discover_models(load_config(), params)
-        if method in {"pricing.get", "pricing.save", "pricing.reload"}:
-            return await asyncio.to_thread(self.pricing, method, params)
-        if method == "mcp.list":
-            return await asyncio.to_thread(self.mcp_snapshot)
-        if method in {"mcp.oauth.cancel","mcp.oauth.callback"}:
-            if not self.oauth_task or self.oauth_task.done() or self.oauth_name!=params.get("name"):
-                raise ValueError("此服务没有等待中的 OAuth 登录")
-            if method=="mcp.oauth.callback":
-                if not self.oauth_callback.accept(params.get("url","")):
-                    raise ValueError("回调不匹配此登录，尚未使用授权码")
-                return {"accepted":True}
-            self.oauth_task.cancel()
-            await asyncio.gather(self.oauth_task,return_exceptions=True)
-            return {"status":"cancelled"}
-        if method in {"mcp.oauth.login","mcp.oauth.logout"}:
-            self.require_idle()
-            if self.execution_mode=="workspace": raise ValueError("系统隔离模式不在宿主执行 OAuth 登录或撤销")
-            if self.mcp_testing: raise ValueError("请先完成或取消当前 MCP 操作")
-            if not runtime_info()["available"]: raise ValueError(runtime_info()["message"])
-            from xuloom.protocols.mcp_config import validate_server
-            from xuloom.protocols.oauth_store import OAuthStore
-            from xuloom.protocols.oauth_callback import OAuthCallback
-            from xuloom.protocols.mcp_oauth import login, logout
-            name=params.get("name","")
-            raw=(await asyncio.to_thread(self.mcp_store.read,include_skills=True))["mcpServers"].get(name)
-            configured=validate_server(raw)
-            if configured.get("auth",{}).get("type")!="oauth": raise ValueError("先为此 HTTP 服务选择 OAuth 登录")
-            store=OAuthStore(self.mcp_store,name,configured)
-            self.mcp_testing=True
-            try:
-                if method=="mcp.oauth.logout":
-                    result=await logout(store)
-                else:
-                    self.oauth_callback=OAuthCallback();self.oauth_name=name
-                    async def notify(event):
-                        # Deliberately bypass turn recorders and model context.
-                        self.output({"type":"mcp_oauth_authorize","name":name,**event})
-                    self.oauth_task=asyncio.create_task(login(store,self.oauth_callback,notify))
-                    try: result=await self.oauth_task
-                    except asyncio.CancelledError: result={"status":"cancelled"}
-                return {**result,"snapshot":await asyncio.to_thread(self.mcp_snapshot)}
-            finally:
-                self.oauth_task=None;self.oauth_callback=None;self.oauth_name=None
-                self.mcp_testing=False
-        if method == "mcp.market":
-            return await self.mcp_market.search(params.get("query", ""), params.get("source", "builtin"), params.get("cursor", ""))
-        if method in {"mcp.install", "mcp.save", "mcp.toggle", "mcp.remove", "mcp.reload", "mcp.test"}:
-            if self.execution_mode == "workspace" and method == "mcp.test":
-                raise ValueError("系统隔离模式不启动未受限的 MCP 服务；未在宿主执行。")
-            self.require_idle()
-            if self.mcp_testing:
-                raise ValueError("Wait for the MCP connection test to finish")
-            name = params.get("name", "")
-            if method == "mcp.install":
-                entry = self.mcp_market.entries.get(params.get("id"))
-                if not entry:
-                    raise ValueError("Refresh the market before installing this entry")
-                await asyncio.to_thread(self.mcp_store.save, name or entry["id"], materialize(entry, params.get("values", {})))
-            elif method == "mcp.save":
-                await asyncio.to_thread(self.mcp_store.save, name, params.get("config", {}), existing=params.get("existing", False))
-            elif method == "mcp.toggle":
-                await asyncio.to_thread(self.mcp_store.toggle, name, params.get("enabled"))
-            elif method == "mcp.remove":
-                await asyncio.to_thread(self.mcp_store.remove, name)
-            elif method == "mcp.reload":
-                await self.reload_mcp()
-            elif method == "mcp.test":
-                if name not in self.mcp_store.read(include_skills=True)["mcpServers"]:
-                    raise ValueError("Unknown MCP server")
-                self.mcp_testing = True
-                bridge = MCPBridge(str(self.mcp_store.path))
-                try:
-                    await bridge.load_and_connect(only=name, include_disabled=True)
-                    return {"runtime": runtime_info(), **bridge.statuses.get(name, {})}
-                finally:
-                    await bridge.cleanup()
-                    self.mcp_testing = False
-            return await asyncio.to_thread(self.mcp_snapshot)
-        if method == "initialize":
-            if self.attachment_upload is not None: raise ValueError("Finish the attachment upload before switching sessions")
-            self.approval_policy.set_mode(params.get("permissionMode", "ask"))
-            sid = params.get("sessionId")
-            if sid and not re.fullmatch(r"[a-zA-Z0-9_-]+", sid):
-                raise ValueError("Invalid session ID")
-            self.resume_id = sid
-            messages = []
-            raw = {"messages": []}
-            if sid:
-                raw = json.loads((session_directory(self.cwd) / (sid + ".json")).read_text(encoding="utf-8"))
-                messages = raw if isinstance(raw, list) else raw.get("messages", [])
-            metadata = raw.get("metadata", {}) if isinstance(raw, dict) else {}
-            cfg = load_config()
-            if sid and not messages and not metadata:
-                preferences = cfg.get('new_session_preferences') or {}
-                choice = preferences.get('model')
-                try:
-                    chosen = session_config(cfg, choice, required=True) if choice else cfg
-                except ValueError:
-                    chosen = cfg  # Removed API/model cannot retain an unusable credential binding.
-                seeded = {'model_selection':model_selection(chosen, choice),
-                    'collaboration_mode':preferences.get('collaborationMode','auto')}
-                if seeded['collaboration_mode'] not in {'solo','auto','ultra'}: seeded['collaboration_mode']='auto'
-                from xuloom.core.session import SessionManager
-                with SessionManager(cwd=str(self.cwd)) as manager:
-                    manager.acquire_writer(sid)
-                    current = manager.load_session_state(sid)
-                    if current.get('metadata') or current.get('messages'):
-                        raw = current; messages = current.get('messages',[]); metadata = current.get('metadata',{})
-                    else:
-                        if not manager.save_session_state(sid,[],seeded): raise OSError('新会话偏好保存失败')
-                        metadata = seeded; raw = {'messages':[], 'metadata':seeded}
-                        if params.get('inheritPreferences') is True or 'permissionMode' not in params:
-                            self.approval_policy.set_mode(preferences.get('permissionMode','ask') if preferences.get('permissionMode','ask') in {'ask','full'} else 'ask')
-            self.side_chat = metadata.get("side_chat")
-            self.model_selection = metadata.get("model_selection")
-            if not self.model_selection:
-                runtime = metadata.get("model_runtime", {})
-                matching = next((item for item in connections(cfg) if item["provider"] == runtime.get("provider")
-                    and item.get("base_url", "") == runtime.get("api_base_url", "")
-                    and runtime.get("primary_model") in item.get("models", [])), None)
-                chosen = session_config(cfg, {"connectionId": matching["id"], "model": runtime["primary_model"]}) if matching else cfg
-                self.model_selection = model_selection(chosen)
-            activity, workers = restore_activity(raw, self.cwd)
-            saved_changes = raw.get("metadata", {}).get("file_changes", []) if isinstance(raw, dict) else []
-            saved_paths = {os.path.normcase(item["path"]) for item in saved_changes}
-            self.file_changes = saved_changes + [item for item in legacy_changes(activity, self.cwd) if os.path.normcase(item["path"]) not in saved_paths]
-            traces = raw.get("metadata", {}).get("turn_traces", []) if isinstance(raw, dict) else []
-            self.collaboration_mode = raw.get("metadata", {}).get("collaboration_mode", "auto") if isinstance(raw, dict) else "auto"
-            self.execution_mode = raw.get("metadata", {}).get("execution_mode", "host") if isinstance(raw, dict) else "host"
-            controlled = bool(raw.get("metadata", {}).get("delegation", {}).get("authority_required")) if isinstance(raw, dict) else False
-            controlled_model = raw.get("metadata", {}).get("delegation", {}).get("remote_worker", {}).get("model_binding", {}).get("model") if controlled else None
-            return {"sideChat": self.side_chat, "steering": True, "pendingInputs": raw.get("metadata", {}).get("user_inbox", []) if isinstance(raw, dict) else [], "controlledExecution": controlled, "controlledModel": controlled_model, "project": str(self.cwd), "persistedId": sid, "executionMode": self.execution_mode, "collaborationMode": self.collaboration_mode, "permissionMode": self.approval_policy.mode, "config": self.config(), "capabilities": self.capabilities(), "sessions": self.sessions(), "history": self.history(messages, traces), "activity": activity, "workers": workers, "fileChanges": self.file_changes}
-        if method in {"files.documentInfo", "files.documentPage"}:
-            from xuloom.features.document_preview import inspect
-            return await asyncio.to_thread(inspect, self.cwd, params.get("path"), self.file_changes,
-                metadata=method == "files.documentInfo", expected_version=params.get("version"),
-                section=params.get("section", 0), offset=params.get("offset", 0), width=params.get("width", 1200))
-        if method == "files.read":
-            return preview_file(self.cwd, params.get("path"), self.file_changes)
-        if method == "files.reference":
-            from xuloom.features.workspace_files import inspect_reference
-            return inspect_reference(self.cwd, params.get("path"), self.file_changes, params.get("basePath"))
-        if method in {"files.htmlInfo", "files.htmlChunk"}:
-            from xuloom.features import html_preview
-            if method == "files.htmlInfo":
-                return await asyncio.to_thread(html_preview.info, self.cwd, params.get("path"), self.file_changes, params.get("asset"))
-            return await asyncio.to_thread(html_preview.read, self.cwd, params.get("path"), self.file_changes,
-                params.get("asset"), params.get("version"), params.get("offset", 0), params.get("length", 262144))
-        if method in {"files.mediaInfo", "files.mediaChunk"}:
-            from xuloom.features import media_preview as preview
-            if method == "files.mediaInfo":
-                return await asyncio.to_thread(preview.info, self.cwd, params.get("path"), self.file_changes)
-            return await asyncio.to_thread(preview.read, self.cwd, params.get("path"), self.file_changes,
-                params.get("version"), params.get("offset", 0), params.get("length", 262144))
-        if method in {"session.transcript", "session.transcriptImage"}:
-            from xuloom.features.agent_history import inspect
-            sid = params.get("sessionId", self.engine.session_id if self.engine else self.resume_id)
-            if not sid:
-                raise ValueError("请先打开已保存的会话")
-            if method == "session.transcriptImage" and params.get("imageIndex") is None:
-                raise ValueError("请选择历史记录中的图片")
-            return await inspect(self.cwd, sid, agent_id=params.get("agentId"), cursor=params.get("cursor"),
-                limit=params.get("limit", 40), image_index=params.get("imageIndex") if method.endswith("Image") else None,
-                version=params.get("version"))
-        if method == "session.summary":
-            from xuloom.features.session_summary import read_summary
-            sid = self.engine.session_id if self.engine else self.resume_id
-            if not sid:
-                return {"version": 1, "scope": "turn", "turnId": None, "files": [], "sources": [], "tools": [], "warnings": [], "legacySourcesUnavailable": False}
-            return await asyncio.to_thread(read_summary, self.cwd, sid,
-                turn_id=params.get("turnId"), all_turns=params.get("all") is True)
-        if method == "files.image":
-            return await asyncio.to_thread(preview_image_file, self.cwd, params.get("path"), self.file_changes, params.get("basePath"))
-        if method == "media.read":
-            from xuloom.context.tool_media import image_preview
-            sid = self.engine.session_id if self.engine else self.resume_id
-            if not sid or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid):
-                raise ValueError("请先打开保存此图像的会话")
-            return await asyncio.to_thread(image_preview, artifact_directory(self.cwd) / sid,
-                params.get("id"), thumbnail=params.get("thumbnail") is True)
-        if method == "files.undo":
-            self.require_idle()
-            if params.get("confirm") is not True:
-                raise ValueError("请确认撤销文件最近一次写入")
-            engine = await self.ensure_engine(write=True)
-            return await engine.undo_file(params.get("revisionId"))
-        if method == "files.list":
-            return list_directory(self.cwd, params.get("path", ""))
-        if method == "git.status":
-            return await git_status(self.cwd)
-        if method == "files.gitDiff":
-            return await git_file_diff(self.cwd, params.get("path"))
-        if method == "capabilities.list":
-            return self.capabilities()
-        if method == "capabilities.create":
-            self.require_idle()
-            from xuloom.desktop.capability_config import create_definition
-            create_definition(self.skills, params)
-            return self.capabilities()
-        if method == "capabilities.directory":
-            kind = params.get("kind")
-            if kind not in {"skills", "agents"}:
-                raise ValueError("Unknown capability kind")
-            root = self.skills.home if params.get("scope") == "global" else self.cwd
-            from xuloom.editions import profile
-            directory = root / profile(self.skills.edition)["configurationDirectory"] / kind
-            directory.mkdir(parents=True, exist_ok=True)
-            return str(directory)
-        if method == "capabilities.example":
-            self.require_idle()
-            from xuloom.editions import profile
-            configuration_directory = profile(self.skills.edition)["configurationDirectory"]
-            files = {
-                self.cwd / configuration_directory / "skills/project-review/SKILL.md": "---\nname: project-review\ndescription: Review project structure, implementation and tests.\n---\n\nRead references/checklist.md before reviewing. Inspect relevant source and report concrete findings with file paths. Do not modify code unless explicitly requested.\n",
-                self.cwd / configuration_directory / "skills/project-review/references/checklist.md": "# Review checklist\n\nCheck correctness, error handling, project boundaries and meaningful test coverage. Clearly distinguish verified findings from uncertainty.\n",
-                self.cwd / configuration_directory / "agents/reviewer.md": "---\nname: reviewer\ndescription: Review code independently and report concrete issues.\nmodel: inherit\ntools: Read, Grep, Glob, Skill\nskills: [project-review]\n---\n\nInspect the assigned code using the project-review skill. Report actionable issues with file paths and reasons. Do not modify files.\n",
-            }
-            if any(path.exists() for path in files):
-                raise ValueError("示例文件已存在；请导入或刷新现有定义，不会覆盖文件。")
-            for path, body in files.items():
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("x", encoding="utf-8") as stream:
-                    stream.write(body)
-            return self.capabilities()
-        if method == "capabilities.import":
-            self.require_idle()
-            kind = params.get("kind")
-            if kind not in {"skills", "agents"}:
-                raise ValueError("Unknown capability kind")
-            path = Path(params["path"]).resolve()
-            if not path.is_dir():
-                raise ValueError("Choose an existing directory")
-            if kind == "skills" and not any(path.rglob("SKILL.md")):
-                raise ValueError("This directory contains no SKILL.md")
-            if kind == "agents" and not any(path.glob("*.md")):
-                raise ValueError("Choose a directory containing agent Markdown files")
-            key = "skill_roots" if kind == "skills" else "agent_roots"
-            roots = self.skills.settings().get(key, [])
-            if str(path) not in roots:
-                self.skills.update(**{key: roots + [str(path)]})
-            return self.capabilities()
-        if method == "capabilities.toggle":
-            raise ValueError("Skills are available automatically; select a skill to use it")
-        if method == "skills.read":
-            return self.skills.read(params["name"])
-        if method == "agents.read":
-            agent = self.agents.resolve(params["name"])
-            if agent.get("path"):
-                return Path(agent["path"]).read_text(encoding="utf-8-sig")
-            return str(agent.get("system_prompt", agent.get("description", "")))
-        if method in {'prompt.append','prompt.withdraw'}:
-            if method == 'prompt.append':
+
+        handled, value = await dispatch_workspace_rpc(self, method, params)
+        if handled:
+            return value
+
+        if method in {"prompt.append", "prompt.withdraw"}:
+            if method == "prompt.append":
                 if not self.busy() or self.engine is None:
-                    raise ValueError('任务已结束，请直接发送新消息；补充内容仍保留在输入框中')
-                return self.engine.queue_input(params.get('text'),params.get('requestId'))
+                    raise ValueError("任务已结束，请直接发送新消息；补充内容仍保留在输入框中")
+                return self.engine.queue_input(params.get("text"), params.get("requestId"))
             engine = await self.ensure_engine(write=True)
             from xuloom.core.steering import withdraw
-            return withdraw(engine,params.get('requestId'))
+            return withdraw(engine, params.get("requestId"))
         if method == "prompt.resume":
             self.require_idle()
             engine = await self.ensure_engine(write=True)
@@ -1088,7 +572,8 @@ class DesktopBridge:
             self.turn_task = asyncio.create_task(self.turn("", [], engine.get_mode(), resume_trace=copy.deepcopy(previous)))
             return {"started": True}
         if method == "prompt":
-            if self.attachment_upload is not None: raise ValueError("Attachment upload has not finished; task was not submitted")
+            if self.attachment_upload is not None:
+                raise ValueError("Attachment upload has not finished; task was not submitted")
             if self.busy() or self.mcp_testing:
                 raise ValueError("A turn or MCP connection operation is already running")
             attachment_ids = params.get("attachments", [])
@@ -1135,91 +620,15 @@ class DesktopBridge:
             if self.engine:
                 cleanup.append(asyncio.create_task(self.engine.request_abort()))
                 cleanup.append(asyncio.create_task(self.engine.tool_context["command_sessions"].close()))
-            # Stop the parent immediately as well as its owned resources.
-            # Waiting for resource cleanup first can leave an interactive
-            # tool waiting for a parent turn that hasn't been cancelled yet.
             if self.turn_task is not None and not self.turn_task.done():
                 self.turn_task.cancel()
                 cleanup.append(self.turn_task)
             results = await asyncio.gather(*cleanup, return_exceptions=True)
             for result in results:
-                if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError): raise result
+                if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                    raise result
             return True
-        if method in {"agents.cancel", "agents.resume_queue"}:
-            if not self.engine:
-                await self.ensure_engine(write=True)
-            self.engine.require_writer()
-            if method == "agents.resume_queue":
-                return json.loads(await self.engine.available_tools["agent_tool"].execute(action="resume_queue", agent_ids=params.get("agentIds")))
-            return json.loads(await self.engine.available_tools["agent_tool"].execute(action="cancel", agent_id=params["agentId"]))
-        if method == "agents.tree":
-            from xuloom.agents.pipeline import tree, read_tree
-            return tree(self.engine.tool_context, params.get("runId")) if self.engine else read_tree(str(self.cwd), self.resume_id, params.get("runId")) if self.resume_id else {"runs": []}
-        if method == "agents.pipeline":
-            self.require_idle()
-            engine = await self.ensure_engine(write=True)
-            engine.abort_event.clear()
-            self.turn_task = asyncio.create_task(self.pipeline_control(engine, params))
-            return {"started": True}
-        if method in {"agents.list", "agents.capacity"}:
-            await self.ensure_engine()
-            return json.loads(await self.engine.available_tools["agent_tool"].execute(action=method.split(".")[1]))
-        if method in {"config.save", "config.select", "config.delete", "config.reasoning"}:
-            self.require_idle()
-            if self.resume_id and method in {"config.select", "config.reasoning"}:
-                cfg = load_config()
-                if method == "config.select":
-                    cfg = select_model(cfg, params.get("connectionId"), params.get("model"))
-                    cfg = session_config(cfg, {"connectionId": params["connectionId"], "model": params["model"],
-                        "reasoning": (self.model_selection or {}).get("reasoning", {})}, required=True)
-                else:
-                    cfg = select_reasoning(session_config(cfg, self.model_selection, required=True), params)
-                self.save_model_selection(model_selection(cfg, self.model_selection))
-                if self.engine:
-                    await self.sync_model(self.engine)
-                await self.remember_preferences()
-                return self.config()
-            if method == "config.delete":
-                if params.get("confirm") is not True:
-                    raise ValueError("请确认删除 API 连接")
-                change = lambda cfg: delete_connection(cfg, params.get("connectionId"))
-            elif method == "config.reasoning":
-                change = lambda cfg: select_reasoning(cfg, params)
-            else:
-                change = (lambda cfg: save_connection(cfg, params)) if method == "config.save" else (lambda cfg: select_model(cfg, params.get("connectionId"), params.get("model")))
-            cfg = await asyncio.to_thread(update_config, change)
-            if self.resume_id and (method == "config.save" or method == "config.delete" and (self.model_selection or {}).get("connectionId") == params.get("connectionId")):
-                self.save_model_selection(model_selection(cfg, self.model_selection))
-            provider, network_mode = cfg["model_provider"], cfg["network_mode"]
-            from xuloom.security.credentials import is_protected
-            if is_protected(active_connection(cfg).get("api_key")):
-                # Deleting a connection can select another unavailable credential.
-                # Persist the requested edit; the next execution still fails closed.
-                for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
-                    os.environ.pop(name, None)
-                return public_config(cfg)
-            if method == "config.delete":
-                apply_catalog_env(cfg)
-            for suffix in ("model", "base_url", "api_key"):
-                value = cfg.get(provider + "_" + suffix, "")
-                if value:
-                    if suffix == "api_key":
-                        from xuloom.security.credentials import api_key as checked_key
-                        value = checked_key(value)
-                    os.environ[provider.upper() + "_" + suffix.upper()] = value
-                else:
-                    os.environ.pop(provider.upper() + "_" + suffix.upper(), None)
-            os.environ["XULOOM_MODEL_PROVIDER"] = provider
-            os.environ["XULOOM_NETWORK_MODE"] = network_mode
-            if self.engine:
-                await self.sync_model(self.engine)
-            if self.resume_id and method in {'config.save','config.delete'}:
-                await self.remember_preferences()
-            return self.config()
-        if method == "changes":
-            return await git_changes(self.cwd)
         if method == "plugins.rpc":
-            # The desktop app extends its method allowlist from this list.
             return {"methods": [{"name": name, **options} for name, (_, options) in sorted(self.plugin_rpc_methods().items())]}
         entry = self.plugin_rpc_methods().get(method)
         if entry is not None:

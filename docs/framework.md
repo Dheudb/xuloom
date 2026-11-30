@@ -69,6 +69,8 @@ Auto / Ultra 默认不设并发上限；只有显式配置有限的宿主并发�
 
 自定义 `BaseAgenticTool` 只有明确声明的 `workspace_paths` 才参与路径解析。例如 `workspace_paths = {"file_path": False, "cwd": True}`：`False` 解析已提供的路径，`True` 还将省略的目录设为会话目录。MCP 或其他远端工具参数中的 `path` 不会仅因名称相同而被改写成本机路径。上层应通过引擎的授权入口调用工具；直接调用工具的 `execute` 不提供权限与执行日志保证。
 
+本地文件搜索：`glob_tool` 支持递归通配符与花括号扩展，显式模式保留 `.github`、`.env.*` 等路径开头的点，并按修改时间排列文件。`grep_tool` 的目录搜索按文件修改时间排列结果，保留每个匹配的上下文分组。
+
 项目指令由 `ContextBuilder` 单一加载。默认读取 Xuloom 指令与 `AGENTS.md`；旧 `CLAUDE.md` 只在 `legacy_instructions=true` 时读取，不再通过记忆加载器隐式重复注入。自动记忆继续按项目目录隔离，作为历史上下文与证据，不授予额外权限。
 
 目标模式、正式非交互 CLI 和定时消息使用同一引擎与会话，见 [目标与调度](goals-and-schedules.md)。

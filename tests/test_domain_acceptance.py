@@ -14,7 +14,10 @@ from unittest.mock import patch
 from xuloom.core.engine import QueryEngine
 from xuloom.core.messages import create_assistant_message, create_user_message
 from xuloom.core.run_result import RunResult
-import test_tool_recovery as recovery
+try:
+    import test_tool_recovery as recovery
+except ImportError:
+    from tests import test_tool_recovery as recovery
 
 records = []
 

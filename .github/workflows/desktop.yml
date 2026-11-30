@@ -96,6 +96,8 @@ jobs:
         env:
           XULOOM_TEST_EXECUTABLE: ${{ github.workspace }}\desktop\release\Xuloom-win32-x64\Xuloom.exe
       - run: npm run test:shutdown
+        env:
+          XULOOM_TEST_EXECUTABLE: ${{ github.workspace }}\desktop\release\Xuloom-win32-x64\Xuloom.exe
       - run: npm run test:goals
         env:
           XULOOM_TEST_EXECUTABLE: ${{ github.workspace }}\desktop\release\Xuloom-win32-x64\Xuloom.exe

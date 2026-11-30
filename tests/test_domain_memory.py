@@ -6,7 +6,10 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from xuloom.core.messages import create_assistant_message, create_user_message
-import test_tool_recovery as recovery
+try:
+    import test_tool_recovery as recovery
+except ImportError:
+    from tests import test_tool_recovery as recovery
 
 
 class DomainMemoryTests(unittest.IsolatedAsyncioTestCase):

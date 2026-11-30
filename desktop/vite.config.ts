@@ -5,7 +5,22 @@ const core = process.env.VITE_XULOOM_EDITION === "core";
 const excluded = ["ScalingWorkbench", "MediaSettings", "RemoteSettings", "MaintenanceSettings", "ComputerUseSettings", "TaskReadiness", "PipelineTree", "SchedulePanel", "GoalEditor", "GoalStrip"];
 export default defineConfig({
   resolve: { alias: core ? excluded.map(name => ({ find: new RegExp("^\\./" + name + "$"), replacement: path.resolve(import.meta.dirname, "src/core-unavailable.tsx") })) : [] },
-  build: { outDir: core ? "dist-core" : "dist" },
+  build: {
+    outDir: core ? "dist-core" : "dist",
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "vendor-katex", test: /node_modules[\\/]katex/ },
+            { name: "vendor-markdown", test: /node_modules[\\/](react-markdown|remark-|unified|micromark|mdast-|hast-|unist-|vfile)/ },
+            { name: "vendor-icons", test: /node_modules[\\/]lucide-react/ },
+            { name: "vendor-react", test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+            { name: "ui-dialogs", test: /src[\\/](Dialogs|McpDialog|ScalingWorkbench|FilePreview|DocumentPreview|ExtensionSettings|CostSettings|MediaSettings|RemoteSettings|MaintenanceSettings|ComputerUseSettings)\.tsx$/ },
+          ],
+        },
+      },
+    },
+  },
   plugins: [
     react(),
     { name: "edition-module-manifest", generateBundle(_options, bundle) {

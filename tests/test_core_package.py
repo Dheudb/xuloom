@@ -59,6 +59,15 @@ class CorePackageTests(unittest.TestCase):
                 after = namespace["source_hashes"]()
             self.assertNotEqual(before["xuloom/editions.json"], after["xuloom/editions.json"])
 
+    def test_build_core_excluded_pages_match_vite_excluded_modules(self):
+        import re
+        excluded_pages = runpy.run_path(str(ROOT / "desktop/scripts/build-core.py"))["EXCLUDED_PAGES"]
+        vite_source = (ROOT / "desktop/vite.config.ts").read_text(encoding="utf-8")
+        match = re.search(r"const excluded = \[(.*?)\];", vite_source)
+        self.assertIsNotNone(match)
+        vite_excluded = {item.strip().strip('"') + ".tsx" for item in match.group(1).split(",") if item.strip()}
+        self.assertEqual(excluded_pages, vite_excluded)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,7 +15,7 @@ class ShellTaskManager:
         self.log_dir = log_dir
         self.tasks = {}
 
-    async def start_task(self, command: str, cwd: str = None, owner: str = None) -> dict:
+    async def start_task(self, command: str, cwd: Optional[str] = None, owner: Optional[str] = None) -> dict:
         os.makedirs(self.log_dir, exist_ok=True)
         task_id = f"task-{uuid.uuid4().hex[:12]}"
         log_path = os.path.abspath(os.path.join(self.log_dir, f"{task_id}.log"))

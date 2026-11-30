@@ -1,58 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ArrowUp,
-  ArrowUpRight,
-  Bot,
-  Box,
-  Check,
+  Activity,
+  Blocks,
   ChevronRight,
-  Workflow,
   Folder,
   FolderOpen,
+  FolderTree,
   LoaderCircle,
+  MessageSquare,
   PanelRightClose,
   PanelRightOpen,
-  Plus,
-  Puzzle,
-  Settings2,
-  ShieldCheck,
-  Square,
-  X,
-  Blocks,
-  Pencil,
-  Play,
   Paperclip,
-  Activity,
-  FolderTree,
-  Target,
-  Lightbulb,
-  MessageSquare,
+  Pencil,
+  Plus,
+  Settings2,
+  Workflow,
+  X,
 } from "lucide-react";
 import type { SessionView, ModelConfig, SessionCatalog, PermissionMode, FileChange, Attachment } from "./types";
 import { applyEvent, beginTurn, createSession } from "./state";
-import { ReasoningControls } from "./ReasoningControls";
 import CapabilityPanel from "./CapabilityPanel";
-import { InteractionCard, SettingsDialog } from "./Dialogs";
+import { InteractionCard } from "./Dialogs";
 import Markdown from "./Markdown";
 import { ReferenceNavigation } from "./ReferenceNavigation";
 import type { FileReference } from "./references";
 import MessageActions from "./MessageActions";
-import ComposerMenu from "./ComposerMenu";
-import ExecutionDialog from "./ExecutionDialog";
-import SchedulePanel from "./SchedulePanel";
-import GoalEditor from "./GoalEditor";
-import CreateProjectDialog from "./CreateProjectDialog";
-import GoalStrip from "./GoalStrip";
 import GitStatus from "./GitStatus";
 import SessionSummary from "./SessionSummary";
-import RemoteReferences from "./RemoteReferences";
-import ScalingWorkbench from "./ScalingWorkbench";
-import McpDialog from "./McpDialog";
 import SessionSidebar from "./SessionSidebar";
 import { CatalogPreferences } from "./catalog-preferences";
 import PanelResizer from "./PanelResizer";
 import TurnProcess from "./TurnProcess";
-import SkillInput from "./SkillInput";
 import SelectionActions from "./SelectionActions";
 import SideChat from "./SideChat";
 import { quoteDraft, type QuotedSelection } from "./quoted-selection";
@@ -62,9 +40,12 @@ import { CORE, PRODUCT_NAME } from "./edition";
 import FilePreview from "./FilePreview";
 import { clampPanelWidth, clampSidebarWidth, defaultSidebarWidth, DEFAULT_PANEL_WIDTH } from "./panel-width";
 import useConversationScroll from "./useConversationScroll";
-import Attachments, { AttachmentPreview } from "./Attachments";
+import Attachments from "./Attachments";
 import { displayName, t, tServer, tx } from "./i18n";
 import { notifyOnFinish, type TurnOutcome } from "./turn-notify";
+import WorkbenchWelcome from "./WorkbenchWelcome";
+import WorkbenchComposer from "./WorkbenchComposer";
+import WorkbenchDialogs from "./WorkbenchDialogs";
 const basename = (value: string) =>
   value.split(/[\\/]/).filter(Boolean).pop() || value;
 
@@ -717,80 +698,12 @@ export default function App() {
         )}
         <div className="conversation" ref={conversationScroll.ref} onScroll={conversationScroll.onScroll} onWheel={conversationScroll.onWheel}>
           {!active || !active.messages.length ? (
-            <div className="welcome">
-              <div className="welcome-symbol">
-                <Workflow size={32} />
-              </div>
-              <div className="eyebrow">YOUR LOCAL AGENT WORKSPACE</div>
-              <h1>
-                {active?.scope === "standalone" ? t("开始一个新会话。") : active ? t("今天想完成什么？") : t("从一个问题或任务开始。")}
-              </h1>
-              <p>
-                {active?.scope === "standalone" ? t("直接开始对话；文件和命令任务使用此会话的专属工作目录。") : active
-                  ? t("描述你的任务，连接模型，让代理在这个项目里开始工作。")
-                  : t("连接模型即可开始；每个独立会话都有自己的工作目录，也可以打开项目资料。")}
-              </p>
-              {!active ? (
-                <button
-                  className="primary open-project"
-                  disabled={opening}
-                  onClick={() => openSession()}
-                >
-                  <FolderOpen size={17} />
-                  {opening ? t("正在打开…") : t("开始新会话")}
-                  <ArrowUpRight size={15} />
-                </button>
-              ) : (
-                <>
-                  <div className="project-context">
-                    <Folder size={14} />
-                    <span title={active.project}>{active.project}</span>
-                  </div>
-                  <div className="starter-grid">
-                    {[
-                      {
-                        icon: Paperclip,
-                        title: t("阅读与总结资料"),
-                        text: t("提炼要点，保留来源和未读内容。"),
-                        prompt: t("请帮我总结资料，区分原文事实与推测，标明来源和无法读取的内容。先确认要处理的文件或链接。"),
-                      },
-                      {
-                        icon: Workflow,
-                        title: t("分析表格与数据"),
-                        text: t("核对数据口径，生成可复现结果。"),
-                        prompt: t("请帮我分析数据。先确认数据来源和分析问题，检查格式、字段及本机工具支持，保留原始数据，并验证关键计算。"),
-                      },
-                      {
-                        icon: Pencil,
-                        title: t("撰写或修改文档"),
-                        text: t("围绕读者、用途与已有材料写作。"),
-                        prompt: t("请帮我撰写或修改文档。先确认读者、用途、材料和输出格式；需要保存时明确产物位置，不编造事实和引用。"),
-                      },
-                    ].map(({ icon: Icon, title, text, prompt }) => (
-                      <button
-                        key={title}
-                        onClick={() => update({ draft: prompt })}
-                      >
-                        <Icon size={19} />
-                        <strong>{title}</strong>
-                        <span>{text}</span>
-                        <ArrowUpRight size={14} />
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-              {!active && (
-                <div className="welcome-features">
-                  <span>
-                    <ShieldCheck size={14} />{t("项目保存在本地")}</span>
-                  <span>
-                    <Puzzle size={14} />{t("按需挂载 Skills")}</span>
-                  <span>
-                    <Bot size={14} />{t("独立子代理")}</span>
-                </div>
-              )}
-            </div>
+            <WorkbenchWelcome
+              active={active}
+              opening={opening}
+              openSession={() => void openSession()}
+              setDraft={(prompt) => update({ draft: prompt })}
+            />
           ) : (
             <div className="transcript" onDragStart={(event) => {
               if ((event.target as Element).closest(".message-text")) event.preventDefault();
@@ -861,177 +774,54 @@ export default function App() {
             />
           ))}
         </div>
-        <div className="composer-area">
-          {active?.error && (!paused || active.error !== "任务已停止，已收到的内容保留。") && (
-            <div className="session-error" role="alert">
-              {tServer(active.error)}
-              {active.errorAction && <button onClick={() => {
-                if (active.errorAction === "settings") openSettings();
-                else { setFilePreview(undefined); setPanelTab("activity"); setPanelOpen(true); }
-              }}>{active.errorAction === "settings" ? t("检查模型设置") : t("查看活动")}</button>}
-              <button
-                aria-label={t("清除会话提示")}
-                onClick={() => update({ error: "" })}
-              >
-                <X size={13} />
-              </button>
-            </div>
-          )}
-          {active && runningWorkers > 0 && (
-            <button
-              className="worker-strip"
-              onClick={() => {
-                setPanelOpen(true);
-                setPanelTab("agents");
-              }}
-            >
-              <LoaderCircle size={13} className="spin" />
-              {tx("{runningWorkers} 个子代理执行或排队中", { runningWorkers })}<ChevronRight size={13} />
-            </button>
-          )}
-          {!!runningCommands && !active?.busy && <button className="worker-strip" onClick={() => invoke("stop").catch(onError)}><Square size={13} />{tx("{runningCommands} 个后台命令正在运行 · 停止所有后台任务", { runningCommands })}</button>}
-          {!!active?.pendingInputs?.length && <div className="pending-inputs" aria-label={t("等待送达的补充要求")}>{active.pendingInputs.map(item=><div key={item.id}><span><small>{active.busy ? t("等待当前步骤结束后送达") : t("已保存，继续原任务后送达")}</small>{item.text}</span><button aria-label={t("取消补充要求")} title={t("取消尚未送达的消息")} onClick={()=>void window.xuloom.invoke('prompt.withdraw',{session:active.id,requestId:item.id}).catch(onError)}><X size={13}/></button></div>)}</div>}
-          {active?.goal && <GoalStrip key={active.id} goal={active.goal} busy={active.busy} invoke={invoke} onError={onError} details={() => setGoalDialog("goal")} />}
-          {active?.controlledExecution && <p className="fine-print" role="status">{t("此子代理由原主会话控制。可以查看历史和文件，或从消息创建独立分支；继续执行请返回主会话。")}</p>}
-          {active?.goalMode && <details className="goal-limits"><summary>{t("可选运行上限 · 留空则持续运行")}</summary>
-            <div>{([
-              ["seconds", t("累计执行秒数"), 604800], ["output_tokens", t("累计输出 tokens"), 10000000], ["rounds", t("最多执行轮数"), 10000],
-            ] as const).map(([key, label, max]) => <label key={key}>{label}<input aria-label={label} type="number" min={1} max={max} step={1} disabled={active.busy}
-              value={active.goalLimits?.[key] ?? ""} placeholder={t("不限")} onChange={e => {
-                const limits = { ...active.goalLimits }; if (e.target.value === "") delete limits[key]; else limits[key] = Number(e.target.value);
-                update({ goalLimits: limits });
-              }} /></label>)}</div><p className="fine-print">{t("主任务、子代理及摘要共用输出预算；这是运行限制，不是供应商账单金额保证。")}</p>
-          </details>}
-          <div className={"composer " + (!active ? "disabled" : "")} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); void importFiles(Array.from(event.clipboardData.files)); } }}>
-            {active?.editingId && <div className="editing-prompt"><span>{t("编辑上一条提示词 · 发送后重新执行，已修改的文件保留")}</span>
-              <button aria-label={t("取消编辑提示词")} disabled={active.busy} onClick={() => update({ editingId: undefined, draft: active.draftBeforeEdit || "", draftBeforeEdit: undefined, attachments: active.attachmentsBeforeEdit || [], attachmentsBeforeEdit: undefined })}><X size={13} /></button></div>}
-            {active && <Attachments items={active.attachments} open={openAttachment} remote={!!active.remote} disabled={importing || active.busy} remove={(id) => update({ attachments: active.attachments.filter((item) => item.id !== id) })} />}
-            {importing && <div className="attachment-loading" role="status"><LoaderCircle size={13} className="spin" />{tx("正在添加附件…{value}", { value: importOwner.current?.remote && <button className="text-button" onClick={() => { const owner = importOwner.current; if (owner) void window.xuloom.invoke("stop", { session: owner.id }).catch(onError); }}>{t("取消附件传输")}</button> })}</div>}
-            <div className={"composer-input " + (active?.selected.length ? "has-skills" : "")}>
-            {active && active.selected.length > 0 && (
-              <div className="selected-skills">
-                {active.selected.map((name) => (
-                  <span className="selected-skill" key={name} title={t("已选择技能：{name} · 在输入开头按 Backspace 移除", { name })}>
-                    <Box size={15} />
-                    {name}
-                  </span>
-                ))}
-              </div>
-            )}
-            <SkillInput key={activeId} sessionId={activeId} draft={active?.draft || ""}
-              selected={active?.selected || []} capabilities={active?.capabilities}
-              placeholder={active?.controlledExecution ? t("子代理历史 · 请返回主会话继续执行") : active?.busy && active.steering ? t("补充要求，将在当前步骤结束后送达…") : undefined}
-              allowSkills={!active?.busy} disabled={opening || !active || (active.busy && !active.steering) || !!active.controlledExecution} inputRef={input} update={update} send={send} editPrevious={editLastPrompt} />
-            </div>
-            <div className="composer-toolbar">
-              <div className="composer-options">
-                <input ref={fileInput} type="file" multiple hidden aria-label={t("选择附件文件")} onChange={(event) => { const files = Array.from(event.target.files || []); event.target.value = ""; void importFiles(files); }} />
-                <ComposerMenu sessionId={activeId} disabled={opening || importing || !active || active.busy || !!active.controlledExecution} plan={active?.mode === "plan"} action={composerAction} />
-                <select className={"permission-picker " + (active?.permissionMode === "full" ? "full-access" : "")} aria-label={t("访问权限")}
-                  title={active?.permissionMode === "full" ? t("默认自动执行；显式权限规则、Plan 限制和中断恢复确认仍然生效") : t("文件修改、命令和需要审批的外部工具会请求批准")}
-                  disabled={opening || !active || permissionChanging || !!active.controlledExecution} value={active?.permissionMode || "ask"}
-                  onChange={(event) => void setPermissionMode(event.target.value as PermissionMode)}>
-                  <option value="ask">{t("请求批准")}</option><option value="full">{t("完全访问")}</option>
-                </select>
-                {active?.mode === "plan" && <button className="composer-mode-chip" aria-label={t("退出计划模式")} title={t("计划模式 · 点击退出")} onClick={() => update({ mode: "normal" })} disabled={active.busy}><Lightbulb size={14} />{t("计划")}<X size={11} /></button>}
-                {active?.goalMode && <button className="composer-goal-mode" aria-label={t("取消目标模式")} title={t("目标模式：输入目标并发送 · 点击取消")} disabled={active.busy} onClick={() => update({ goalMode: false })}><Target size={15} className="goal-mode-icon" /><X size={15} className="goal-mode-remove" /><span>{t("目标")}</span></button>}
-              </div>
-              <div className="send-options">
-                <select className="collaboration-picker" aria-label={t("协作档位")}
-                  title={CORE ? t("Auto · 自动") : t("Solo 独立完成；Auto 按需委派；Ultra 更积极寻找协作机会。两者不限制子代理数量，与模型思考强度、权限及宿主运行配置独立。")}
-                  disabled={opening || !active || collaborationChanging || active.busy || !!runningWorkers || !!runningCommands || !!active.controlledExecution}
-                  value={active?.collaborationMode || "auto"}
-                  onChange={(event) => void setCollaborationMode(event.target.value as SessionView["collaborationMode"])}>
-                  <option value="solo">{t("Solo · 独立")}</option><option value="auto">{t("Auto · 自动")}</option>{!CORE && <option value="ultra">{t("Ultra · 增强")}</option>}
-                </select>
-                {active?.controlledExecution ? <span className="model-button">{active.controlledModel || t("子代理历史")}</span> : selectedModel?.connections?.some((connection) => connection.models.length) ? <select
-                  className="model-picker" aria-label={t("选择模型")} title={`${selectedModel.connectionName || "API"} · ${selectedModel.model}`}
-                  disabled={opening || modelChanging || active?.busy || !!runningWorkers || !!runningCommands}
-                  value={JSON.stringify([selectedModel.connectionId, selectedModel.model])}
-                  onChange={(event) => void selectModel(event.target.value)}>
-                  {selectedModel.connections.filter((connection) => connection.models.length).map((connection) =>
-                    <optgroup key={connection.connectionId} label={displayName(connection.connectionName)}>
-                      {connection.models.map((model) => <option key={model} value={JSON.stringify([connection.connectionId, model])}>{model}</option>)}
-                    </optgroup>)}
-                </select> : <button className="model-button" onClick={() => void openSettings()}>{t("连接模型")}<ChevronRight size={12} /></button>}
-                {!active?.controlledExecution && <ReasoningControls profile={selectedModel?.modelReasoning?.[selectedModel.model]}
-                  disabled={opening || modelChanging || !!active?.busy || !!runningWorkers || !!runningCommands}
-                  change={value => void selectReasoning(value)} />}
-                {active?.loaded.length ? (
-                  <span
-                    className="loaded-indicator"
-                    title={active.loaded.join(", ")}
-                  >
-                    <Check size={12} />
-                    {active.loaded.length} Skills
-                  </span>
-                ) : null}
-                {active?.busy && active.steering && !!active.draft.trim() && <button className="send-button" aria-label={t("追加指令")} title={t("保存并在下一个安全边界送达")} disabled={steeringSending} onClick={() => void appendInput()}><ArrowUp size={19}/></button>}
-                {active?.busy ? (
-                  <button
-                    className="send-button stop"
-                    aria-label={t("停止任务")}
-                    onClick={() => invoke("stop").catch(onError)}
-                  >
-                    <Square size={15} fill="currentColor" />
-                  </button>
-                ) : (
-                  <button
-                    className={"send-button" + (resumeAvailable ? " resume" : "")}
-                    aria-label={resumeAvailable ? t("继续执行") : t("发送任务")}
-                    title={resumeAvailable ? t("继续原任务，不新增消息") : t("发送任务")}
-                    disabled={opening || importing || modelChanging || permissionChanging || collaborationChanging || !!active?.controlledExecution || !!active?.contextCompacting || !!active?.attachments.some(item => item.available === false) || (!resumeAvailable && !active?.draft.trim() && !active?.attachments.length)}
-                    onClick={() => void send()}
-                  >
-                    {resumeAvailable ? <Play size={16} fill="currentColor" /> : <ArrowUp size={19} />}
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-          <div className="composer-caption">
-            <span>
-              <ShieldCheck size={12} />
-              {active?.executionMode === "workspace" ? t("系统隔离 · 工具进程仅可写工作目录，禁止网络") : active?.permissionMode === "full" ? t("宿主执行 · 完全访问：遵守显式权限规则") : t("宿主执行 · 请求批准：需要审批的工具会先确认")}
-            </span>
-            <span>
-              <span className="capability-count">{tx("{length} Skills 可用 · {value} 代理角色", { length: enabledSkills.length, value: active?.capabilities.agents.filter(
-                (agent) => agent.valid && !agent.shadowed,
-              ).length || 0 })}</span>
-              <span className="shortcut-hint">{t("Enter 发送 · Shift Enter 换行")}</span>
-            </span>
-          </div>
-        </div>
+        <WorkbenchComposer
+          active={active}
+          activeId={activeId}
+          selectedModel={selectedModel}
+          paused={paused}
+          resumeAvailable={Boolean(resumeAvailable)}
+          opening={opening}
+          importing={importing}
+          importRemote={Boolean(importOwner.current?.remote)}
+          cancelRemoteImport={() => {
+            const owner = importOwner.current;
+            if (owner) void window.xuloom.invoke("stop", { session: owner.id }).catch(onError);
+          }}
+          modelChanging={modelChanging}
+          permissionChanging={permissionChanging}
+          collaborationChanging={collaborationChanging}
+          steeringSending={steeringSending}
+          runningWorkers={runningWorkers}
+          runningCommands={runningCommands}
+          enabledSkillsCount={enabledSkills.length}
+          inputRef={input}
+          fileInputRef={fileInput}
+          invoke={invoke}
+          update={update}
+          onError={onError}
+          openSettings={openSettings}
+          openActivityPanel={() => {
+            setFilePreview(undefined);
+            setPanelTab("activity");
+            setPanelOpen(true);
+          }}
+          openAgentsPanel={() => {
+            setPanelOpen(true);
+            setPanelTab("agents");
+          }}
+          openGoalDetails={() => setGoalDialog("goal")}
+          importFiles={importFiles}
+          openAttachment={openAttachment}
+          composerAction={composerAction}
+          setPermissionMode={setPermissionMode}
+          setCollaborationMode={setCollaborationMode}
+          selectModel={selectModel}
+          selectReasoning={selectReasoning}
+          appendInput={appendInput}
+          send={send}
+          editLastPrompt={editLastPrompt}
+        />
       </main>
-      {navigationRepair && <div className="overlay" onMouseDown={event => { if (event.target === event.currentTarget) setNavigationRepair(false); }}>
-        <section className="dialog" role="dialog" aria-modal="true" aria-label={t("恢复 SSH 导航")} onKeyDown={event => {
-          if (event.key === "Escape") { event.stopPropagation(); setNavigationRepair(false); }
-          if (event.key === "Tab") {
-            const items = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled)')];
-            if (event.shiftKey && document.activeElement === items[0]) { event.preventDefault(); items.at(-1)?.focus(); }
-            else if (!event.shiftKey && document.activeElement === items.at(-1)) { event.preventDefault(); items[0]?.focus(); }
-          }
-        }}>
-          <header><h2>{t("恢复 SSH 导航")}</h2><button autoFocus aria-label={t("关闭导航恢复")} onClick={() => setNavigationRepair(false)}><X size={17} /></button></header>
-          <RemoteReferences action={workspaceAction} />
-        </section>
-      </div>}
-      {executionDialog && active && <ExecutionDialog key={active.id} invoke={invoke} close={() => setExecutionDialog(false)} saved={(mode) => update({ executionMode: mode })} onError={onError} />}
-      {createProjectOpen && <CreateProjectDialog create={(name, path) => workspaceAction("project.create", { name, path })} close={() => setCreateProjectOpen(false)} />}
-      {goalDialog && active && <div className="overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setGoalDialog(null); }}>
-        <section className="dialog composer-goal-dialog" role="dialog" aria-modal="true" aria-label={goalDialog === "goal" ? t("调整目标") : t("定时唤醒")}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") { event.stopPropagation(); setGoalDialog(null); }
-            if (event.key === "Tab") {
-              const items = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled)')];
-              if (event.shiftKey && document.activeElement === items[0]) { event.preventDefault(); items.at(-1)?.focus(); }
-              else if (!event.shiftKey && document.activeElement === items.at(-1)) { event.preventDefault(); items[0]?.focus(); }
-            }
-          }}>
-          <header><strong>{goalDialog === "goal" ? t("调整目标") : t("定时唤醒")}</strong><button aria-label={t("关闭目标设置")} onClick={() => setGoalDialog(null)} autoFocus><X size={17} /></button></header>
-          {goalDialog === "goal" && active.goal ? <GoalEditor key={activeId} objective={active.goal.objective} invoke={invoke} close={() => setGoalDialog(null)} /> : <SchedulePanel key={activeId} invoke={invoke} onError={onError} />}
-        </section>
-      </div>}
       <SelectionActions scope={activeId} add={addQuote} side={quote => void openSide(quote)}
         canSide={owner => !!sessions.find(item => item.id === owner && !item.sideChat)} onError={onError} />
       {sideOpen && active && <SideChat session={sideSession} pending={sidePending} close={() => setSideOpen(false)}
@@ -1062,56 +852,40 @@ export default function App() {
         />}
         </div>
       )}
-      {settingsOpen && (
-        <SettingsDialog
-          key={activeId}
-          loadModel={() => invoke("config.get")}
-          onModelLoaded={applyModel}
-          targetLabel={active?.remote ? "SSH · " + active.remote.host : undefined}
-          catalog={catalog}
-          workspaceAction={workspaceAction}
-          mediaControl={async (action, jobId) => { setSettingsOpen(false); try { await invoke("media.control", { action, jobId }); } catch (error) { onError(error); } }}
-          chooseDirectory={() => window.xuloom.invoke("workspace.choose")}
-          saveDirectory={async (directory) => {
-            const value = await window.xuloom.invoke("workspace.save", { defaultDirectory: directory });
-            return value.defaultDirectory;
-          }}
-          close={() => setSettingsOpen(false)}
-          save={saveModel}
-          openMcp={() => { setSettingsOpen(false); setMcpOpen(true); }}
-          initialTab={settingsTab}
-          extensions={active ? { busy: active.busy || !!runningWorkers || !!runningCommands, invoke, changed: (capabilities) => update({ capabilities }),
-            assign: active.controlledExecution ? undefined : (name) => {
-              setSettingsOpen(false);
-              const draft = t("请使用 {name} 子代理完成以下任务：\n", { name }) + active.draft;
-              update({ draft });
-              requestAnimationFrame(() => {
-                input.current?.focus();
-                input.current?.setSelectionRange(draft.length, draft.length);
-              });
-            } } : undefined}
-          deleteConnection={async (connectionId) => {
-            const config = await invoke("config.delete", { connectionId, confirm: true });
-            applyModel(config);
-            if (!active?.remote) setGlobalModel(await window.xuloom.invoke("config.get"));
-            return config;
-          }}
-          discoverModels={(value) => invoke("config.models", value)}
-        />
-      )}
-      {attachmentPreview && <AttachmentPreview image={attachmentPreview} close={() => setAttachmentPreview(undefined)} />}
-      {!CORE && scalingOpen && <ScalingWorkbench close={() => setScalingOpen(false)} />}
-      {mcpOpen && (
-        <McpDialog
-          key={active?.id || "browse"}
-          sessionId={active?.id || ""}
-          busy={!!active?.busy || !!runningCommands || !!runningWorkers}
-          creatingSession={opening}
-          createSession={() => void openSession()}
-          invoke={invoke}
-          close={() => setMcpOpen(false)}
-        />
-      )}
+      <WorkbenchDialogs
+        active={active}
+        activeId={activeId}
+        catalog={catalog}
+        opening={opening}
+        runningWorkers={runningWorkers}
+        runningCommands={runningCommands}
+        navigationRepair={navigationRepair}
+        setNavigationRepair={setNavigationRepair}
+        executionDialog={executionDialog}
+        setExecutionDialog={setExecutionDialog}
+        createProjectOpen={createProjectOpen}
+        setCreateProjectOpen={setCreateProjectOpen}
+        goalDialog={goalDialog}
+        setGoalDialog={setGoalDialog}
+        settingsOpen={settingsOpen}
+        setSettingsOpen={setSettingsOpen}
+        settingsTab={settingsTab}
+        mcpOpen={mcpOpen}
+        setMcpOpen={setMcpOpen}
+        scalingOpen={scalingOpen}
+        setScalingOpen={setScalingOpen}
+        attachmentPreview={attachmentPreview}
+        setAttachmentPreview={setAttachmentPreview}
+        inputRef={input}
+        invoke={invoke}
+        workspaceAction={workspaceAction}
+        update={update}
+        onError={onError}
+        applyModel={applyModel}
+        saveModel={saveModel}
+        refreshGlobalModel={async () => setGlobalModel(await window.xuloom.invoke("config.get"))}
+        openSession={() => void openSession()}
+      />
     </div>
     </ReferenceNavigation.Provider>
   );

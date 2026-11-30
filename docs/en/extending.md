@@ -23,7 +23,7 @@ Sync functions run in a worker thread; non-string results are sent to the model 
 For full control (custom permission summaries, concurrency rules, input repair hints), subclass
 `BaseAgenticTool` and set `name`, `description`, `input_schema` and `async def execute(self, **arguments)`.
 `@tool` returns such a subclass. Pass classes or instances in `EngineConfig(extra_tools=...)`; a class is
-instantiated once per engine. `disabled_tools={"bash_tool", ...}` removes built-in tools.
+instantiated once per engine. `disabled_tools={"command_tool", "bash_tool", ...}` removes built-in tools.
 
 ## Plugins
 
@@ -35,7 +35,7 @@ NAME = "my-plugin"
 def register(api):
     api.add_tool(lookup_ticket)                         # @tool function or BaseAgenticTool
     api.add_tool(rare_tool, latent=True)                # hidden until the model finds it via tool_search_tool
-    api.add_hook("BeforeToolUse", guard, tools=["bash_tool"])
+    api.add_hook("BeforeToolUse", guard, tools=["command_tool", "bash_tool"])
     api.add_model_adapter(MyAdapter())
     api.add_skills(Path(__file__).parent / "skills")    # <dir>/<skill>/SKILL.md
     api.add_agents(Path(__file__).parent / "agents")    # <dir>/<role>.md subagent definitions

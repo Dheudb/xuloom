@@ -11,7 +11,7 @@ import copy
 from xuloom.core.storage import atomic_text, data_directory, migrate_user_file, IOPath
 from pathlib import Path
 from xuloom.branding import CONFIG_DIRECTORY
-from typing import Optional
+from typing import Any, Optional
 
 DEFAULT_SESSION_MEMORY_TEMPLATE = """\
 # Session Title
@@ -98,7 +98,7 @@ class SessionMemoryManager:
         self,
         session_id: str,
         compactor=None,
-        config: SessionMemoryConfig = None,
+        config: Optional[SessionMemoryConfig] = None,
         on_update=None,
     ):
         self.session_id = session_id
@@ -109,10 +109,10 @@ class SessionMemoryManager:
         self._tokens_at_last_extraction = 0
         self._tool_calls_since_update = 0
         self._last_summarised_msg_uuid: Optional[str] = None
-        self._task = None
+        self._task: Optional[asyncio.Task[Any]] = None
         self._closed = False
         self._generation = 0
-        self.last_error = None
+        self.last_error: Optional[str] = None
         self._memory_path: Optional[str] = None
 
     @property
@@ -221,7 +221,7 @@ class SessionMemoryManager:
             return None
 
     def _build_conversation_context(self, messages: list, max_chars: int = 40000) -> str:
-        lines = []
+        lines: list[str] = []
         total = 0
         for msg in reversed(messages):
             if not isinstance(msg, dict):
@@ -282,8 +282,8 @@ class SessionMemoryManager:
             return content
 
         lines = content.split("\n")
-        output_lines = []
-        section_lines = []
+        output_lines: list[str] = []
+        section_lines: list[str] = []
         section_header = ""
 
         def flush_section():

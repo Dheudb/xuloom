@@ -1,12 +1,71 @@
+import re
 import subprocess
 import os
 import sys
 from pathlib import Path
-from typing import Optional
-from pydantic import BaseModel, Field
+from typing import Dict, List, Optional, Tuple
+from pydantic import BaseModel, ConfigDict, Field
 from xuloom.tools.base import BaseAgenticTool
 
+_RG_MATCH_LINE = re.compile(r"^((?:[A-Za-z]:[\\/])?.*?):(\d+):")
+
+
+def _sort_rg_content_lines(lines: List[str], *, has_context: bool) -> List[str]:
+    hunks: List[Tuple[str, int, List[str]]] = []
+    raw_groups: List[List[str]] = [[]]
+    for line in lines:
+        if line == "--":
+            if raw_groups[-1]:
+                raw_groups.append([])
+        else:
+            raw_groups[-1].append(line)
+    if not raw_groups[-1]:
+        raw_groups.pop()
+    if not raw_groups:
+        return []
+
+    mtimes: Dict[str, float] = {}
+
+    def get_mtime(file_path: str) -> float:
+        if not file_path:
+            return 0.0
+        if file_path not in mtimes:
+            try:
+                mtimes[file_path] = os.path.getmtime(file_path)
+            except OSError:
+                mtimes[file_path] = 0.0
+        return mtimes[file_path]
+
+    seq = 0
+    for group in raw_groups:
+        if not has_context:
+            for line in group:
+                match = _RG_MATCH_LINE.match(line)
+                f_name = match.group(1) if match else ""
+                hunks.append((f_name, seq, [line]))
+                seq += 1
+        else:
+            f_name = ""
+            for line in group:
+                match = _RG_MATCH_LINE.match(line)
+                if match:
+                    f_name = match.group(1)
+                    break
+            hunks.append((f_name, seq, group))
+            seq += 1
+
+    hunks.sort(key=lambda item: (-get_mtime(item[0]), item[0], item[1]))
+    sorted_lines: List[str] = []
+    for idx, (_, _, block_lines) in enumerate(hunks):
+        if idx > 0 and has_context:
+            sorted_lines.append("--")
+        sorted_lines.extend(block_lines)
+    return sorted_lines
+
+
 class GrepToolInput(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     pattern: str = Field(..., description="The regular expression pattern to search for in file contents.")
     path: Optional[str] = Field(None, description="File or directory to search in. Defaults to current working directory.")
     glob: Optional[str] = Field(None, description="Glob pattern to filter files (e.g. '*.js', '*.{ts,tsx}').")
@@ -27,9 +86,6 @@ class GrepToolInput(BaseModel):
     offset: Optional[int] = Field(None, description="Skip first N results for pagination.")
     multiline: Optional[bool] = Field(None, description="Enable multiline mode where . matches newlines and patterns can span lines (rg -U --multiline-dotall).")
 
-    class Config:
-        populate_by_name = True
-
 
 class GrepTool(BaseAgenticTool):
     workspace_paths = {"path": True}
@@ -37,7 +93,7 @@ class GrepTool(BaseAgenticTool):
     description = (
         "A powerful search tool built on ripgrep. "
         "Supports full regex syntax, file type filters, context lines, and multiple output modes. "
-        "ALWAYS use grep_tool for search tasks. NEVER invoke grep or rg as a bash_tool command."
+        "ALWAYS use grep_tool for search tasks. NEVER invoke grep or rg via command_tool or bash_tool."
     )
     input_schema = GrepToolInput
     is_read_only = True
@@ -57,17 +113,17 @@ class GrepTool(BaseAgenticTool):
     async def execute(
         self,
         pattern: str,
-        path: str = None,
-        glob: str = None,
-        output_mode: str = None,
-        before_context: int = None,
-        after_context: int = None,
-        context: int = None,
-        case_insensitive: bool = None,
-        type: str = None,
-        head_limit: int = None,
-        offset: int = None,
-        multiline: bool = None,
+        path: Optional[str] = None,
+        glob: Optional[str] = None,
+        output_mode: Optional[str] = None,
+        before_context: Optional[int] = None,
+        after_context: Optional[int] = None,
+        context: Optional[int] = None,
+        case_insensitive: Optional[bool] = None,
+        type: Optional[str] = None,
+        head_limit: Optional[int] = None,
+        offset: Optional[int] = None,
+        multiline: Optional[bool] = None,
         **kwargs,
     ) -> str:
         before_context = before_context or kwargs.get("-B")
@@ -113,20 +169,22 @@ class GrepTool(BaseAgenticTool):
 
         try:
             if self.context.get("confined_sync_worker"):
-                process = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=40,
+                sync_proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=40,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                stdout, stderr = process.stdout, process.stderr
+                returncode = sync_proc.returncode
+                stdout, stderr = sync_proc.stdout, sync_proc.stderr
             else:
                 import asyncio
-                process = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                async_proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
                 try:
-                    stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=40)
+                    stdout, stderr = await asyncio.wait_for(async_proc.communicate(), timeout=40)
                 except asyncio.TimeoutError:
-                    process.kill()
-                    await process.wait()
+                    async_proc.kill()
+                    await async_proc.wait()
                     raise TimeoutError("Grep timed out") from None
+                returncode = async_proc.returncode or 0
 
-            if process.returncode == 0:
+            if returncode == 0:
                 output = stdout.decode("utf-8", errors="replace")
                 lines = output.splitlines()
 
@@ -141,27 +199,12 @@ class GrepTool(BaseAgenticTool):
                         return "\n".join(visible) + f"\n\n... [Showing {effective_limit} items. Next offset: {next_off}]"
                     return "\n".join(lines) if lines else "No matches found."
 
-                mtimes = {}
-                for line in lines:
-                    if ":" in line:
-                        f_name = line.split(":", 1)[0]
-                        if f_name not in mtimes:
-                            try:
-                                mtimes[f_name] = os.path.getmtime(f_name)
-                            except Exception:
-                                mtimes[f_name] = 0
-
-                indexed_lines = list(enumerate(lines))
-
-                def sort_key(item):
-                    idx, line = item
-                    if ":" not in line:
-                        return (0, line, idx)
-                    f_name = line.split(":", 1)[0]
-                    return (-mtimes.get(f_name, 0), f_name, idx)
-
-                indexed_lines.sort(key=sort_key)
-                sorted_lines = [item[1] for item in indexed_lines]
+                has_context = any(item is not None for item in (context, before_context, after_context))
+                sorted_lines = (
+                    lines
+                    if os.path.isfile(search_path)
+                    else _sort_rg_content_lines(lines, has_context=has_context)
+                )
 
                 effective_offset = offset or 0
                 if effective_offset > 0:
@@ -182,10 +225,10 @@ class GrepTool(BaseAgenticTool):
 
                 return "\n".join(sorted_lines)
 
-            elif process.returncode == 1:
+            elif returncode == 1:
                 return "No matches found."
             else:
-                return f"Ripgrep error (exit {process.returncode}): {stderr.decode('utf-8', errors='replace')}"
+                return f"Ripgrep error (exit {returncode}): {stderr.decode('utf-8', errors='replace')}"
 
         except (TimeoutError, subprocess.TimeoutExpired):
             return "Error: Grep search timed out after 40 seconds. Try a more specific pattern or narrower path."

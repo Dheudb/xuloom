@@ -1,5 +1,6 @@
 import copy
 import time
+from typing import Any, Dict, List, Optional
 
 from xuloom.security.permissions import PermissionDecision
 
@@ -7,7 +8,7 @@ from xuloom.security.permissions import PermissionDecision
 class AutoSecurityClassifier:
     def __init__(self, mode: str = "heuristic"):
         self.mode = mode
-        self.history = []
+        self.history: List[Dict[str, Any]] = []
 
     def export_state(self) -> dict:
         return {
@@ -20,7 +21,7 @@ class AutoSecurityClassifier:
         self.mode = str(payload.get("mode", self.mode or "heuristic") or "heuristic")
         self.history = list(payload.get("history", []) or [])[:40]
 
-    def classify(self, request) -> PermissionDecision:
+    def classify(self, request) -> Optional[PermissionDecision]:
         if str(self.mode or "off").lower() == "off":
             return None
 

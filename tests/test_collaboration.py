@@ -6,8 +6,12 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
-import test_agent_lifecycle as lifecycle
-import test_tool_recovery as recovery
+try:
+    import test_agent_lifecycle as lifecycle
+    import test_tool_recovery as recovery
+except ImportError:
+    from tests import test_agent_lifecycle as lifecycle
+    from tests import test_tool_recovery as recovery
 from xuloom.agents.collaboration import policy, new_run, DELEGATION_BUDGET
 from xuloom.core.engine import QueryEngine
 from xuloom.core.run_result import RunResult

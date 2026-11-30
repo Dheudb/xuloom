@@ -13,7 +13,10 @@ from xuloom.agents.pipeline import read_tree
 from xuloom.core.engine import QueryEngine
 from xuloom.core.messages import create_user_message, create_assistant_message
 from xuloom.core.run_result import RunResult
-import test_agent_lifecycle as lifecycle
+try:
+    import test_agent_lifecycle as lifecycle
+except ImportError:
+    from tests import test_agent_lifecycle as lifecycle
 
 
 async def completed_run(child, user_input, sys_print_callback):

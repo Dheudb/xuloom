@@ -4,7 +4,10 @@ import json
 import os
 import unittest
 
-import test_agent_lifecycle as lifecycle
+try:
+    import test_agent_lifecycle as lifecycle
+except ImportError:
+    from tests import test_agent_lifecycle as lifecycle
 from xuloom.core.tool_catalog import compact_definition
 
 
@@ -44,7 +47,10 @@ class LeanCatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('bash_tool', self.names())
         self.assertIn('exit_plan_mode', self.names())
         self.engine.set_mode('normal')
-        from test_tool_recovery import RecordTool
+        try:
+            from test_tool_recovery import RecordTool
+        except ImportError:
+            from tests.test_tool_recovery import RecordTool
         self.engine.available_tools['record_tool'] = RecordTool()
         self.assertIn('record_tool', self.names())
         self.engine.tool_context['activate_tool_filter'] = lambda name, tool: tool is not None and name != 'web_search_tool'

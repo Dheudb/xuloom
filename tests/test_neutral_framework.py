@@ -4,7 +4,10 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-import test_tool_recovery as recovery
+try:
+    import test_tool_recovery as recovery
+except ImportError:
+    from tests import test_tool_recovery as recovery
 from xuloom.agents.registry import AgentRegistry
 from xuloom.context.context import ContextBuilder
 from xuloom.skills.registry import SkillRegistry

@@ -123,7 +123,7 @@ class ToolOrchestrationMixin(EngineState):
                       "agent_role": self.agent_role, "timestamp": int(time.time() * 1000), **payload})
 
     MAX_TOOL_CONCURRENCY = 10
-    SIBLING_CANCEL_TOOLS = frozenset({"bash_tool"})
+    SIBLING_CANCEL_TOOLS = frozenset({"command_tool", "bash_tool"})
 
     def _is_concurrency_safe(self, tool_name: str, tool_inputs: dict) -> bool:
         if "__xuloom_continuation" in tool_inputs:

@@ -1,4 +1,5 @@
 const fs = require("node:fs"), path = require("node:path");
+const { dataDirectory } = require("./workspace.cjs");
 
 function initializeEdition(app) {
   const metadata = JSON.parse(fs.readFileSync(path.join(__dirname, "../package.json"), "utf8"));
@@ -10,7 +11,7 @@ function initializeEdition(app) {
   process.env.XULOOM_EDITION = id;
   if (id === "core") {
     process.env.XULOOM_CONFIG_DIR ||= path.join(app.getPath("home"), profiles[id].configurationDirectory);
-    process.env.XULOOM_DATA_DIR ||= path.join(process.env.LOCALAPPDATA || app.getPath("appData"), "XuloomCore");
+    process.env.XULOOM_DATA_DIR ||= dataDirectory({ home: app.getPath("home"), env: process.env, edition: "core" });
     process.env.XULOOM_USER_DATA ||= path.join(app.getPath("appData"), "XuloomCore");
   }
   return { id, ...profiles[id] };

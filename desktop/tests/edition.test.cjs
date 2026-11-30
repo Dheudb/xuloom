@@ -36,3 +36,27 @@ test("Core bootstrap uses separate configuration/data and leaves explicit test p
     for (const key of keys) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
   }
 });
+
+test("Core dataDirectory matches Python per-OS conventions across Windows, macOS and Linux", () => {
+  const { dataDirectory } = require("../electron/workspace.cjs");
+  assert.equal(
+    dataDirectory({ platform: "win32", home: "C:\\Users\\alice", env: {}, edition: "core" }),
+    "C:\\Users\\alice\\AppData\\Local\\XuloomCore",
+  );
+  assert.equal(
+    dataDirectory({ platform: "win32", home: "C:\\Users\\alice", env: { LOCALAPPDATA: "D:\\Local" }, edition: "core" }),
+    "D:\\Local\\XuloomCore",
+  );
+  assert.equal(
+    dataDirectory({ platform: "darwin", home: "/Users/alice", env: {}, edition: "core" }),
+    "/Users/alice/Library/Application Support/XuloomCore",
+  );
+  assert.equal(
+    dataDirectory({ platform: "linux", home: "/home/alice", env: {}, edition: "core" }),
+    "/home/alice/.local/share/xuloom-core",
+  );
+  assert.equal(
+    dataDirectory({ platform: "linux", home: "/home/alice", env: { XDG_DATA_HOME: "/data/xdg" }, edition: "core" }),
+    "/data/xdg/xuloom-core",
+  );
+});

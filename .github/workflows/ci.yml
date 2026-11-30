@@ -51,7 +51,32 @@ jobs:
         run: |
           xuloom --help
           xuloom exec --help
+          xuloom-core --help
       - run: python -m unittest discover -s tests
+  desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: python -m pip install -e "..[mcp,pdf]"
+      - run: npm ci
+      - run: npm test
+      - run: npm run i18n:check
+      - run: npm run build
+      - run: npm run build
+        env:
+          VITE_XULOOM_EDITION: core
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -67,4 +92,5 @@ jobs:
         run: |
           python -m venv /tmp/wheel
           /tmp/wheel/bin/pip install dist/*.whl
+          /tmp/wheel/bin/xuloom-core --help > /dev/null
           cd /tmp && /tmp/wheel/bin/python -c "import xuloom; from xuloom import QueryEngine, EngineConfig, Tracer; print(xuloom.__version__)"

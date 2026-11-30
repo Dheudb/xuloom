@@ -1,4 +1,5 @@
 import re
+from typing import Optional
 from pydantic import BaseModel, Field
 
 from xuloom.context.tool_results import build_tool_result
@@ -31,7 +32,7 @@ class ToolSearchTool(BaseAgenticTool):
             "This tool searches tool definitions, not the internet."
         )
 
-    async def execute(self, query: str, activate: list[str] = None) -> dict:
+    async def execute(self, query: str, activate: Optional[list[str]] = None) -> dict:
         activate = activate or []
         query_lower = (query or "").strip().lower()
         active_tools = self.context.get("engine_available_tools", {}) or {}

@@ -5,7 +5,10 @@ import httpx
 from anthropic import AsyncAnthropic
 from anthropic import _base_client as anthropic_transport
 from openai import AsyncOpenAI
-import test_tool_recovery as recovery
+try:
+    import test_tool_recovery as recovery
+except ImportError:
+    from tests import test_tool_recovery as recovery
 
 
 class ProviderContractTests(unittest.IsolatedAsyncioTestCase):

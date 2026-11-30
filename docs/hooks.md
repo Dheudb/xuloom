@@ -27,10 +27,11 @@ Hook 在任务的固定节点运行，可以观察、为模型补充上下文，
 
 ```python
 def guard(payload):
-    if payload["tool_input"].get("command", "").startswith("rm -rf"):
+    cmd = payload["tool_input"].get("command", "") or " ".join(payload["tool_input"].get("argv") or ())
+    if cmd.startswith("rm -rf"):
         return {"decision": "reject", "reason": "不允许递归删除"}
 
-engine.add_hook("BeforeToolUse", guard, tools=["bash_tool"])
+engine.add_hook("BeforeToolUse", guard, tools=["command_tool", "bash_tool"])
 engine.add_hook("AfterToolUse", lambda p: {"context": "修改文件后请运行测试"}, tools=["file_edit_tool"])
 handle = engine.add_hook("Stop", check_answer)   # 可以是 async 函数
 engine.remove_hook(handle)
@@ -49,7 +50,7 @@ engine.remove_hook(handle)
 ```json
 {
   "UserPromptSubmit": [{"content": "本项目使用 pnpm，不要使用 npm。"}],
-  "BeforeToolUse": [{"tools": ["bash_tool"], "behavior": "reject", "content": "此工作区禁止命令执行"}],
+  "BeforeToolUse": [{"tools": ["command_tool", "bash_tool"], "behavior": "reject", "content": "此工作区禁止命令执行"}],
   "AfterToolUse": [{"type": "command", "command": "python scripts/lint_changed.py", "tools": ["file_edit_tool"]}],
   "Stop": [{"type": "command", "command": "pytest -q"}]
 }

@@ -20,6 +20,18 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP = ROOT / "desktop"
 OMITTED = ("media", "scaling", "computer_use", "maintenance", "skills/builtin")
+EXCLUDED_PAGES = frozenset({
+    "ScalingWorkbench.tsx",
+    "MediaSettings.tsx",
+    "RemoteSettings.tsx",
+    "MaintenanceSettings.tsx",
+    "ComputerUseSettings.tsx",
+    "TaskReadiness.tsx",
+    "PipelineTree.tsx",
+    "SchedulePanel.tsx",
+    "GoalEditor.tsx",
+    "GoalStrip.tsx",
+})
 
 
 def extract_public_archive(archive, destination):
@@ -79,8 +91,7 @@ def main():
     if not (renderer / "edition-build.json").is_file():
         raise SystemExit("Build the Core renderer with VITE_XULOOM_EDITION=core first")
     module_manifest = json.loads((renderer / "edition-build.json").read_text(encoding="utf-8"))
-    excluded_pages = {"ScalingWorkbench.tsx", "MediaSettings.tsx", "RemoteSettings.tsx", "MaintenanceSettings.tsx", "ComputerUseSettings.tsx", "TaskReadiness.tsx", "PipelineTree.tsx"}
-    if module_manifest.get("edition") != "core" or any(Path(name).name in excluded_pages for name in module_manifest["modules"]):
+    if module_manifest.get("edition") != "core" or any(Path(name).name in EXCLUDED_PAGES for name in module_manifest["modules"]):
         raise SystemExit("Core renderer unexpectedly contains optional full-edition pages")
     stage = DESKTOP / "build" / ("core-product-" + uuid.uuid4().hex)
     stage.mkdir(parents=True)

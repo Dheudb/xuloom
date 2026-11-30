@@ -2,12 +2,14 @@
 
 ```text
 xuloom/
-  main.py             CLI 与终端交互入口
+  main.py             CLI 与终端交互主循环入口
+  terminal_tui.py     交互式终端状态栏、流式渲染、欢迎屏与命令面板
+  terminal_commands.py 交互式斜杠命令（会话、计划、审查、模型、历史等）分发
   core/               引擎循环、配置、消息、会话与生命周期钩子
     engine.py         QueryEngine：构造、连接切换、生命周期与公开入口
     engine_config.py  EngineConfig：全部构造参数与环境变量默认值
     engine_parts/     组成 QueryEngine 的职责模块（见下文）
-  desktop/            桌面 JSON-lines RPC、审批和任务生命周期
+  desktop/            桌面 JSON-lines RPC（`bridge.py` + `bridge_protocol_rpc.py` / `bridge_workspace_rpc.py`）、审批和任务生命周期
   context/            提示词、附件、文件状态与工具结果
   memory/             上下文压缩、Token 估计和会话记忆
   tools/              文件、命令、规划、网页和浏览器等工具

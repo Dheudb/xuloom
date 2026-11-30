@@ -258,8 +258,11 @@ class XuloomServer:
                 raise HttpError(400, "'permission' is 'ask' or 'full'")
             changes["approval_policy"] = ApprovalPolicy(body["permission"])
         if body.get("collaboration_mode") is not None:
-            if body["collaboration_mode"] not in {"solo", "auto", "ultra"}:
-                raise HttpError(400, "'collaboration_mode' is 'solo', 'auto' or 'ultra'")
+            from xuloom.editions import profile
+            allowed_modes = tuple(profile(self.config.edition).get("collaborationModes", ("solo", "auto", "ultra")))
+            if body["collaboration_mode"] not in allowed_modes:
+                choices = ", ".join(repr(mode) for mode in allowed_modes)
+                raise HttpError(400, f"'collaboration_mode' must be one of: {choices}")
             changes["collaboration_mode"] = body["collaboration_mode"]
         holder: Dict[str, _Session] = {}
 

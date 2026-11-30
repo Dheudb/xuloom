@@ -1,5 +1,5 @@
 import uuid
-from typing import List
+from typing import List, Optional
 from pydantic import BaseModel, Field, field_validator
 from xuloom.tools.base import BaseAgenticTool
 
@@ -100,7 +100,7 @@ Reasoning: Informational request, no coding task.
 
 When in doubt, use this tool. Being proactive with task management demonstrates attentiveness and ensures you complete all requirements successfully."""
 
-    def build_permission_summary(self, merge: bool = True, todos: List[dict] = None) -> str:
+    def build_permission_summary(self, merge: bool = True, todos: Optional[List[dict]] = None) -> str:
         todos = todos or []
         lines = [
             "Structured todo update requested.",
@@ -113,7 +113,7 @@ When in doubt, use this tool. Being proactive with task management demonstrates 
             )
         return "\n".join(lines)
 
-    async def execute(self, merge: bool = True, todos: List[dict] = None) -> str:
+    async def execute(self, merge: bool = True, todos: Optional[List[dict]] = None) -> str:
         todo_manager = self.context.get("todo_manager")
         if not todo_manager:
             return "Error: Structured Todo Manager is unavailable."

@@ -6,7 +6,10 @@ from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import AsyncMock, patch
 
-import test_tool_recovery as recovery
+try:
+    import test_tool_recovery as recovery
+except ImportError:
+    from tests import test_tool_recovery as recovery
 from xuloom.core.run_result import RunResult, PersistenceError
 from xuloom.context.tool_results import serialize_tool_result
 from xuloom.protocols.mcp_bridge import MCP_AVAILABLE, MCPToolWrapper

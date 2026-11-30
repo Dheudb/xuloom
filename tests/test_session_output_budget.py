@@ -2,7 +2,10 @@
 import json
 import unittest
 
-import test_tool_recovery as recovery
+try:
+    import test_tool_recovery as recovery
+except ImportError:
+    from tests import test_tool_recovery as recovery
 from xuloom.core.engine_parts.loop import _CONTINUE
 from xuloom.core.run_result import failure_help
 

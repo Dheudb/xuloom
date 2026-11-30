@@ -3,7 +3,10 @@ import copy
 import time
 import unittest
 from unittest.mock import AsyncMock, patch
-import test_tool_recovery as recovery
+try:
+    import test_tool_recovery as recovery
+except ImportError:
+    from tests import test_tool_recovery as recovery
 from xuloom.features import schedules
 from xuloom.core.session_lock import SessionBusyError, SessionLock
 from xuloom.core.storage import data_directory

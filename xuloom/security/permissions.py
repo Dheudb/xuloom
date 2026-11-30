@@ -51,7 +51,7 @@ class PermissionDecision:
     behavior: str
     reason: str = ""
     source: str = "unknown"
-    metadata: Dict[str, Any] = None
+    metadata: Optional[Dict[str, Any]] = None
 
 
 class PermissionManager:
@@ -80,9 +80,9 @@ class PermissionManager:
         self.session_id_getter = session_id_getter
         self.approval_policy = approval_policy or ApprovalPolicy()
         self._approval_revision = self.approval_policy.revision
-        self.always_allow_tools = set()
-        self.always_deny_tools = set()
-        self.always_ask_tools = set()
+        self.always_allow_tools: set[str] = set()
+        self.always_deny_tools: set[str] = set()
+        self.always_ask_tools: set[str] = set()
         self.plan_mode_allowlist = {
             "todo_write_tool", "plan_tool", "exit_plan_mode",
             "file_read_tool", "grep_tool", "glob_tool",
@@ -91,10 +91,10 @@ class PermissionManager:
             "skill_tool",
             "file_write_tool", "file_edit_tool",
         }
-        self.denial_history = []
-        self.consecutive_denials = {}
+        self.denial_history: list[Dict[str, Any]] = []
+        self.consecutive_denials: Dict[str, int] = {}
         self.denial_escalation_threshold = 3
-        self.pending_request = None
+        self.pending_request: Optional[Dict[str, Any]] = None
         # Live restrictive ancestry, never an inherited approval memory.
         self.restriction_parent = None
         # Optional cross-process authority. Every locally permissible call must
@@ -484,9 +484,9 @@ class PermissionManager:
         for rule in config.get("rules", []) or []:
             if not isinstance(rule, dict) or not self._rule_matches(rule, request):
                 continue
-            behavior = aliases.get(str(rule.get("behavior", rule.get("action", "ask"))).strip().lower())
-            if behavior:
-                decisions.append(PermissionDecision(behavior, str(rule.get("reason", "Permission rule matched.")),
+            matched_behavior = aliases.get(str(rule.get("behavior", rule.get("action", "ask"))).strip().lower())
+            if matched_behavior:
+                decisions.append(PermissionDecision(matched_behavior, str(rule.get("reason", "Permission rule matched.")),
                     source="config_rule", metadata={"rule": copy.deepcopy(rule)}))
         return min(decisions, key=lambda d: {"deny": 0, "ask": 1, "allow": 2}[d.behavior]) if decisions else None
 
@@ -703,7 +703,7 @@ class PermissionManager:
 
         if behavior == "deny" and decision.source not in {"config_error", "delegation_policy_error"}:
             self._record_denial(tool_name, finalized)
-            finalized.metadata["denial_count_after"] = int(self.consecutive_denials.get(tool_name, 0) or 0)
+            metadata["denial_count_after"] = int(self.consecutive_denials.get(tool_name, 0) or 0)
             return finalized
 
         return finalized

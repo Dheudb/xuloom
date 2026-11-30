@@ -24,6 +24,7 @@ Windows Core 包解压后运行 `XuloomCore.exe`。双击该目录的 `Install-C
 
 - 配置：`~/.xuloom-core`；插件：该目录下的 `plugins`。
 - Windows 历史/工作区：`%LOCALAPPDATA%/XuloomCore`；窗口状态：`%APPDATA%/XuloomCore`。
+- macOS 历史/工作区：`~/Library/Application Support/XuloomCore`；Linux 历史/工作区：`$XDG_DATA_HOME/xuloom-core`（默认 `~/.local/share/xuloom-core`），CLI 与桌面端共用同一路径规则。
 - Core 首次使用需要配置自己的模型连接；不会自动复制完整版凭据。
 - Core 不抢占完整版的 `xuloom://` 系统协议注册；在 Core 内通过粘贴链接打开自己的历史。
 - 显式设置 `XULOOM_CONFIG_DIR`、`XULOOM_DATA_DIR` 或 `XULOOM_USER_DATA` 会覆盖产品默认路径；只有主动设置相同路径时才会共享。

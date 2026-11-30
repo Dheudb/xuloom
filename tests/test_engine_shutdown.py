@@ -11,7 +11,10 @@ from xuloom.core.session import SessionManager
 from xuloom.core.session_lock import SessionBusyError, SessionConflictError
 from xuloom.desktop.bridge import DesktopBridge
 from xuloom.protocols.mcp_bridge import MCP_AVAILABLE
-import test_agent_lifecycle as lifecycle
+try:
+    import test_agent_lifecycle as lifecycle
+except ImportError:
+    from tests import test_agent_lifecycle as lifecycle
 
 
 class ShutdownTests(unittest.IsolatedAsyncioTestCase):

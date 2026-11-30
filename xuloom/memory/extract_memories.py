@@ -13,6 +13,7 @@ the agent cross-session continuity.
 import asyncio
 import copy
 import hashlib
+from typing import Any
 import json
 import os
 from xuloom.core.storage import atomic_text, data_directory, migrate_user_file
@@ -56,16 +57,16 @@ class MemoryExtractor:
     Memory directory:  ~/.xuloom/projects/<project_hash>/memory/
     """
 
-    def __init__(self, compactor=None, project_dir: str = None, on_update=None):
+    def __init__(self, compactor=None, project_dir: Optional[str] = None, on_update=None):
         self.compactor = compactor
         self.on_update = on_update
         self.project_dir = project_dir or os.getcwd()
         self._last_extracted_msg_uuid: Optional[str] = None
         self._turns_since_last_extraction = 0
-        self._task = None
+        self._task: Optional[asyncio.Task[Any]] = None
         self._closed = False
         self._generation = 0
-        self.last_error = None
+        self.last_error: Optional[str] = None
         self._min_turns_between_extractions = 3
         self._memory_dir: Optional[str] = None
 
@@ -158,7 +159,7 @@ class MemoryExtractor:
         return new_msgs if found else messages
 
     def _build_conversation_context(self, messages: list, max_chars: int = 30000) -> str:
-        lines = []
+        lines: list[str] = []
         total = 0
         for msg in reversed(messages):
             if not isinstance(msg, dict):

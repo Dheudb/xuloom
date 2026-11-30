@@ -1,5 +1,7 @@
+from typing import Any, Optional
 import os
 import shutil
+git: Any
 try:
     import git
 except ImportError:  # GitPython also raises here when the Git executable is missing.
@@ -211,7 +213,7 @@ class SandboxManager:
 
         return abs_p
 
-    def resolve_working_directory(self, cwd: str = None) -> str:
+    def resolve_working_directory(self, cwd: Optional[str] = None) -> str:
         if not self.active_sandbox:
             return os.path.abspath(os.path.join(self.cwd, cwd or "."))
         if not cwd:

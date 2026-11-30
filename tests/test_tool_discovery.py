@@ -9,7 +9,10 @@ from unittest.mock import AsyncMock, patch
 
 from xuloom.desktop.bridge import DesktopBridge
 from xuloom.protocols.mcp_bridge import MCP_AVAILABLE, MCPToolWrapper
-import test_tool_recovery as recovery
+try:
+    import test_tool_recovery as recovery
+except ImportError:
+    from tests import test_tool_recovery as recovery
 
 
 class ToolDiscoveryTests(unittest.IsolatedAsyncioTestCase):

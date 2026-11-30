@@ -3,7 +3,10 @@ from unittest.mock import patch
 import unittest
 import copy
 
-import test_external_agents as fixtures
+try:
+    import test_external_agents as fixtures
+except ImportError:
+    from tests import test_external_agents as fixtures
 from xuloom.agents.role_runtime import configure_role
 from xuloom.core.messages import create_user_message
 from xuloom.core.tool_execution import restore_tool_catalog

@@ -78,7 +78,7 @@ class ModesMixin(EngineState):
     }
 
     PLAN_MODE_BLOCKED_TOOLS = {
-        "bash_tool", "repl_tool",
+        "command_tool", "bash_tool", "repl_tool",
         "notebook_tool", "notebook_edit_tool", "sandbox_tool",
         "task_create_tool", "task_kill_tool",
     }

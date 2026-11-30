@@ -5,7 +5,10 @@ import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
-import test_agent_lifecycle as lifecycle
+try:
+    import test_agent_lifecycle as lifecycle
+except ImportError:
+    from tests import test_agent_lifecycle as lifecycle
 from xuloom.core.engine import QueryEngine
 from xuloom.core.run_result import RunResult, PersistenceError
 from xuloom.features import schedules

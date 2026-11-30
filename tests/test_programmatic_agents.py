@@ -6,7 +6,10 @@ from unittest.mock import patch
 from xuloom.core.engine import QueryEngine
 from xuloom.core.messages import create_assistant_message, create_user_message
 from xuloom.core.run_result import RunResult
-import test_agent_lifecycle as lifecycle
+try:
+    import test_agent_lifecycle as lifecycle
+except ImportError:
+    from tests import test_agent_lifecycle as lifecycle
 
 
 class ProgrammaticAgentTests(unittest.IsolatedAsyncioTestCase):

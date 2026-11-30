@@ -2,6 +2,7 @@ import copy
 import hashlib
 import json
 import os
+from typing import Optional
 
 try:
     import tiktoken
@@ -18,11 +19,11 @@ class MemoryCompactor:
         self,
         model=None,
         *,
-        provider: str = None,
-        api_base_url: str = None,
-        local_tokenizer_path: str = None,
-        api_key: str = None,
-        network_mode: str = None,
+        provider: Optional[str] = None,
+        api_base_url: Optional[str] = None,
+        local_tokenizer_path: Optional[str] = None,
+        api_key: Optional[str] = None,
+        network_mode: Optional[str] = None,
         request_owner=None,
     ):
         self.provider = self._resolve_provider(provider, model)
@@ -42,10 +43,10 @@ class MemoryCompactor:
         self.token_encoding_name = "cl100k_base"
         self.local_tokenizer = self._resolve_local_tokenizer()
         self.token_encoder = self._resolve_token_encoder()
-        self.token_count_cache = {}
+        self.token_count_cache: dict[str, int] = {}
         self.token_count_cache_limit = 24
 
-    def _resolve_provider(self, provider: str, model: str) -> str:
+    def _resolve_provider(self, provider: Optional[str], model: Optional[str]) -> str:
         resolved = str(
             provider
             or os.environ.get("XULOOM_MODEL_PROVIDER", "")
@@ -206,8 +207,8 @@ class MemoryCompactor:
         messages: list,
         *,
         system: str = "",
-        tools: list = None,
-        thinking: dict = None,
+        tools: Optional[list] = None,
+        thinking: Optional[dict] = None,
     ) -> int:
         if not messages:
             base = 0
@@ -270,8 +271,8 @@ class MemoryCompactor:
         *,
         model: str,
         system: str = "",
-        tools: list = None,
-        thinking: dict = None,
+        tools: Optional[list] = None,
+        thinking: Optional[dict] = None,
     ) -> tuple[int, str]:
         request_payload = {
             "model": model,
@@ -352,7 +353,7 @@ class MemoryCompactor:
     # Matching Claude Code's COMPACTABLE_TOOLS whitelist from microCompact.ts
     # Only compact results from these specific tools — others are preserved.
     COMPACTABLE_TOOLS = {
-        "file_read_tool", "bash_tool", "grep_tool", "glob_tool",
+        "file_read_tool", "command_tool", "bash_tool", "grep_tool", "glob_tool",
         "web_search_tool", "web_fetch_tool", "file_edit_tool", "file_write_tool",
     }
 

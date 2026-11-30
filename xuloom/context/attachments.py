@@ -286,7 +286,7 @@ class AttachmentCollector:
             return None
 
         multi_step_signals = sum(1 for t in recent_tool_names[-10:] if t in {
-            "file_edit_tool", "file_write_tool", "bash_tool", "file_read_tool"
+            "file_edit_tool", "file_write_tool", "command_tool", "bash_tool", "file_read_tool"
         })
         if multi_step_signals < 3:
             return None

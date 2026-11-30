@@ -9,6 +9,15 @@
 - 保留普通原生子代理、工具、Skills、MCP 与公开扩展接口；默认并发 4，不内置媒体、Scaling、SSH、Ultra、流水线等高级功能。
 - 按产品延迟导入工具与插件，Core 前端排除高级功能页，完整版默认能力保持不变。无新增依赖或默认模型调用。
 
+### 修复与工程优化
+- 复核补充：glob 显式匹配 `.github`、`.env.*` 等路径时保留开头的点，只移除 `./` 路径前缀，避免漏匹配或误返回非隐藏同名文件。
+- 修复 `glob_tool` 返回字面量 `\n` 而非换行符、不支持递归通配符（如 `**/*.py`、`src/**/*.ts`）与花括号扩展、带 `pattern` 时混入无关目录项及未按修改时间排序的问题。
+- 修复 `grep_tool` 在 Windows 绝对路径（含盘符冒号）下提取文件名失效导致 `mtime` 排序失灵，以及开启 `-C/-A/-B` 上下文时逐行排序导致 `--` 分隔符置顶和上下文错位的问题；将 `GrepToolInput` 迁移至 Pydantic V2 `ConfigDict` 消除弃用警告。
+- 对齐 `Xuloom Core` 在 Windows、macOS（`Application Support/XuloomCore`）和 Linux（支持 `$XDG_DATA_HOME/xuloom-core`）下 CLI 与桌面端的数据目录规则；为 `xuloom/__main__.py` 补齐 `if __name__ == "__main__":` 入口保护。
+- 补齐 `command_tool` 在 Plan 模式工具过滤（`PLAN_MODE_BLOCKED_TOOLS`）、同批取消（`SIBLING_CANCEL_TOOLS`）、上下文微压缩与步骤统计中的覆盖，同步更新 README 与 Hook 文档中的命令拦截示例；`XuloomServer` 按当前产品版本（Full / Core）校验允许的 `collaboration_mode`。
+- CI 与构建：`ci.yml` 增加桌面端单元测试、`i18n:check`、Full/Core 前端构建及 `xuloom-core --help` 校验；修复 `desktop.yml` 成品回归中 `test:shutdown` 漏传 `XULOOM_TEST_EXECUTABLE` 的问题；同步 `build-core.py` 的前端排除模块校验清单，并通过 Vite 代码分包消除 `> 500 kB` 单包告警。
+- 结构拆分与类型检查：将 `xuloom/desktop/bridge.py` 拆出 `bridge_protocol_rpc.py` 与 `bridge_workspace_rpc.py`，将 `xuloom/main.py` 拆出 `terminal_tui.py` 与 `terminal_commands.py`，将 `desktop/src/App.tsx` 拆出 `WorkbenchWelcome.tsx`、`WorkbenchComposer.tsx` 与 `WorkbenchDialogs.tsx`；规范化 `tests/` 模块间导入以支持单模块直接运行，并将 `mypy` 检查范围从 46 个源文件扩大至 89 个源文件。
+
 ## [0.2.15] - 2026-11-27
 
 ### CLI 日常入口对齐
