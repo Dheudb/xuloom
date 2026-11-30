@@ -10,7 +10,7 @@
 - 按产品延迟导入工具与插件，Core 前端排除高级功能页，完整版默认能力保持不变。无新增依赖或默认模型调用。
 
 ### 修复与工程优化
-- 复核补充：glob 显式匹配 `.github`、`.env.*` 等路径时保留开头的点，只移除 `./` 路径前缀，避免漏匹配或误返回非隐藏同名文件。
+- 复核补充：glob 显式匹配 `.github`、`.env.*` 等路径时保留开头的点，只移除 `./` 路径前缀，避免漏匹配或误返回非隐藏同名文件；限制模式长度和花括号展开数量，避免短输入造成指数级内存和计算开销。
 - 修复 `glob_tool` 返回字面量 `\n` 而非换行符、不支持递归通配符（如 `**/*.py`、`src/**/*.ts`）与花括号扩展、带 `pattern` 时混入无关目录项及未按修改时间排序的问题。
 - 修复 `grep_tool` 在 Windows 绝对路径（含盘符冒号）下提取文件名失效导致 `mtime` 排序失灵，以及开启 `-C/-A/-B` 上下文时逐行排序导致 `--` 分隔符置顶和上下文错位的问题；将 `GrepToolInput` 迁移至 Pydantic V2 `ConfigDict` 消除弃用警告。
 - 对齐 `Xuloom Core` 在 Windows、macOS（`Application Support/XuloomCore`）和 Linux（支持 `$XDG_DATA_HOME/xuloom-core`）下 CLI 与桌面端的数据目录规则；为 `xuloom/__main__.py` 补齐 `if __name__ == "__main__":` 入口保护。

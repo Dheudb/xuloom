@@ -73,6 +73,14 @@ class GlobAndGrepRegressionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(expected, result.replace("\\", "/"))
                     self.assertEqual(len(result.splitlines()), 1, result)
 
+    async def test_glob_rejects_excessive_patterns_with_actionable_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for pattern, detail in (("{a,b}" * 9, "256"), ("a" * 4097, "4096")):
+                with self.subTest(pattern_size=len(pattern)):
+                    result = await GlobTool().execute(path=tmp, pattern=pattern)
+                    self.assertTrue(result.startswith("Error "), result)
+                    self.assertIn(detail, result)
+
     def test_grep_tool_module_emits_no_pydantic_deprecation_warnings(self):
         sys.modules.pop("xuloom.tools.grep_tool", None)
         with warnings.catch_warnings(record=True) as caught:

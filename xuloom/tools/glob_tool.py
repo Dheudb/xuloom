@@ -6,14 +6,26 @@ from pydantic import BaseModel, Field
 from xuloom.tools.base import BaseAgenticTool
 
 
+MAX_PATTERN_CHARACTERS = 4096
+MAX_GLOB_ALTERNATIVES = 256
+
+
 def _expand_braces(pattern: str) -> List[str]:
-    match = re.search(r"\{([^{}]+)\}", pattern)
-    if not match:
-        return [pattern]
-    prefix, suffix = pattern[:match.start()], pattern[match.end():]
+    if len(pattern) > MAX_PATTERN_CHARACTERS:
+        raise ValueError("Glob pattern exceeds 4096 characters. Use a shorter pattern or narrower directory.")
     expanded: List[str] = []
-    for option in match.group(1).split(","):
-        expanded.extend(_expand_braces(prefix + option.strip() + suffix))
+    pending = [pattern]
+    while pending:
+        current = pending.pop()
+        match = re.search(r"\{([^{}]+)\}", current)
+        if not match:
+            expanded.append(current)
+            continue
+        prefix, suffix = current[:match.start()], current[match.end():]
+        options = match.group(1).split(",")
+        if len(expanded) + len(pending) + len(options) > MAX_GLOB_ALTERNATIVES:
+            raise ValueError("Glob pattern expands beyond 256 alternatives. Split the search or narrow the pattern.")
+        pending.extend(prefix + option.strip() + suffix for option in reversed(options))
     return expanded
 
 
@@ -72,7 +84,7 @@ def _compile_glob_matchers(pattern: str) -> List[Tuple[re.Pattern[str], bool]]:
 
 class GlobToolInput(BaseModel):
     path: str = Field(None, description="Directory to explore. Defaults to current directory.")  # type: ignore[assignment]
-    pattern: str = Field(None, description="Optional glob pattern (e.g. '**/*.py', 'src/**/*.ts', '*.js') to filter results.")  # type: ignore[assignment]
+    pattern: str = Field(None, max_length=MAX_PATTERN_CHARACTERS, description="Optional glob pattern (e.g. '**/*.py', 'src/**/*.ts', '*.js') to filter results.")  # type: ignore[assignment]
 
 class GlobTool(BaseAgenticTool):
     workspace_paths = {"path": True}
