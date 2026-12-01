@@ -33,6 +33,24 @@ asyncio.run(main())
                 self.fail("Glob matching blocked cancellation for more than five seconds")
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    async def test_confined_glob_never_initializes_networking_or_an_event_loop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.py").write_text("fixture")
+            code = """import sys
+from xuloom.security.worker import execute
+job = execute({'name': 'glob_tool', 'arguments': {'path': sys.argv[1], 'pattern': '**/*.py'}})
+try:
+    job.send(None)
+except StopIteration as done:
+    assert done.value['ok'] and 'a.py' in str(done.value), done.value
+else:
+    raise AssertionError('Confined operation requires an event loop')
+assert 'asyncio' not in sys.modules, 'Confined imports initialized Winsock'
+"""
+            result = await asyncio.to_thread(subprocess.run, [sys.executable, "-X", "utf8", "-c", code, tmp],
+                capture_output=True, text=True, timeout=15, cwd=Path(__file__).resolve().parents[1])
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     async def test_glob_stars_classes_and_directory_boundaries(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

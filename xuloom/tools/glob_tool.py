@@ -1,4 +1,3 @@
-import asyncio
 import fnmatch
 import os
 import re
@@ -127,6 +126,9 @@ class GlobTool(BaseAgenticTool):
         )
 
     async def execute(self, path: Optional[str] = None, pattern: Optional[str] = None) -> str:
+        cooperative = not self.context.get("confined_sync_worker")
+        if cooperative:
+            import asyncio
         base_path = Path(path or os.getcwd())
 
         if not base_path.exists() or not base_path.is_dir():
@@ -140,13 +142,13 @@ class GlobTool(BaseAgenticTool):
                 matchers = _compile_glob_matchers(pattern)
                 matched_files: List[Tuple[float, str]] = []
                 for root, dirs, files in os.walk(base_path):
-                    await asyncio.sleep(0)
+                    if cooperative: await asyncio.sleep(0)
                     dirs[:] = [d for d in dirs if d not in ignore_dirs]
                     rel_root = os.path.relpath(root, base_path)
                     if rel_root == ".":
                         rel_root = ""
                     for number, f in enumerate(files):
-                        if number % 256 == 0: await asyncio.sleep(0)
+                        if cooperative and number % 256 == 0: await asyncio.sleep(0)
                         rel_file = os.path.join(rel_root, f) if rel_root else f
                         rel_posix = rel_file.replace("\\", "/")
                         if any(regex.match(rel_posix if has_slash else f) or regex.match(rel_posix) for regex, has_slash in matchers):
@@ -166,7 +168,7 @@ class GlobTool(BaseAgenticTool):
 
             matches: List[str] = []
             for root, dirs, files in os.walk(base_path):
-                await asyncio.sleep(0)
+                if cooperative: await asyncio.sleep(0)
                 dirs[:] = [d for d in dirs if d not in ignore_dirs]
                 rel_root = os.path.relpath(root, base_path)
                 if rel_root == ".":

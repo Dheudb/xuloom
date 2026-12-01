@@ -53,7 +53,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        self.env = patch.dict(os.environ, {"XULOOM_DATA_DIR": str(self.root / "data"),
+        self.env = patch.dict(os.environ, {"XULOOM_DATA_DIR": str(self.root / "data"), "XULOOM_CONFIG_DIR": str(self.root / "config"),
             "USERPROFILE": str(self.root / "home"), "HOME": str(self.root / "home"),
             "OPENAI_API_KEY": "fixture", "XULOOM_MODEL_PROVIDER": "openai"})
         self.env.start()

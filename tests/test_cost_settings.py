@@ -88,7 +88,7 @@ class BridgePricingTests(unittest.TestCase):
     def test_pricing_rpc_saves_and_updates_the_open_engine(self):
         from xuloom.desktop.bridge import DesktopBridge
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
-                "HOME": folder, "USERPROFILE": folder, "XULOOM_DATA_DIR": folder + "/data"}):
+                "HOME": folder, "USERPROFILE": folder, "XULOOM_CONFIG_DIR": folder + "/config", "XULOOM_DATA_DIR": folder + "/data"}):
             os.environ.pop("XULOOM_MAX_COST_USD", None)
             async def run():
                 bridge = DesktopBridge(lambda event: None, cwd=folder)
