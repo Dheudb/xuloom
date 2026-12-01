@@ -1,7 +1,9 @@
+import asyncio
+import fnmatch
 import os
 import re
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 from pydantic import BaseModel, Field
 from xuloom.tools.base import BaseAgenticTool
 
@@ -36,49 +38,69 @@ def _normalize_glob_pattern(pattern: str) -> str:
     return normalized
 
 
-def _glob_to_regex(pattern: str) -> re.Pattern[str]:
-    normalized = _normalize_glob_pattern(pattern)
-    parts: List[str] = ["^"]
-    i = 0
-    n = len(normalized)
-    while i < n:
-        ch = normalized[i]
-        if ch == "*":
-            if i + 1 < n and normalized[i + 1] == "*":
-                if i + 2 < n and normalized[i + 2] == "/":
-                    parts.append("(?:.+/)?")
-                    i += 3
-                    continue
-                parts.append(".*")
-                i += 2
+class _GlobMatcher:
+    """Small wildcard automaton: O(pattern length * path length), without regex backtracking."""
+
+    def __init__(self, pattern: str):
+        self.tokens: List[Tuple[str, Any]] = []
+        flags = re.IGNORECASE if os.name == "nt" else 0
+        i = 0
+        while i < len(pattern):
+            if pattern.startswith("**/", i):
+                # Either skip the entire directory prefix or match through its final slash.
+                self.tokens.extend([("skip", len(self.tokens) + 3), ("star", True), ("char", re.compile("/"))])
+                i += 3
                 continue
-            parts.append("[^/]*")
-        elif ch == "?":
-            parts.append("[^/]")
-        elif ch == "[":
-            end = normalized.find("]", i + 1)
-            if end != -1:
-                inner = normalized[i + 1:end]
-                if inner.startswith("!"):
-                    inner = "^" + inner[1:]
-                parts.append("[" + inner + "]")
-                i = end + 1
+            if pattern[i] == "*":
+                double = pattern.startswith("**", i)
+                self.tokens.append(("star", double))
+                i += 2 if double else 1
                 continue
-            parts.append(r"\[")
-        else:
-            parts.append(re.escape(ch))
-        i += 1
-    parts.append("$")
-    return re.compile("".join(parts), re.IGNORECASE if os.name == "nt" else 0)
+            if pattern[i] == "?":
+                self.tokens.append(("char", re.compile("[^/]")))
+                i += 1
+                continue
+            end = -1
+            if pattern[i] == "[":
+                cursor = i + 1
+                if cursor < len(pattern) and pattern[cursor] == "!": cursor += 1
+                if cursor < len(pattern) and pattern[cursor] == "]": cursor += 1
+                end = pattern.find("]", cursor)
+            fragment = pattern[i:end + 1] if end >= 0 else pattern[i]
+            regex = fnmatch.translate(fragment) if end >= 0 else re.escape(fragment)
+            self.tokens.append(("char", re.compile(regex, flags)))
+            i = end + 1 if end >= 0 else i + 1
+
+    def _closure(self, states):
+        # All epsilon edges point forward, so one ordered pass is sufficient.
+        for index, (kind, value) in enumerate(self.tokens):
+            if index in states:
+                if kind in {"star", "skip"}: states.add(index + 1)
+                if kind == "skip": states.add(value)
+        return states
+
+    def match(self, path: str) -> bool:
+        states = self._closure({0})
+        for char in path:
+            next_states = set()
+            for index in states:
+                if index == len(self.tokens): continue
+                kind, value = self.tokens[index]
+                if kind == "star" and (value or char != "/"):
+                    next_states.add(index)
+                elif kind == "char" and value.fullmatch(char):
+                    next_states.add(index + 1)
+            if not next_states: return False
+            states = self._closure(next_states)
+        return len(self.tokens) in states
 
 
-def _compile_glob_matchers(pattern: str) -> List[Tuple[re.Pattern[str], bool]]:
-    compiled: List[Tuple[re.Pattern[str], bool]] = []
+def _compile_glob_matchers(pattern: str) -> List[Tuple[_GlobMatcher, bool]]:
+    compiled = []
     for candidate in _expand_braces(pattern.strip()):
-        if not candidate:
-            continue
-        norm = _normalize_glob_pattern(candidate)
-        compiled.append((_glob_to_regex(norm), "/" in norm))
+        if candidate:
+            norm = _normalize_glob_pattern(candidate)
+            compiled.append((_GlobMatcher(norm), "/" in norm))
     return compiled
 
 
@@ -118,11 +140,13 @@ class GlobTool(BaseAgenticTool):
                 matchers = _compile_glob_matchers(pattern)
                 matched_files: List[Tuple[float, str]] = []
                 for root, dirs, files in os.walk(base_path):
+                    await asyncio.sleep(0)
                     dirs[:] = [d for d in dirs if d not in ignore_dirs]
                     rel_root = os.path.relpath(root, base_path)
                     if rel_root == ".":
                         rel_root = ""
-                    for f in files:
+                    for number, f in enumerate(files):
+                        if number % 256 == 0: await asyncio.sleep(0)
                         rel_file = os.path.join(rel_root, f) if rel_root else f
                         rel_posix = rel_file.replace("\\", "/")
                         if any(regex.match(rel_posix if has_slash else f) or regex.match(rel_posix) for regex, has_slash in matchers):
@@ -142,12 +166,14 @@ class GlobTool(BaseAgenticTool):
 
             matches: List[str] = []
             for root, dirs, files in os.walk(base_path):
+                await asyncio.sleep(0)
                 dirs[:] = [d for d in dirs if d not in ignore_dirs]
                 rel_root = os.path.relpath(root, base_path)
                 if rel_root == ".":
                     rel_root = ""
                 depth = rel_root.count(os.sep) if rel_root else 0
                 if depth > 6:
+                    dirs[:] = []
                     continue
                 if rel_root:
                     matches.append(f"📁 {rel_root}/")

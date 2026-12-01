@@ -9,12 +9,11 @@ written back when /model changes them.
 import json
 import os
 import time
-from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from xuloom.branding import configuration_file
+from xuloom.branding import user_configuration_directory
 
-CONFIG_DIR = Path(os.environ.get("XULOOM_CONFIG_DIR", str(configuration_file(Path.home(), "config.json").parent))).expanduser()
+CONFIG_DIR = user_configuration_directory()
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
 

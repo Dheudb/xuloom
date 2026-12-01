@@ -59,4 +59,5 @@ engine = QueryEngine(EngineConfig(model="m1", model_provider="my-api", api_key="
 - 每个客户端固定使用创建它的适配器实例；之后重新注册同名适配器（例如另一个引擎再次加载同一插件）只影响新建的客户端。
 - 返回值不是 `model_response(...)` 时，本轮以 `api_error` 结束，已有记录保留。
 - 提示缓存、原生思考摘要、Responses 原生压缩只属于内置适配器。
-- 桌面设置页目前只列出内置协议；自定义适配器通过插件或程序接入使用。
+- 已启用插件提供的自定义适配器也可在桌面“模型连接 → API 协议”选择；模型名手动填写，自动获取列表仅支持内置协议。
+- 默认 `complete_text()` 将 system 消息合并为 `request.system_prompt`，对话消息保留角色；公共 OpenAI 转换器保留 system / developer / user / assistant 角色。

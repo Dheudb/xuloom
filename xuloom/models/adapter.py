@@ -138,7 +138,7 @@ def to_openai_messages(messages: List[dict], system_prompt: str = "", *, engine=
                     result = "\n".join(part.get("text", "") for part in result if isinstance(part, dict))
                 out.append({"role": "tool", "tool_call_id": block.get("tool_use_id", ""), "content": str(result or "")})
         if texts:
-            out.append({"role": "user", "content": "\n".join(texts)})
+            out.append({"role": message.get("role", "user"), "content": "\n".join(texts)})
     return out
 
 
@@ -173,8 +173,10 @@ class ModelAdapter:
         where usage is ``{"input_tokens": int, "output_tokens": int}``. The
         default implementation reuses :meth:`stream_turn` without tools.
         """
-        canonical = [{"role": item["role"], "content": [{"type": "text", "text": str(item["content"])}]} for item in messages]
-        response = await self.stream_turn(ModelRequest(client=client, model=model, system_prompt="", messages=canonical,
+        system = "\n\n".join(str(item["content"]) for item in messages if item["role"] == "system")
+        canonical = [{"role": item["role"], "content": [{"type": "text", "text": str(item["content"])}]}
+                     for item in messages if item["role"] != "system"]
+        response = await self.stream_turn(ModelRequest(client=client, model=model, system_prompt=system, messages=canonical,
                                                        tools=[], max_tokens=max_tokens, turn=0))
         text = "".join(getattr(block, "text", "") for block in response.content if getattr(block, "type", "") == "text")
         usage = getattr(response, "usage", None)

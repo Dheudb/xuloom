@@ -42,7 +42,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.temp.name)
         self.home = self.root / "home"
         (self.root / "work").mkdir()
-        self.env = patch.dict(os.environ, {"XULOOM_DATA_DIR": str(self.root / "data"), "HOME": str(self.home),
+        self.env = patch.dict(os.environ, {"XULOOM_DATA_DIR": str(self.root / "data"), "XULOOM_CONFIG_DIR": str(self.home / ".xuloom"), "HOME": str(self.home),
                                            "USERPROFILE": str(self.home)})
         self.env.start()
         FakeOllama.script, FakeOllama.requests = [], []

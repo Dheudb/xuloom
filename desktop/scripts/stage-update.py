@@ -38,10 +38,19 @@ def main():
                 or subprocess.check_output(['git','status','--porcelain','--untracked-files=normal'],cwd=ROOT).strip()):
             raise SystemExit('Clean validation no longer matches the candidate commit')
     package = args.package_directory.resolve()
-    executable = package / "Xuloom.exe"
+    marker = package / "edition.json"
+    product = json.loads(marker.read_text(encoding="utf-8")).get("edition", "full") if marker.is_file() else "full"
+    if product not in {"full", "core"}: raise SystemExit("Unknown installed edition")
+    executable = package / ("XuloomCore.exe" if product == "core" else "Xuloom.exe")
+    renderer = DESKTOP / ("dist-core" if product == "core" else "dist")
+    core = runpy.run_path(str(Path(__file__).with_name("build-core.py"))) if product == "core" else None
+    if core:
+        info = json.loads((renderer / "edition-build.json").read_text(encoding="utf-8"))
+        if info.get("edition") != "core" or any(Path(name).name in core["EXCLUDED_PAGES"] for name in info["modules"]):
+            raise SystemExit("Build the Core renderer without Full pages before staging")
     if not executable.is_file() or not (package / "resources/python/python.exe").is_file():
         raise SystemExit("The existing installation and its bundled runtime are required")
-    if not (DESKTOP / "dist/index.html").is_file():
+    if not (renderer / "index.html").is_file():
         raise SystemExit("Run npm run build before staging resources")
     build_id = datetime.now().strftime("%Y%m%d-%H%M%S")
     stage = DESKTOP / "build" / ("pending-update-general-" + build_id + "-" + uuid.uuid4().hex[:6])
@@ -84,31 +93,47 @@ def main():
     if skills != ['code-development', 'code-review', 'data-analysis', 'debug-issue', 'document-summary', 'document-writing', 'experiment-design', 'skill-creator', 'web-research']:
         raise SystemExit("Unexpected bundled skills")
     app = stage / "app"; app.mkdir()
-    for directory in ("dist", "electron"):
-        shutil.copytree(DESKTOP / directory, app / directory)
+    shutil.copytree(renderer, app / "dist")
+    shutil.copytree(DESKTOP / "electron", app / "electron")
+    if core:
+        for name in core["OMITTED"]:
+            target = stage / "xuloom" / name
+            if not target.resolve().is_relative_to((stage / "xuloom").resolve()) or target.is_symlink():
+                raise SystemExit("Unsafe optional package path")
+            if target.exists(): shutil.rmtree(target)
+        (stage / "xuloom/tools/media_tool.py").unlink(missing_ok=True)
+        (stage / "xuloom/edition.json").write_text('{"edition":"core"}\n', encoding="utf-8")
+        for name in ("remote-workspace.cjs", "maintenance.cjs", "browser-capture.cjs"):
+            (app / "electron" / name).unlink(missing_ok=True)
+        skills = []
     version = json.loads((DESKTOP / "package.json").read_text(encoding="utf-8"))["version"]
     if metadata != "xuloom-" + version + ".dist-info":
         raise SystemExit("Python distribution and application versions must match")
-    (app / "package.json").write_text(json.dumps({"name": "xuloom-desktop", "productName": "Xuloom",
+    (app / "package.json").write_text(json.dumps({"name": "xuloom-core-desktop" if core else "xuloom-desktop", "productName": "Xuloom Core" if core else "Xuloom", "edition": product,
         "version": version, "main": "electron/main.cjs", "buildId": build_id}, indent=2), encoding="utf-8")
     if validation:
         shutil.copyfile(args.validation_receipt, app / "build-validation.json")
     subprocess.run([str(package / "resources/python/python.exe"), "-I", "-B", "-c",
         "import sys;sys.path[:0]=[sys.argv[1],sys.argv[1]+'/dependencies'];import xuloom,xuloom.core.session_mutation,xuloom.core.engine,xuloom.skills.terminal;from xuloom.protocols.mcp_bridge import MCP_AVAILABLE;assert MCP_AVAILABLE;assert xuloom.__version__==sys.argv[2];print('Staged engine, version and bundled dependencies verified')",
         str(stage), version], cwd=stage, check=True)
-    manifest = {"metadataDirectory": metadata, "buildId": build_id, "pythonPackages": [p.name for p in dependencies.iterdir() if p.name != "__pycache__"],
+    manifest = {"edition": product, "metadataDirectory": metadata, "buildId": build_id, "pythonPackages": [p.name for p in dependencies.iterdir() if p.name != "__pycache__"],
         "originalExeSha256": hashlib.sha256(executable.read_bytes()).hexdigest(), "bundledSkills": skills}
     replacements = ['resources/app', 'resources/python/Lib/site-packages/xuloom']
     replacements += ['resources/python/Lib/site-packages/' + name for name in manifest['pythonPackages']]
     policy = runpy.run_path(str(DESKTOP / 'scripts/package_content.py'))
     manifest['retiredFiles'] = policy['retirements'](package, replacements)
     if source_hashes() != sources: raise SystemExit("Source changed while staging")
-    provenance = dict(sourceCommit=subprocess.check_output(["git", "rev-parse", "HEAD"],cwd=ROOT,text=True).strip(),
+    provenance = dict(edition=product, sourceCommit=subprocess.check_output(["git", "rev-parse", "HEAD"],cwd=ROOT,text=True).strip(),
         sourceHashes=sources, sourceTreeSha256=hashlib.sha256(json.dumps(sources,sort_keys=True).encode()).hexdigest(),
         dirty=bool(subprocess.check_output(["git","status","--porcelain"],cwd=ROOT)),
         validationReceiptSha256=hashlib.sha256(args.validation_receipt.read_bytes()).hexdigest() if validation else None)
     (app/"build-provenance.json").write_text(json.dumps(provenance,indent=2),encoding="utf-8")
+    release = package / "RELEASE.json"
+    record = json.loads(release.read_text(encoding="utf-8")) if release.is_file() else {}
+    record.update(version=version, tag="v" + version, edition=product, buildId=build_id, sourceCommit=provenance["sourceCommit"])
+    (stage / "RELEASE.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
     manifest.update(**provenance, resourceHashes={p.relative_to(stage).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for directory in ("xuloom", "app", "metadata", "dependencies") for p in sorted((stage/directory).rglob("*")) if p.is_file() and "__pycache__" not in p.parts})
+    manifest["resourceHashes"]["RELEASE.json"] = hashlib.sha256((stage / "RELEASE.json").read_bytes()).hexdigest()
     if validation: shutil.copyfile(args.validation_receipt,stage/"validation-receipt.json")
     (stage / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     search['validate_search_executables'](stage)

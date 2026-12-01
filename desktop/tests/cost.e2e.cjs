@@ -55,7 +55,7 @@ async function savePricing(rows, cap) {
     await panel.getByLabel('输入价格').last().fill(input);
     await panel.getByLabel('输出价格').last().fill(output);
   }
-  await panel.getByLabel('任务花费上限').fill(cap);
+  await panel.getByLabel('任务花费上限', { exact: true }).fill(cap);
   await panel.getByRole('button', { name: '保存', exact: true }).click();
   await panel.getByRole('button', { name: '已保存' }).waitFor();
 }
@@ -72,14 +72,14 @@ async function savePricing(rows, cap) {
     // 2. Price it in Settings → 费用; the open conversation uses it from its next request.
     await savePricing([['fixture', '1000', '1000']], '');
     await shot('cost-settings.png');
-    const saved = JSON.parse(fs.readFileSync(path.join(home, '.xuloom', 'pricing.json'), 'utf8'));
+    const saved = JSON.parse(fs.readFileSync(path.join(config, 'pricing.json'), 'utf8'));
     assert.deepEqual(saved, { models: { fixture: { input: 1000, output: 1000 } } });
     await page.getByRole('button', { name: '关闭设置' }).click();
     assert.equal(await ask('second', 'COST_ANSWER_2'), '1,500 tokens · $1.50');
 
     // 3. Local model priced at 0 with a cap: runs and shows $0.00 instead of being refused as unpriced.
     await savePricing([['fix*', '0', '0']], '0.5');
-    assert.equal(JSON.parse(fs.readFileSync(path.join(home, '.xuloom', 'pricing.json'), 'utf8')).max_cost_usd, 0.5);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(config, 'pricing.json'), 'utf8')).max_cost_usd, 0.5);
     await page.getByRole('button', { name: '关闭设置' }).click();
     assert.equal(await ask('third', 'COST_ANSWER_3'), '1,500 tokens · $0.00');
     await shot('cost-turn-usage.png');

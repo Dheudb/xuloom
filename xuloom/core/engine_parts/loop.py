@@ -734,6 +734,7 @@ class TurnLoopMixin(EngineState):
         if (
             self.get_mode() == "plan"
             and not self.tool_context.get("review_scope")
+            and not self.tool_context.get("delegation")
             and loop_state.get("plan_mode_guard_retries", 0) < 2
         ):
             loop_state["plan_mode_guard_retries"] = loop_state.get("plan_mode_guard_retries", 0) + 1
@@ -768,6 +769,13 @@ class TurnLoopMixin(EngineState):
 
         structured_ok, structured_reason = self.structured_output_manager.validate(final_answer)
         if not structured_ok:
+            if loop_state["structured_output_retries"] >= 2:
+                message = "输出格式连续修正失败，已停止重试。已有操作和回复保留，可调整要求后继续。"
+                await self._record_loop_transition("structured_output_exhausted", turn=turn_count,
+                    event_callback=event_callback, retries=loop_state["structured_output_retries"], detail=structured_reason)
+                await self._emit_stream_event(event_callback, {"type": "model_retry", "retrying": False,
+                    "message": message, "attempt": 2, "limit": 2, "detail": structured_reason})
+                return finish_run(self, message, "structured_output_error")
             loop_state["structured_output_retries"] += 1
             self.messages.append(create_user_message(
                 self._build_structured_output_feedback(structured_reason),
@@ -781,13 +789,13 @@ class TurnLoopMixin(EngineState):
                 turn=turn_count,
                 event_callback=event_callback,
                 retries=loop_state["structured_output_retries"],
-                reason=structured_reason,
+                detail=structured_reason,
             )
             sys_print_callback(
                 "[dim yellow]↳ Structured output validation failed; retrying with feedback.[/dim yellow]"
             )
             await self._emit_stream_event(event_callback, {"type": "model_retry",
-                "message": "输出格式校验未通过，正在请求模型修正。", "attempt": loop_state["structured_output_retries"]})
+                "message": "输出格式校验未通过，正在请求模型修正。", "attempt": loop_state["structured_output_retries"], "limit": 2})
             return _CONTINUE
         hook_payload = {
             "cwd": self.session_cwd,

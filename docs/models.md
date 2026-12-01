@@ -13,7 +13,7 @@
 ## 配置模型
 
 桌面在“设置与模型”配置，CLI 通过 `/model` 配置。两者共用
-`~/.xuloom/config.json`。`XULOOM_CONFIG_DIR` 可以为开发或测试指定独立目录。
+`~/.xuloom/config.json`。`XULOOM_CONFIG_DIR` 可以为开发或测试指定独立目录；模型连接、`pricing.json`、`plugins.json` 和用户插件目录都遵循该位置，不自动复制默认目录的插件或价格。程序 API 显式传入 `home` 时仍使用指定 home 下的产品目录。
 Windows 保存时使用当前用户的 DPAPI 保护 Key；旧明文配置只读时不改写，下次保存会迁移。macOS/Linux 已有可选系统 Keychain/Secret Service 接入，实际原生平台验收仍需另证；服务不可用时由配置决定拒绝保存或使用文件存储。凭据保护不等于聊天、工具输出与共享产物全部加密。界面只收到 `hasKey` 与不可用状态，不收到 Key 或密文；迁移、备份和修复见[凭据保护](credentials.md)。
 已保存的 Key 在输入框中显示遮罩和“已保存”提示，留空保存会保留原值。
 

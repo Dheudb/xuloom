@@ -26,9 +26,15 @@ function Assert-Child([string]$candidate, [string]$root) {
 }
 $changes = [System.Collections.Generic.List[object]]::new()
 try {
-    if (-not (Test-Path -LiteralPath (Join-Path $packageRoot 'Xuloom.exe') -PathType Leaf)) { throw 'The original Xuloom.exe is missing.' }
     $manifest = Get-Content -LiteralPath (Join-Path $stageRoot 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ((Get-FileHash -LiteralPath (Join-Path $packageRoot 'Xuloom.exe') -Algorithm SHA256).Hash -ne $manifest.originalExeSha256) { throw 'The installation executable changed since staging.' }
+    $targetEdition = 'full'
+    $editionFile = Join-Path $packageRoot 'edition.json'
+    if (Test-Path -LiteralPath $editionFile) { $targetEdition = (Get-Content -LiteralPath $editionFile -Raw | ConvertFrom-Json).edition }
+    $stagedEdition = if ($manifest.edition) { $manifest.edition } else { 'full' }
+    if ($targetEdition -notin @('full', 'core') -or $stagedEdition -ne $targetEdition) { throw 'Update edition does not match the installation.' }
+    $executableName = if ($targetEdition -eq 'core') { 'XuloomCore.exe' } else { 'Xuloom.exe' }
+    if (-not (Test-Path -LiteralPath (Join-Path $packageRoot $executableName) -PathType Leaf)) { throw 'The original launcher is missing.' }
+    if ((Get-FileHash -LiteralPath (Join-Path $packageRoot $executableName) -Algorithm SHA256).Hash -ne $manifest.originalExeSha256) { throw 'The installation executable changed since staging.' }
     if ($manifest.resourceHashes) {
         foreach ($resource in $manifest.resourceHashes.PSObject.Properties) {
             $resourcePath = Join-Path $stageRoot $resource.Name
@@ -42,6 +48,9 @@ try {
         @{ Source = (Join-Path $stageRoot 'xuloom'); Target = (Join-Path $packageRoot 'resources\python\Lib\site-packages\xuloom'); Backup = (Join-Path $stageRoot 'backup\xuloom') },
         @{ Source = (Join-Path $stageRoot 'metadata'); Target = (Join-Path $packageRoot ('resources\python\Lib\site-packages\' + $manifest.metadataDirectory)); Backup = (Join-Path $stageRoot 'backup\metadata') }
     )
+    if (Test-Path -LiteralPath (Join-Path $stageRoot 'RELEASE.json')) {
+        $entries += @{ Source = (Join-Path $stageRoot 'RELEASE.json'); Target = (Join-Path $packageRoot 'RELEASE.json'); Backup = (Join-Path $stageRoot 'backup\RELEASE.json'); File = $true }
+    }
     foreach ($dependency in $manifest.pythonPackages) {
         if ($dependency -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*$' -or $dependency -in @('xuloom', $manifest.metadataDirectory)) { throw 'Invalid Python dependency directory.' }
         if ($entries | Where-Object { (Split-Path -Leaf $_.Target) -eq $dependency }) { throw 'Duplicate Python dependency directory.' }
@@ -51,23 +60,26 @@ try {
         Assert-Child $entry.Source $stageRoot
         Assert-Child $entry.Target $packageRoot
         Assert-Child $entry.Backup $stageRoot
-        if (-not (Test-Path -LiteralPath $entry.Source -PathType Container)) { throw 'The update payload is incomplete.' }
+        $pathType = if ($entry.File) { 'Leaf' } else { 'Container' }
+        if (-not (Test-Path -LiteralPath $entry.Source -PathType $pathType)) { throw 'The update payload is incomplete.' }
         if (Test-Path -LiteralPath $entry.Backup) { throw 'This update was already applied or needs recovery.' }
         $hashes = @{}
-        foreach ($file in Get-ChildItem -LiteralPath $entry.Source -File -Recurse) {
+        $sourceFiles = if ($entry.File) { @(Get-Item -LiteralPath $entry.Source) } else { @(Get-ChildItem -LiteralPath $entry.Source -File -Recurse) }
+        foreach ($file in $sourceFiles) {
             Assert-Child $file.FullName $stageRoot
             if ($manifest.resourceHashes) {
                 $resourceName = $file.FullName.Substring($stageRoot.Length + 1).Replace('\', '/')
                 if (-not $manifest.resourceHashes.PSObject.Properties[$resourceName]) { throw 'Unexpected resource outside the build manifest.' }
             }
-            $hashes[$file.FullName.Substring($entry.Source.Length + 1)] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+            $relativeName = if ($entry.File) { '' } else { $file.FullName.Substring($entry.Source.Length + 1) }
+            $hashes[$relativeName] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
         }
         $entry.Hashes = $hashes
     }
     Write-Status 'waiting_for_exit'
     $deadline = (Get-Date).AddSeconds($WaitSeconds)
     do {
-        $running = @(Get-CimInstance Win32_Process -Filter "Name = 'Xuloom.exe' OR Name = 'python.exe'" | Where-Object {
+        $running = @(Get-CimInstance Win32_Process -Filter "Name = 'Xuloom.exe' OR Name = 'XuloomCore.exe' OR Name = 'python.exe'" | Where-Object {
             $_.ExecutablePath -and $_.ExecutablePath.StartsWith($packageRoot + '\', [System.StringComparison]::OrdinalIgnoreCase)
         })
         if ($running.Count -eq 0) { break }
@@ -127,7 +139,7 @@ try {
         Move-Item -LiteralPath $entry.Source -Destination $entry.Target
         $change.Installed = $true
         foreach ($relative in $entry.Hashes.Keys) {
-            $installedFile = Join-Path $entry.Target $relative
+            $installedFile = if ($entry.File) { $entry.Target } else { Join-Path $entry.Target $relative }
             Assert-Child $installedFile $packageRoot
             if ((Get-FileHash -LiteralPath $installedFile -Algorithm SHA256).Hash -ne $entry.Hashes[$relative]) { throw 'Updated file verification failed.' }
         }

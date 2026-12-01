@@ -37,7 +37,7 @@ class AdapterFixture(unittest.IsolatedAsyncioTestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         (self.root / "work").mkdir()
-        self.env = patch.dict(os.environ, {"XULOOM_DATA_DIR": str(self.root / "data"), "HOME": str(self.root / "home"),
+        self.env = patch.dict(os.environ, {"XULOOM_DATA_DIR": str(self.root / "data"), "XULOOM_CONFIG_DIR": str(self.root / "home" / ".xuloom"), "HOME": str(self.root / "home"),
                                            "USERPROFILE": str(self.root / "home")})
         self.env.start()
         self.adapter = ScriptedAdapter()

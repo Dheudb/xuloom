@@ -26,7 +26,7 @@ class ScaffoldTests(unittest.TestCase):
     def test_new_plugin_runs_its_test_and_can_be_enabled(self):
         created = self.xuloom("plugins", "new", "demo-tools")
         self.assertEqual(created.returncode, 0, created.stderr + created.stdout)
-        folder = self.home / ".xuloom" / "plugins" / "demo-tools"
+        folder = Path(self.env["XULOOM_CONFIG_DIR"]) / "plugins" / "demo-tools"
         self.assertEqual(sorted(path.name for path in folder.iterdir()), ["README.md", "plugin.py", "test_plugin.py"])
         self.assertIn("xuloom plugins enable demo-tools", created.stdout)
 

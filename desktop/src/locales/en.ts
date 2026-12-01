@@ -2,6 +2,10 @@
 // placeholder filled with a value that is never translated. English may use plural forms:
 // "{count, plural, one {# file} other {# files}}". `npm run i18n:check` lists messages without an entry.
 export const english: Record<string, string> = {
+  "输出格式连续修正失败，已停止重试。已有操作和回复保留，可调整要求后继续。": "Output format repair failed twice; retries have stopped. Completed operations and responses are preserved. Adjust the requirements before continuing.",
+  "输出格式未通过校验；查看已保存回复，调整格式要求后再继续。": "Output format validation failed. Review the saved responses and adjust the format requirements before continuing.",
+  "输出格式校验未通过，正在请求模型修正。": "Output format validation failed; requesting a correction.",
+
   "按每百万 tokens 的原币价格填写，可选择美元或人民币。费用分别累计，不自动换汇；未填写价格的模型标为“未计价”。": "Enter original-currency prices per million tokens in USD or CNY. Currencies are totaled separately without conversion; models without prices are marked unpriced.",
   "本地模型或免费额度填 0，按所选币种计为零。模型名支持通配符，例如": "For local or free models, enter 0 in the chosen currency. Model names support patterns, e.g.",
   "币种": "Currency",

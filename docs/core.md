@@ -58,3 +58,5 @@ python desktop/scripts/build-core.py --base-archive desktop/release/Xuloom-v0.2.
 构建复用经过验证的 Windows 运行时，换入当前源码包和 Core 前端，移除媒体、Scaling、Computer Use、维护功能及内置 Skills 的 Python 包。输出独立目录，拒绝覆盖已有 Core 安装，保持原 Full 安装不变。Electron、Python 和基础文件预览依赖仍然保留；Core 首先减少默认能力与初始化开销，并不保证安装体积接近纯终端产品。
 
 验收使用本地模拟模型和隐藏 Electron 窗口；不能据此推断真实模型任务成功率或跨平台成品已通过。
+
+已安装 Core 的后续更新使用 `stage-update.py --package-directory desktop/release/XuloomCore-win32-x64` 暂存资源，再用 `update-existing.ps1` 等待该安装正常退出后替换；保留 Core 裁剪、原启动路径与回退资源，拒绝 Full/Core 交叉更新。

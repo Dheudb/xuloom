@@ -207,8 +207,8 @@ def _existing_dir(directory) -> Path:
 
 
 def plugins_home(home: Optional[Path] = None) -> Path:
-    from xuloom.editions import profile
-    return Path(home or Path.home()) / profile()["configurationDirectory"]
+    from xuloom.branding import user_configuration_directory
+    return user_configuration_directory(home)
 
 
 def _read_plugin_settings(home: Optional[Path]) -> dict:

@@ -11,6 +11,7 @@ def failure_help(reason):
     rows = {
         "not_configured": ("configuration", "请在设置中填写模型连接，再继续当前会话。", "settings"),
         "api_error": ("model_service", "检查模型、接口协议、Key、代理及服务额度；已有记录保留。", "settings"),
+        "structured_output_error": ("tool_input", "输出格式未通过校验；查看已保存回复，调整格式要求后再继续。", "activity"),
         "tool_input_error": ("tool_input", "查看被拒绝的工具参数；已完成操作保留，修正后继续。", "activity"),
         "tool_protocol_error": ("tool_input", "模型多次返回无效调用；查看 Retry 与工具详情，检查模型工具调用能力。", "activity"),
         "approval_required": ("permission", "操作尚未获得授权；回到交互会话处理权限请求。", "activity"),

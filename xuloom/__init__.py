@@ -14,7 +14,7 @@ from xuloom.editions import edition as _edition, configure_core as _configure_co
 if _edition() == "core":
     _configure_core()
 
-__version__ = "0.2.16"
+__version__ = "0.2.17"
 
 _EXPORTS = {
     "QueryEngine": "xuloom.core.engine",
