@@ -110,7 +110,9 @@ class SessionPersistenceMixin(EngineState):
         return manager
 
     def load_session(self, sid: str) -> bool:
-        if self.has_active_turn() or any(not task.done() for task in self.tool_context["subagent_tasks"].tasks.values()):
+        if (self.has_active_turn() or any(not task.done() for task in self.tool_context["subagent_tasks"].tasks.values())
+                or self.tool_context["command_sessions"].has_active()
+                or any(row.get("status") == "running" for row in self.shell_task_manager.list_tasks())):
             raise SessionBusyError("Stop or finish owned work before loading another session")
         for manager in (self.session_memory_manager, self.memory_extractor):
             manager.cancel_pending()
@@ -172,6 +174,7 @@ class SessionPersistenceMixin(EngineState):
             self.tool_context["file_changes"] = metadata.get("file_changes", [])
             self.tool_context["workspace_moves"] = metadata.get("workspace_moves", [])
             self.turn_traces = metadata.get("turn_traces", [])
+            self.tool_context.pop("side_chat", None)
             if metadata.get("side_chat"):
                 self.tool_context["side_chat"] = copy.deepcopy(metadata["side_chat"])
             self.model_selection = metadata.get("model_selection")

@@ -59,3 +59,5 @@ engine.remove_hook(handle)
 - 模板 hook：`content` 支持 `{字段名}` 占位；`behavior` 取该事件支持的决定。
 - 命令 hook：载荷以 JSON 从标准输入传入，工作目录为工作区。标准输出第一行若是 JSON，读取 `decision`、`reason`、`context`；退出码 2 表示 `block`。超时默认 120 秒。系统执行隔离开启时命令 hook 不执行。
 - `StopHook`、`PostSamplingHook` 等旧键继续有效，与新名称合并执行。
+
+`Stop` / `StopHook` 每个用户任务最多追加两次修正请求；第三次检查仍返回 `block` / `retry` 时，以 `stop_hook_blocked` 停止并保留已有回答和操作。不会把未通过的检查当作完成；后续新任务重新计数。

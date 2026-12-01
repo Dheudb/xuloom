@@ -258,6 +258,11 @@ class CommandSessions:
             except (ValueError, OSError):
                 continue
 
+    def has_active(self, owner=None):
+        return any((owner is None or row["owner"] == owner) and
+                   (row.get("process") and row["process"].returncode is None or
+                    row.get("monitor") and not row["monitor"].done()) for row in self.records.values())
+
     async def close(self, owner=None):
         results = await asyncio.gather(*(self.cancel(row["id"], row["owner"]) for row in list(self.records.values())
             if (owner is None or row["owner"] == owner) and

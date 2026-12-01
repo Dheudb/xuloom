@@ -735,8 +735,13 @@ class TurnLoopMixin(EngineState):
             self.get_mode() == "plan"
             and not self.tool_context.get("review_scope")
             and not self.tool_context.get("delegation")
-            and loop_state.get("plan_mode_guard_retries", 0) < 2
         ):
+            if loop_state.get("plan_mode_guard_retries", 0) >= 2:
+                message = "计划尚未完成，已停止自动重试。请查看已有内容后继续规划。"
+                await self._record_loop_transition("plan_mode_guard_exhausted", turn=turn_count, event_callback=event_callback)
+                await self._emit_stream_event(event_callback, {"type": "model_retry", "retrying": False,
+                    "message": message, "attempt": 2, "limit": 2})
+                return finish_run(self, message, "plan_incomplete")
             loop_state["plan_mode_guard_retries"] = loop_state.get("plan_mode_guard_retries", 0) + 1
             pfp = self.plan_manager.plan_file_path
             guard_msg = (
@@ -815,6 +820,13 @@ class TurnLoopMixin(EngineState):
             if stop_callbacks.decision in {"block", "retry"}:
                 stop_hook_decision = StopHookDecision(stop_callbacks.decision, stop_callbacks.reason)
         if stop_hook_decision.behavior in {"block", "retry"}:
+            if loop_state["stop_hook_retries"] >= 2:
+                message = "结束检查仍未通过，已停止自动重试。已有结果保留，请检查 Hook 反馈后继续。"
+                await self._record_loop_transition("stop_hook_exhausted", turn=turn_count,
+                    event_callback=event_callback, detail=stop_hook_decision.reason)
+                await self._emit_stream_event(event_callback, {"type": "model_retry", "retrying": False,
+                    "message": message, "attempt": 2, "limit": 2, "detail": stop_hook_decision.reason})
+                return finish_run(self, message, "stop_hook_blocked")
             loop_state["stop_hook_retries"] += 1
             self.messages.append(create_user_message(
                 self._build_stop_hook_feedback(

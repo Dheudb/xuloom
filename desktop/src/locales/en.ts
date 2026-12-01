@@ -2,6 +2,10 @@
 // placeholder filled with a value that is never translated. English may use plural forms:
 // "{count, plural, one {# file} other {# files}}". `npm run i18n:check` lists messages without an entry.
 export const english: Record<string, string> = {
+  "计划尚未完成，已停止自动重试。请查看已有内容后继续规划。": "The plan is incomplete. Automatic retries stopped; review the saved work and continue planning.",
+  "结束检查仍未通过，已停止自动重试。已有结果保留，请检查 Hook 反馈后继续。": "Completion checks still failed. Automatic retries stopped; saved results remain. Review the hook feedback before continuing.",
+  "计划尚未完成；查看已有内容后继续规划。": "The plan is incomplete; review the saved work and continue planning.",
+  "结束检查未通过；查看 Hook 反馈，处理后继续。": "Completion checks failed; review and address the hook feedback before continuing.",
   "输出格式连续修正失败，已停止重试。已有操作和回复保留，可调整要求后继续。": "Output format repair failed twice; retries have stopped. Completed operations and responses are preserved. Adjust the requirements before continuing.",
   "输出格式未通过校验；查看已保存回复，调整格式要求后再继续。": "Output format validation failed. Review the saved responses and adjust the format requirements before continuing.",
   "输出格式校验未通过，正在请求模型修正。": "Output format validation failed; requesting a correction.",

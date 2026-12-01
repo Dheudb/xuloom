@@ -495,7 +495,44 @@ class QueryEngine(
         self.permission_manager.set_prompt_handler(permission_handler)
         self.tool_context["permission_handler"] = permission_handler
 
-    def switch_model_runtime(
+    def switch_model_runtime(self, *, provider: Optional[str] = None, model: Optional[str] = None,
+                             api_base_url: Optional[str] = None, api_key: Optional[str] = None,
+                             network_mode: Optional[str] = None, persist: bool = True) -> dict:
+        """Switch atomically in memory; a failed checkpoint retains the original runtime."""
+        self._assert_open()
+        if self.has_active_turn():
+            raise ValueError("Finish or stop the current turn before changing the model connection")
+        fields = ("model_provider", "primary_model", "model", "api_base_url", "_api_key", "network_mode",
+                  "_model_contract", "fallback_model", "reasoning_profile", "reasoning_effort",
+                  "_thinking_config_explicit", "client", "compactor", "context_calibration", "native_context",
+                  "config", "_compact_boundary_index")
+        previous = {name: getattr(self, name) for name in fields}
+        messages, context = self.messages, dict(self.tool_context)
+        retired = list(self._retired_model_clients)
+        self.messages = copy.deepcopy(messages)
+        try:
+            result = self._switch_model_runtime(provider=provider, model=model, api_base_url=api_base_url,
+                api_key=api_key, network_mode=network_mode, persist=persist)
+            self._sync_message_context()
+            return result
+        except BaseException:
+            candidates = [*self._retired_model_clients, self.client, self.compactor.client]
+            for name, value in previous.items():
+                setattr(self, name, value)
+            self.messages = messages
+            self.tool_context.clear()
+            self.tool_context.update(context)
+            self._retired_model_clients = retired
+            # New async clients are closed by aclose; never retire the restored active clients.
+            for client in candidates:
+                if (client is not None and client is not self.client and client is not self.compactor.client
+                        and not any(client is old for old in self._retired_model_clients)):
+                    self._retired_model_clients.append(client)
+            for manager in (self.session_memory_manager, self.memory_extractor):
+                manager.compactor = self.compactor
+            raise
+
+    def _switch_model_runtime(
         self,
         *,
         provider: Optional[str] = None,
@@ -561,8 +598,8 @@ class QueryEngine(
             network_mode=next_network, fallback_model=next_fallback, model_contract=None, reasoning_effort=None,
             model_connection_id=None if connection_changed else self.config.model_connection_id)
         self._sync_model_runtime_context()
-        if persist:
-            self.persist_session_state()
+        if persist and not self.persist_session_state():
+            raise PersistenceError("Model selection checkpoint failed; the previous runtime was restored.")
 
         return {
             "provider": self.model_provider,
@@ -642,6 +679,16 @@ class QueryEngine(
         return enqueue(self, text, request_id)
 
     async def request_abort(self) -> bool:
+        commands = self.tool_context["command_sessions"]
+        owner = self.agent_id if self.agent_depth else None
+        had_commands = commands.has_active(owner)
+        try:
+            return await self._abort_turn() or had_commands
+        finally:
+            # Includes idle engines whose last answer left an owned command running.
+            await commands.close(owner=owner)
+
+    async def _abort_turn(self) -> bool:
         self.abort_event.set()
         memory_jobs = [manager.cancel_pending() for manager in (self.session_memory_manager, self.memory_extractor)]
         await asyncio.gather(*(task for task in memory_jobs if task is not None), return_exceptions=True)
@@ -727,8 +774,6 @@ class QueryEngine(
             await asyncio.gather(goal_task, return_exceptions=True)
         failures: List[Any] = list(await asyncio.gather(self.request_abort(), return_exceptions=True))
         failures.extend(await asyncio.gather(self.session_memory_manager.aclose(), self.memory_extractor.aclose(), return_exceptions=True))
-        stop = [self.tool_context["command_sessions"].close(owner=self.agent_id if self.agent_depth else None)]
-        failures.extend(await asyncio.gather(*stop, return_exceptions=True))
         if getattr(self, "_owns_observability", False):
             self.tracer.shutdown()
         if self.agent_depth == 0 and self.session_manager.owns_writer(self.session_id) and not any(isinstance(item, BaseException) for item in failures):

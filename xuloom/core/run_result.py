@@ -11,6 +11,8 @@ def failure_help(reason):
     rows = {
         "not_configured": ("configuration", "请在设置中填写模型连接，再继续当前会话。", "settings"),
         "api_error": ("model_service", "检查模型、接口协议、Key、代理及服务额度；已有记录保留。", "settings"),
+        "plan_incomplete": ("blocked", "计划尚未完成；查看已有内容后继续规划。", "activity"),
+        "stop_hook_blocked": ("blocked", "结束检查未通过；查看 Hook 反馈，处理后继续。", "activity"),
         "structured_output_error": ("tool_input", "输出格式未通过校验；查看已保存回复，调整格式要求后再继续。", "activity"),
         "tool_input_error": ("tool_input", "查看被拒绝的工具参数；已完成操作保留，修正后继续。", "activity"),
         "tool_protocol_error": ("tool_input", "模型多次返回无效调用；查看 Retry 与工具详情，检查模型工具调用能力。", "activity"),

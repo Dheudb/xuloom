@@ -619,7 +619,6 @@ class DesktopBridge:
             cleanup = []
             if self.engine:
                 cleanup.append(asyncio.create_task(self.engine.request_abort()))
-                cleanup.append(asyncio.create_task(self.engine.tool_context["command_sessions"].close()))
             if self.turn_task is not None and not self.turn_task.done():
                 self.turn_task.cancel()
                 cleanup.append(self.turn_task)
