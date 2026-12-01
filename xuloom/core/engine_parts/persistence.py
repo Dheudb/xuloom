@@ -110,14 +110,35 @@ class SessionPersistenceMixin(EngineState):
         return manager
 
     def load_session(self, sid: str) -> bool:
+        self._assert_open()
         if (self.has_active_turn() or any(not task.done() for task in self.tool_context["subagent_tasks"].tasks.values())
                 or self.tool_context["command_sessions"].has_active()
                 or any(row.get("status") == "running" for row in self.shell_task_manager.list_tasks())):
             raise SessionBusyError("Stop or finish owned work before loading another session")
+        from xuloom.core.session_restore import RestoreSnapshot
+        snapshot = RestoreSnapshot(self)
+        previous_sid = self.session_id
+        try:
+            loaded = self._restore_session(sid)
+            if not loaded:
+                snapshot.restore(self)
+                return False
+        except BaseException:
+            clients = [self.client, self.compactor.client, *self._retired_model_clients]
+            snapshot.restore(self)
+            # Failed replacement clients remain owned and are closed by aclose.
+            for client in clients:
+                if (client is not None and client is not self.client and client is not self.compactor.client
+                        and not any(client is old for old in self._retired_model_clients)):
+                    self._retired_model_clients.append(client)
+            raise
         for manager in (self.session_memory_manager, self.memory_extractor):
             manager.cancel_pending()
-        if self.agent_depth == 0 and sid != self.session_id:
-            self.session_manager.release_writer(self.session_id)
+        if self.agent_depth == 0 and sid != previous_sid:
+            self.session_manager.release_writer(previous_sid)
+        return True
+
+    def _restore_session(self, sid: str) -> bool:
         state = self.session_manager.load_session_state(sid)
         msgs = state.get("messages", [])
         delegated = state.get("metadata", {}).get("delegation", {})
@@ -188,7 +209,12 @@ class SessionPersistenceMixin(EngineState):
                     self.fallback_model = str(model_runtime.get("fallback_model", self.fallback_model) or self.fallback_model)
                 self.model = self.primary_model
                 if self.primary_model != previous_model:
-                    self.reasoning_profile = configured_profile(self.model_provider, self.primary_model, self.api_base_url)
+                    if self._model_contract is not None:
+                        from xuloom.core.session_restore import model_contract
+                        self._model_contract = model_contract(self, self.primary_model)
+                        self.reasoning_profile = copy.deepcopy(self._model_contract.get("reasoning"))
+                    else:
+                        self.reasoning_profile = configured_profile(self.model_provider, self.primary_model, self.api_base_url)
                 self._retired_model_clients.extend(client for client in (self.client, self.compactor.client) if client and not client.is_closed)
                 self.client = self._build_model_client()
                 self.compactor = MemoryCompactor(
@@ -206,7 +232,7 @@ class SessionPersistenceMixin(EngineState):
             self.plan_manager.set_session(sid)
             self.plan_manager.load(
                 mode=plan_state.get("mode", "normal"),
-                content=plan_state.get("content", ""),
+                content="",  # Materialize the plan only after every restore step succeeds.
             )
             self.sandbox_manager.load_state(metadata.get("sandbox", {}))
             self.browser_manager.load_state(metadata.get("browser", {}))
@@ -245,8 +271,7 @@ class SessionPersistenceMixin(EngineState):
                 normalized = self._normalize_thinking_config(config)
                 if normalized is not None:
                     loaded_mode_overrides[str(mode_name)] = normalized
-            if loaded_mode_overrides:
-                self.mode_thinking_overrides = loaded_mode_overrides
+            self.mode_thinking_overrides = loaded_mode_overrides
             self.subagent_registry = metadata.get("subagents", [])
             self.tool_context["pipelines"] = copy.deepcopy(metadata.get("pipelines", {}))
             for worker in self.subagent_registry:
@@ -279,13 +304,22 @@ class SessionPersistenceMixin(EngineState):
                     from xuloom.observability.cost import cost_totals
                     meter.task_amounts = cost_totals(saved_task)
                     meter.task_unpriced = max(0, int(saved_task.get("unpriced_requests", 0) or 0))
-            self.session_memory_manager.bind_session(self.session_id, metadata.get("session_memory", {}))
-            self.memory_extractor.load_state(metadata.get("memory_extractor", {}))
+            self.session_memory_manager.bind_session(self.session_id, metadata.get("session_memory", {}), cancel_pending=False)
+            self.memory_extractor.load_state(metadata.get("memory_extractor", {}), cancel_pending=False)
             self._update_compact_boundary()
             self._sync_message_context()
             self.session_started = metadata.get("hooks", {}).get("session_started", False)
             from xuloom.core.continuation import restore
             restore(self, metadata.get("native_continuation"))
+            self.config = self.config.replace(model=self.primary_model, fallback_model=self.fallback_model,
+                model_contract=copy.deepcopy(self._model_contract), reasoning_effort=self.reasoning_effort,
+                thinking_config=copy.deepcopy(self.default_thinking_config),
+                mode_thinking_overrides=copy.deepcopy(self.mode_thinking_overrides))
+            self._sync_model_runtime_context()
+            content = plan_state.get("content", "")
+            if content:
+                from xuloom.core.storage import atomic_text
+                atomic_text(self.plan_manager.plan_file_path, content)
             return True
         return False
 

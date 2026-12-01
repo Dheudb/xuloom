@@ -354,8 +354,9 @@ class MemoryExtractor:
             "last_error": self.last_error,
         }
 
-    def load_state(self, state: dict):
-        self.cancel_pending()
+    def load_state(self, state: dict, *, cancel_pending=True):
+        if cancel_pending:
+            self.cancel_pending()
         state = state or {}
         self._last_extracted_msg_uuid = state.get("last_extracted_msg_uuid")
         self._turns_since_last_extraction = state.get("turns_since_last_extraction", 0)

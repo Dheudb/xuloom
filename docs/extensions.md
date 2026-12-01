@@ -50,3 +50,5 @@ async with QueryEngine(config) as engine:
 `QueryEngine(model=..., cwd=...)` 与上面等价。`disabled_tools` 移除的内置工具不会出现在模型工具列表中，自定义工具可以使用该名称。`xuloom.default_tools()` 返回内置工具的新实例，可用于检查名称。
 
 执行边界：`request_abort()` 也等待空闲主回合遗留的所属命令停止；`load_session()` 在命令或后台任务仍活跃时拒绝切换，避免丢失清理所有权。加载普通会话会清除旧侧边聊天关联。`switch_model_runtime(..., persist=True)` 保存失败会抛出异常并恢复原模型、客户端、配置及历史；`persist=False` 仍供宿主显式管理保存。
+
+会话恢复采用内存回滚：`load_session()` 返回 `False` 或恢复阶段抛出异常时，原会话、工具引用、管理器状态和写入锁保持不变，不写入目标计划或取消原记忆任务。成功后才切换所有权并停止旧记忆任务；空的 `mode_overrides` 表示清除旧覆盖设置。历史模型在同协议、同端点条件下恢复，同时更新 `engine.config`。如果宿主提供了显式 `model_contract`，恢复到另一模型必须能通过当前 `model_connection_id` 在同一端点和凭据下解析对应能力；缺失或不匹配时明确报错，宿主应先配置目标模型，不能沿用旧模型能力或从历史恢复密钥。

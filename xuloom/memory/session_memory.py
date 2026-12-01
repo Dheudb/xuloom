@@ -330,13 +330,14 @@ class SessionMemoryManager:
             "last_error": self.last_error,
         }
 
-    def bind_session(self, session_id, state):
+    def bind_session(self, session_id, state, *, cancel_pending=True):
         self.session_id = session_id
         self._memory_path = None
-        self.load_state(state)
+        self.load_state(state, cancel_pending=cancel_pending)
 
-    def load_state(self, state: dict):
-        self.cancel_pending()
+    def load_state(self, state: dict, *, cancel_pending=True):
+        if cancel_pending:
+            self.cancel_pending()
         state = state or {}
         self._initialized = state.get("initialized", False)
         self._tokens_at_last_extraction = state.get("tokens_at_last_extraction", 0)
