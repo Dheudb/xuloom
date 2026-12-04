@@ -11,9 +11,18 @@ from xuloom.models.adapter import ModelAdapter
 __all__ = ["register_adapter", "unregister_adapter", "get_adapter", "adapter_names", "is_native_provider",
            "bind_client", "unbind_client", "client_adapter"]
 
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 _ADAPTERS: Dict[str, ModelAdapter] = {}
 _OWNERS: Dict[str, Optional[str]] = {}
+_TOKENS: Dict[str, object] = {}
+class _RegistrySnapshot(dict):
+    """Weakly tracked while a loader can still roll its registrations back."""
+    def __init__(self, values: Dict[str, Optional[tuple]]) -> None:
+        super().__init__(values)
+        self.installed: Dict[str, tuple] = {}
+
+
+_SNAPSHOTS: weakref.WeakValueDictionary[int, _RegistrySnapshot] = weakref.WeakValueDictionary()
 _NAME = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
 
 
@@ -38,24 +47,48 @@ def register_adapter(adapter: ModelAdapter, *, replace: bool = False, owner: Opt
             raise ValueError("Model adapter already registered: " + name)
         _ADAPTERS[name] = adapter
         _OWNERS[name] = owner
+        _TOKENS[name] = object()
     return name
 
 
-def _snapshot(names) -> Dict[str, Optional[tuple]]:
+def _register_for_plugin(adapter: ModelAdapter, owner: str) -> tuple:
+    """Register and capture ownership atomically, even for reused singletons."""
+    with _LOCK:
+        name = register_adapter(adapter, owner=owner)
+        return name, (_ADAPTERS[name], _OWNERS.get(name), _TOKENS.get(name))
+
+
+def _snapshot(names) -> _RegistrySnapshot:
     """Current (adapter, owner) per name, or None when absent; used to roll back plugin loads."""
     with _LOCK:
         _ensure_builtins()
-        return {name: ((_ADAPTERS[name], _OWNERS.get(name)) if name in _ADAPTERS else None) for name in names}
+        snapshot = _RegistrySnapshot({name: ((_ADAPTERS[name], _OWNERS.get(name), _TOKENS.get(name)) if name in _ADAPTERS else None) for name in names})
+        _SNAPSHOTS[id(snapshot)] = snapshot
+        return snapshot
 
 
 def _restore(snapshot: Dict[str, Optional[tuple]]) -> None:
     with _LOCK:
+        installed = getattr(snapshot, "installed", {})
         for name, previous in snapshot.items():
+            expected = installed.get(name)
+            if expected is None:
+                continue
+            # A newer loader may have captured this now-retired registration.
+            # Rebase its rollback target so it cannot resurrect a failed plugin.
+            for pending in list(_SNAPSHOTS.values()):
+                remembered = pending.get(name)
+                if pending is not snapshot and remembered is not None and remembered[0] is expected[0] and remembered[1] == expected[1] and remembered[2] is expected[2]:
+                    pending[name] = previous
+            if _ADAPTERS.get(name) is not expected[0] or _OWNERS.get(name) != expected[1] or _TOKENS.get(name) is not expected[2]:
+                continue
             if previous is None:
                 _ADAPTERS.pop(name, None)
                 _OWNERS.pop(name, None)
+                _TOKENS.pop(name, None)
             else:
-                _ADAPTERS[name], _OWNERS[name] = previous
+                _ADAPTERS[name], _OWNERS[name], _TOKENS[name] = previous
+        _SNAPSHOTS.pop(id(snapshot), None)
 
 
 def unregister_adapter(name: str) -> None:
@@ -65,6 +98,7 @@ def unregister_adapter(name: str) -> None:
             raise ValueError("Built-in model adapters cannot be removed")
         _ADAPTERS.pop(name, None)
         _OWNERS.pop(name, None)
+        _TOKENS.pop(name, None)
 
 
 def get_adapter(name: Optional[str]) -> Optional[ModelAdapter]:

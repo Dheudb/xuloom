@@ -53,7 +53,8 @@ class SessionRestoreTests(AdapterFixture):
             engine.session_memory_manager._task = pending
             try:
                 self.assertFalse(engine.load_session('missing-session'))
-                self.assertFalse(pending.cancelling())
+                await asyncio.sleep(0)  # Let cancellation settle; works on Python 3.10 too.
+                self.assertFalse(pending.done())
                 self.assertTrue(engine.session_manager.owns_writer(engine.session_id))
             finally:
                 pending.cancel()
@@ -108,7 +109,8 @@ class SessionRestoreTests(AdapterFixture):
                 with patch('xuloom.core.continuation.restore', side_effect=ValueError('late failure')):
                     with self.assertRaisesRegex(ValueError, 'late failure'):
                         engine.load_session(sid)
-                self.assertFalse(pending.cancelling())
+                await asyncio.sleep(0)  # Let cancellation settle; works on Python 3.10 too.
+                self.assertFalse(pending.done())
                 self.assertEqual(plan.read_text(), 'existing target plan')
             finally:
                 pending.cancel()
@@ -156,21 +158,28 @@ class SessionRestoreTests(AdapterFixture):
             self.assertEqual(engine.session_memory_manager.session_id, sid)
             self.assertTrue(engine.persist_session_state())
 
-    async def test_plan_materialization_failure_preserves_source_and_target(self):
+    async def test_plan_materialization_requires_writer_and_can_retry_after_disk_failure(self):
         sid, path = await self.saved()
         payload = json.loads(path.read_text())
         payload['metadata']['plan']['content'] = 'restored target plan'
         path.write_text(json.dumps(payload), encoding='utf-8')
         before = path.read_bytes()
         async with self.engine() as engine:
-            engine.require_writer()
-            old_sid = engine.session_id
-            original = engine.client
+            self.assertTrue(engine.load_session(sid))
+            plan = Path(engine.plan_manager.plan_file_path)
+            self.assertFalse(plan.exists())
+            self.assertEqual(engine.plan_manager.get_plan(), 'restored target plan')
             with patch('xuloom.core.storage.atomic_text', side_effect=OSError('fixture disk failure')):
                 with self.assertRaisesRegex(OSError, 'fixture disk failure'):
-                    engine.load_session(sid)
-            self.assertEqual(engine.session_id, old_sid)
-            self.assertIs(engine.client, original)
-            self.assertTrue(engine.session_manager.owns_writer(old_sid))
+                    engine.require_writer()
+            self.assertFalse(engine.session_manager.owns_writer(sid))
             self.assertEqual(path.read_bytes(), before)
-        self.assertTrue(all(client.is_closed for client in engine._retired_model_clients))
+            self.assertFalse(plan.exists())
+            self.assertEqual(engine.plan_manager.get_plan(), 'restored target plan')
+            engine.require_writer()
+            self.assertEqual(plan.read_text(), 'restored target plan')
+            self.assertTrue(engine.session_manager.owns_writer(sid))
+            engine.plan_manager.clear_plan()
+            engine.require_writer()
+            self.assertFalse(plan.exists())
+            self.assertEqual(engine.plan_manager.get_plan(), '')

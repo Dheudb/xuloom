@@ -25,7 +25,7 @@ _MAX_BODY = 10 * 1024 * 1024
 _DECISIONS = {"allow", "always", "deny", "never"}
 _STATUS = {200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 400: "Bad Request", 401: "Unauthorized",
            404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 411: "Length Required",
-           413: "Payload Too Large", 500: "Internal Server Error", 501: "Not Implemented"}
+           413: "Payload Too Large", 500: "Internal Server Error", 501: "Not Implemented", 503: "Service Unavailable"}
 
 
 class HttpError(Exception):
@@ -60,12 +60,14 @@ class _Session:
     cwd: Path
     events: "asyncio.Queue[dict]" = field(default_factory=asyncio.Queue)
     run: Optional[asyncio.Task] = None
+    response: Optional[asyncio.Task] = None
+    close_task: Optional[asyncio.Task] = None
     pending: Dict[str, dict] = field(default_factory=dict)
     futures: Dict[str, asyncio.Future] = field(default_factory=dict)
 
     @property
     def running(self) -> bool:
-        return self.run is not None and not self.run.done()
+        return any(task is not None and not task.done() for task in (self.run, self.response, self.close_task))
 
 
 class XuloomServer:
@@ -90,6 +92,7 @@ class XuloomServer:
         self.sessions: Dict[str, _Session] = {}
         self._server: Optional[asyncio.base_events.Server] = None
         self._connections: set = set()
+        self._shutdown_task: Optional[asyncio.Task] = None
 
     @property
     def is_loopback(self) -> bool:
@@ -99,6 +102,10 @@ class XuloomServer:
             return self.host == "localhost"
 
     async def start(self) -> Tuple[str, int]:
+        if self._shutdown_task is not None:
+            if not self._shutdown_task.done() or self._shutdown_task.cancelled() or self._shutdown_task.exception() is not None:
+                raise RuntimeError("Complete server cleanup before restarting")
+            self._shutdown_task = None
         self._server = await asyncio.start_server(self._connection, self.host, self.port, limit=_MAX_HEADER)
         address = self._server.sockets[0].getsockname()
         self.port = address[1]
@@ -115,14 +122,25 @@ class XuloomServer:
             await self._server.serve_forever()
 
     async def close(self) -> None:
+        task = self._shutdown_task
+        if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
+            task = self._shutdown_task = asyncio.create_task(self._shutdown())
+            task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        await asyncio.shield(task)
+
+    async def _shutdown(self) -> None:
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()
-        for session in list(self.sessions.values()):
-            await self._close_session(session)
-        for task in list(self._connections):
+        results = await asyncio.gather(*(self._close_session(session) for session in list(self.sessions.values())),
+                                       return_exceptions=True)
+        connections = list(self._connections)
+        for task in connections:
             task.cancel()
-        await asyncio.gather(*self._connections, return_exceptions=True)
+        await asyncio.gather(*connections, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     # ---- HTTP plumbing -------------------------------------------------------
     async def _connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -203,6 +221,8 @@ class XuloomServer:
         if parts == ["health"] and request.method == "GET":
             return await self._send_json(writer, 200, {"ok": True})
         self._authorize(request)
+        if self._shutdown_task is not None:
+            raise HttpError(503, "The server is shutting down; no new work was accepted")
         if parts == ["sessions"]:
             if request.method == "GET":
                 return await self._send_json(writer, 200, {"sessions": [self._describe(s) for s in self.sessions.values()]})
@@ -356,19 +376,31 @@ class XuloomServer:
         clears the abort flag when it starts. Cancelling the task goes through the normal
         consumer-cancellation path of ``submit_message`` (the cancellation is persisted).
         """
-        if session.running:
-            assert session.run is not None
+        run = session.run
+        if run is not None and not run.done():
             await session.engine.request_abort()
-            session.run.cancel()
-            await asyncio.gather(session.run, return_exceptions=True)
+            run.cancel()
+            await asyncio.gather(run, return_exceptions=True)
 
     async def _message(self, session: _Session, request: _Request, writer, reader=None) -> None:
+        if session.running or session.close_task is not None or session.engine.has_active_turn():
+            raise HttpError(409, "A task is running or this session is closing")
+        owner = asyncio.current_task()
+        session.response = owner
+        try:
+            await self._deliver_message(session, request, writer, reader)
+        except (OSError, asyncio.CancelledError):
+            await self._abandon(session)
+            raise
+        finally:
+            if session.response is owner:
+                session.response = None
+
+    async def _deliver_message(self, session: _Session, request: _Request, writer, reader=None) -> None:
         body = request.json()
         text = body.get("text")
         if not isinstance(text, str) or not text.strip():
             raise HttpError(400, "'text' is required")
-        if session.running:
-            raise HttpError(409, "A task is already running in this session")
         stream = bool(body.get("stream")) or "text/event-stream" in request.headers.get("accept", "")
         while not session.events.empty():
             session.events.get_nowait()
@@ -419,12 +451,23 @@ class XuloomServer:
                 "costs": dict(engine.session_cost.get("amounts", {"USD": engine.session_cost.get("usd", 0.0)}))}
 
     async def _close_session(self, session: _Session) -> None:
-        self.sessions.pop(session.id, None)
-        for future in session.futures.values():
+        # The session owns cleanup, not the HTTP caller waiting for it.
+        task = session.close_task
+        if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
+            task = session.close_task = asyncio.create_task(self._finish_close(session))
+            task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        await asyncio.shield(task)
+
+    async def _finish_close(self, session: _Session) -> None:
+        for future in list(session.futures.values()):
             if not future.done():
-                future.set_result("deny")
-        if session.running:
-            await session.engine.request_abort()
-            assert session.run is not None
-            await asyncio.gather(session.run, return_exceptions=True)
+                future.cancel()
+        await self._abandon(session)
+        response = session.response
+        if response is not None and response is not asyncio.current_task() and not response.done():
+            response.cancel()
+            await asyncio.gather(response, return_exceptions=True)
         await session.engine.aclose()
+        # Keep failed cleanup reachable, so DELETE can retry it.
+        if self.sessions.get(session.id) is session:
+            self.sessions.pop(session.id)

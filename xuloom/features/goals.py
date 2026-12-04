@@ -160,6 +160,32 @@ def update_objective(engine, objective):
     return copy.deepcopy(engine.goal)
 
 
+async def _validate(engine, goal, validator):
+    """Keep the host callback within the goal's stop and active-time boundaries."""
+    started = time.monotonic()
+    task = asyncio.ensure_future(validator(copy.deepcopy(goal)))
+    try:
+        while True:
+            await pending_control(engine)
+            if goal["status"] != "active":
+                return False
+            if engine.abort_event.is_set():
+                goal["status"], goal["reason"] = "interrupted", "Execution interrupted during host validation"
+                return False
+            limit = goal["budget"]["seconds"]
+            if limit is not None and goal["elapsed_seconds"] + time.monotonic() - started >= limit:
+                goal["status"], goal["reason"] = "budget_exhausted", "Active-time budget exhausted during host validation"
+                return False
+            if task.done():
+                return await task
+            await asyncio.wait({task}, timeout=0.1)
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        goal["elapsed_seconds"] += time.monotonic() - started
+
+
 async def run(engine, emit, validator=None):
     """Explicit host entry. Automatic continuation never creates a new execution engine."""
     if engine.has_active_turn() or getattr(engine, "_goal_task", None) and not engine._goal_task.done():
@@ -256,7 +282,7 @@ async def run(engine, emit, validator=None):
             if report.get("status") == "blocked":
                 goal["status"], goal["reason"] = "blocked", report["summary"]
             elif report.get("status") == "complete":
-                host_accepted = await validator(copy.deepcopy(goal)) if validator else False
+                host_accepted = await _validate(engine, goal, validator) if validator else False
                 accepted = (bool(host_accepted) if validator else bool(checks)) and all(c["passed"] for c in checks)
                 if goal["status"] != "active": break
                 if accepted:
@@ -277,6 +303,11 @@ async def run(engine, emit, validator=None):
         save(engine)
         await emit({"type": "goal_final", "goal": copy.deepcopy(goal), "result": goal.get("last_result")})
         return copy.deepcopy(goal)
+    except asyncio.CancelledError:
+        if goal["status"] == "active":
+            goal["status"], goal["reason"] = "interrupted", "Execution interrupted; explicitly resume after inspecting state"
+        save(engine)
+        raise
     except Exception as error:
         goal["status"], goal["reason"] = "blocked", str(error)
         try: save(engine)

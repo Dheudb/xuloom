@@ -171,3 +171,5 @@ python desktop/scripts/release.py --tag v0.1.33
 Windows 完整包内置上游 ripgrep 15.2.0，构建时校验固定 SHA-256 并保留许可文件。`prepare-runtime.py` 和 `stage-update.py` 复用 `bundled_search.py`；运行时不下载。`grep_tool` 优先使用随解释器安装的搜索程序，独立的库/源码环境仍使用 PATH 中的 `rg`。这避免把开发机器上的 rg 误当成程序包自带能力。
 
 缺少 Git 时，普通会话和目录副本隔离仍能启动；Git worktree、提交和差异等 Git 功能需要系统 Git。成品回归同时去掉宿主 Git 与 ripgrep 路径，检查基础对话、工具、审批和恢复。
+
+测试配置隔离：`xuloom.core.config` 的 `CONFIG_DIR` / `CONFIG_FILE` 在导入时确定。进程内测试若在导入后替换 HOME 或 `XULOOM_CONFIG_DIR`，还必须同时 patch 这两个路径；子进程测试则应在启动前设置隔离环境。所有桥接、引擎的异步清理结束后才撤销 patch，不能让测试读取或写入真实用户配置。

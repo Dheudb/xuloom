@@ -1,23 +1,18 @@
 import os
 import hashlib
-from xuloom.core.storage import data_directory, migrate_user_file
+from xuloom.core.storage import data_directory
 from xuloom.branding import CONFIG_DIRECTORY
 
 
 def _make_plan_slug(session_id: str) -> str:
-    """Derive a short, filesystem-safe slug from the session UUID."""
-    digest = hashlib.sha256(session_id.encode()).hexdigest()[:8]
+    """Derive a collision-resistant, filesystem-safe slug from the session identity."""
+    digest = hashlib.sha256(session_id.encode()).hexdigest()
     return f"plan-{digest}"
 
 
 def get_plans_directory() -> str:
     """Return the directory where plan files are stored."""
-    target = data_directory() / "plans"
-    legacy = os.path.join(os.path.expanduser("~"), CONFIG_DIRECTORY, "plans")
-    if os.path.isdir(legacy) and not os.path.islink(legacy):
-        for name in os.listdir(legacy):
-            if name.endswith(".md"): migrate_user_file(os.path.join(legacy, name), target / name)
-    return str(target)
+    return str(data_directory() / "plans")
 
 
 def get_plan_file_path(session_id: str, agent_id: str = None) -> str:
@@ -57,6 +52,7 @@ class PlanManager:
         self._agent_id = agent_id
         self.mode = "normal"
         self._pre_plan_mode: str = "normal"
+        self._restored_content = None
 
     @property
     def plan_file_path(self) -> str:
@@ -92,7 +88,7 @@ class PlanManager:
             with open(self.plan_file_path, "r", encoding="utf-8") as f:
                 return f.read()
         except FileNotFoundError:
-            return ""
+            return self._restored_content or ""
         except Exception:
             return ""
 
@@ -102,6 +98,7 @@ class PlanManager:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(content or "")
+        self._restored_content = None
         return "Plan content updated."
 
     def append_plan(self, content: str) -> str:
@@ -114,17 +111,45 @@ class PlanManager:
         path = self.plan_file_path
         if os.path.exists(path):
             os.remove(path)
+        self._restored_content = None
         return "Plan content cleared."
 
     # ---- serialization ----
 
     def set_session(self, session_id: str):
         self._session_id = session_id
+        self._restored_content = None
 
-    def load(self, mode: str = "normal", content: str = ""):
+    def load(self, mode: str = "normal", content: str = "", *, read_only: bool = False):
         self.mode = mode if mode in {"normal", "plan"} else "normal"
-        if content:
+        self._restored_content = content if read_only else None
+        if content and not read_only:
             self.write_plan(content)
+
+    def materialize_restored(self):
+        """Called only after acquiring and validating the session writer lock."""
+        path = self.plan_file_path
+        if self._restored_content is not None and not os.path.lexists(path):
+            short_slug = "plan-" + hashlib.sha256(self._session_id.encode()).hexdigest()[:8]
+            legacy_name = os.path.basename(path).replace(_make_plan_slug(self._session_id), short_slug, 1)
+            legacy_paths = [os.path.join(os.path.dirname(path), legacy_name),
+                            os.path.join(os.path.expanduser("~"), CONFIG_DIRECTORY, "plans", legacy_name)]
+            existing = [legacy for legacy in legacy_paths if os.path.lexists(legacy)]
+            for legacy in existing:
+                from xuloom.core.session_lock import SessionConflictError
+                if os.path.islink(legacy) or os.path.islink(os.path.dirname(legacy)):
+                    raise SessionConflictError("Legacy plan is a link; inspect it before restoring: " + legacy)
+                with open(legacy, "r", encoding="utf-8") as source:
+                    previous = source.read()
+                if previous != self._restored_content:
+                    raise SessionConflictError(
+                        "Legacy plan differs from the saved checkpoint; both were preserved. "
+                        "Inspect " + legacy + " and place the resolved plan at " + path + " before retrying.")
+            if self._restored_content or existing:
+                from xuloom.core.storage import atomic_text
+                atomic_text(path, self._restored_content)
+            # Never delete an ambiguous short-hash legacy file during migration.
+        self._restored_content = None
 
     def export(self) -> dict:
         return {

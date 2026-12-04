@@ -2,6 +2,18 @@
 
 这里的数字、测试环境和结论只对应各自日期/提交/构建；不能用作当前版本的通过保证。旧文件保留原链接，当前能力与实际构建记录从[当前能力表](../current-capabilities.md)进入。
 
+- [参数清空与工具权限检查复核（2026-12-03）](hook-input-permission-audit-2026-12-03.md)
+
+- [最后两轮 Hook 执行边界复核（2026-12-03）](hook-boundaries-audit-2026-12-03.md)
+
+- [删除、协作切换与价格数值复核（2026-12-01）](deletion-cli-audit-2026-12-01.md)
+
+- [配置事务、旧回执与插件任务复核（2026-12-01）](configuration-receipt-audit-2026-12-01.md)
+
+- [停止边界与计划文件身份深入复核（2026-12-01）](stop-plan-boundaries-2026-12-01.md)
+
+- [会话、持续目标、记忆与流式生命周期复核（2026-12-01）](session-lifecycle-audit-2026-12-01.md)
+
 - [`except Exception` 审查：2026-11-11](exception-audit-2026-11-11.md)
 - [存档执行前校验：2026-11-02](checkpoint-validation-2026-11-02.md)
 - [Codex 异构后端验证（2026-11-02）](codex-backend-validation-2026-11-02.md)
@@ -80,3 +92,7 @@
 - [条件式工具续跑：本地验收](tool-sequences-validation-2026-11-02.md)
 - [执行过程与图片回看](tool-transcript-2026-10-30.md)
 - [Ultra 主动委派校准（2026-10-30）](ultra-delegation-2026-10-30.md)
+
+- [HTTP 服务归属复核（2026-12-01）](server-ownership-audit-2026-12-01.md)
+
+- [持续缺陷审查汇总（2026-12-01）](continued-audit-2026-12-01.md)

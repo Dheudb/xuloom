@@ -54,6 +54,8 @@ class ModelPrice:
             unknown = set(value) - {"input", "output", "cache_write", "cache_read", "currency"}
             if unknown:
                 raise ValueError("Unknown price field(s): " + ", ".join(sorted(unknown)))
+            if any(isinstance(item, bool) for key, item in value.items() if key != "currency"):
+                raise ValueError("Prices must be numbers, not booleans")
             values = {key: (item if key == "currency" else None if item is None else float(item)) for key, item in value.items()}
             if values.get("input") is None or values.get("output") is None:
                 raise ValueError("A model price needs input and output prices")
@@ -64,6 +66,8 @@ class ModelPrice:
             raise ValueError("Price currency must be USD or CNY")
         for name in ("input", "output", "cache_write", "cache_read"):
             item = getattr(price, name)
+            if (name in {"input", "output"} and item is None) or isinstance(item, bool):
+                raise ValueError(f"Price {name} must be a non-negative number")
             if item is not None and (not math.isfinite(item) or item < 0):
                 raise ValueError(f"Price {name} must be a non-negative number")
         return price
@@ -118,19 +122,25 @@ def load_prices(path: Optional[Path] = None) -> Dict[str, ModelPrice]:
 
 
 def load_pricing_settings(path: Optional[Path] = None) -> Tuple[Dict[str, ModelPrice], Optional[float]]:
-    """``(prices, max_cost_usd)`` from ``pricing.json``; the cap is optional (``"max_cost_usd": 0.5``)."""
+    """Compatibility view of one pricing snapshot: ``(prices, max_cost_usd)``."""
+    prices, cap, _ = load_pricing_snapshot(path)
+    return prices, cap
+
+
+def load_pricing_snapshot(path: Optional[Path] = None) -> Tuple[Dict[str, ModelPrice], Optional[float], Optional[float]]:
+    """Read model prices and both currency caps from the same file version."""
     path = Path(path) if path is not None else pricing_path()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {}, None
+        return {}, None, None
     except (OSError, json.JSONDecodeError) as error:
         raise ValueError(f"Cannot read {path}: {error}") from error
     cap = raw.get("max_cost_usd") if isinstance(raw, dict) else None
     if cap is not None and (isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) or cap < 0):
         raise ValueError(f"{path}: max_cost_usd must be a non-negative number")
-    _validate_cap(raw.get("max_cost_cny") if isinstance(raw, dict) else None, "max_cost_cny")
-    return _parse_models(path, raw), (None if cap is None else float(cap))
+    cny_cap = _validate_cap(raw.get("max_cost_cny") if isinstance(raw, dict) else None, "max_cost_cny")
+    return _parse_models(path, raw), (None if cap is None else float(cap)), cny_cap
 
 
 def _validate_cap(value: Any, name: str) -> Optional[float]:
@@ -159,11 +169,26 @@ _PRESERVE = object()
 
 def save_pricing_settings(models: Mapping[str, Any], max_cost_usd: Optional[float], path: Optional[Path] = None,
                          *, max_cost_cny: Any = _PRESERVE) -> Path:
-    """Validate and write ``pricing.json`` atomically (used by the desktop settings)."""
+    """Serialize the read/modify/write, including a preserved currency cap."""
+    from xuloom.core.session_lock import SessionLock
+    path = Path(path) if path is not None else pricing_path()
+    lease = SessionLock(path.resolve().parent, "pricing-writer")
+    try:
+        lease.acquire()
+        return _save_pricing_settings(models, max_cost_usd, path, max_cost_cny=max_cost_cny)
+    finally:
+        lease.close()
+
+
+def _save_pricing_settings(models: Mapping[str, Any], max_cost_usd: Optional[float], path: Optional[Path] = None,
+                          *, max_cost_cny: Any = _PRESERVE) -> Path:
+    """Write while the caller holds pricing-writer (also used by settings import)."""
     path = Path(path) if path is not None else pricing_path()
     prices = {str(name).strip(): ModelPrice.coerce(value) for name, value in (models or {}).items()}
     if any(not name for name in prices):
         raise ValueError("Model names or patterns cannot be empty")
+    if isinstance(max_cost_usd, bool):
+        raise ValueError("max_cost_usd must be a non-negative number")
     if max_cost_usd is not None:
         max_cost_usd = float(max_cost_usd)
         if not math.isfinite(max_cost_usd) or max_cost_usd < 0:
@@ -221,7 +246,7 @@ class CostMeter:
     def __init__(self, prices: Optional[Mapping[str, Any]] = None, *, limit_usd: Optional[float] = None,
                  limit_cny: Optional[float] = None):
         self.prices: Dict[str, ModelPrice] = {str(name): ModelPrice.coerce(value) for name, value in (prices or {}).items()}
-        if limit_usd is not None and (not math.isfinite(float(limit_usd)) or float(limit_usd) < 0):
+        if isinstance(limit_usd, bool) or limit_usd is not None and (not math.isfinite(float(limit_usd)) or float(limit_usd) < 0):
             raise ValueError("max_cost_usd must be a non-negative number")
         self.limit_usd = None if limit_usd is None else float(limit_usd)
         self.limit_cny = _validate_cap(limit_cny, "max_cost_cny")

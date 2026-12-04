@@ -1,5 +1,6 @@
 """Durable user input at the existing model/tool boundary; no second executor."""
 import copy
+import hashlib
 import uuid
 from xuloom.core.messages import create_user_message
 from xuloom.core.run_result import PersistenceError
@@ -19,6 +20,67 @@ def restore(items):
         if item['id'] in seen: raise ValueError('Duplicate saved user input')
         seen.add(item['id'])
     return copy.deepcopy(items)
+
+
+
+def input_digest(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def restore_applied(value, messages, inbox=()):
+    """Delivery identities outlive model-visible history, without retaining text twice."""
+    if not isinstance(value, dict): raise ValueError('Invalid applied user input receipts')
+    result = dict(value)
+    for identity, digest in result.items():
+        try: uuid.UUID(identity)
+        except (ValueError, TypeError, AttributeError): raise ValueError('Invalid applied user input ID') from None
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+            raise ValueError('Invalid applied user input digest')
+    for message in messages:
+        identity = message.get('_steering_id')
+        if identity is None: continue
+        text = message.get('content')
+        if not isinstance(text, str): raise ValueError('Invalid applied user input text')
+        try: uuid.UUID(identity)
+        except (ValueError, TypeError, AttributeError): raise ValueError('Invalid applied user input ID') from None
+        digest = input_digest(text)
+        if identity in result and result[identity] != digest: raise ValueError('Applied user input conflicts with saved receipt')
+        result[identity] = digest
+    for item in inbox:
+        if item['id'] in result and result[item['id']] != input_digest(item['text']):
+            raise ValueError('Pending user input conflicts with saved receipt')
+    return result
+
+
+
+def restore_receipts(metadata, messages, inbox, *, cwd, session_id):
+    """Migrate pre-receipt checkpoints from their own registered compaction archives."""
+    result = restore_applied(metadata.get('applied_user_inputs', {}), messages, inbox)
+    if 'applied_user_inputs' in metadata:
+        return result
+    import json
+    import logging
+    import re
+    from pathlib import Path
+    from xuloom.core.storage import artifact_directory
+    root = (artifact_directory(cwd) / session_id).resolve()
+    entries = (metadata.get('content_replacements') or {}).get('registry') or {}
+    for entry in entries.values():
+        if (not isinstance(entry, dict) or entry.get('tool_name') != 'context_compaction'
+                or (entry.get('metadata') or {}).get('format') != 'conversation_json'):
+            continue
+        try:
+            path = Path(entry['path'])
+            # A checkpoint is not permission to read another session or an arbitrary file.
+            if path.resolve().parent != root or not re.fullmatch(r'context-[0-9a-f]{32}\.json', path.name):
+                raise ValueError('Archive is outside the owned session')
+            with path.open(encoding='utf-8') as source:
+                archived = json.load(source)
+            result = restore_applied(result, archived['messages'], inbox)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            # Missing historical evidence cannot establish delivery. Never fabricate a receipt.
+            logging.getLogger(__name__).warning('Some legacy input receipts could not be recovered from a compaction archive')
+    return result
 
 
 def withdraw(engine, identity):
@@ -52,6 +114,10 @@ def enqueue(engine, text, request_id=None):
     try: uuid.UUID(identity)
     except (ValueError, TypeError, AttributeError): raise ValueError('Use a UUID request_id') from None
     text = text.strip()
+    recorded = engine.applied_user_inputs.get(identity)
+    if recorded is not None:
+        if recorded != input_digest(text): raise ValueError('Input ID belongs to different text')
+        return {'id': identity, 'text': text, 'status': 'applied'}
     for message in engine.messages:
         if message.get('_steering_id') == identity:
             if message['content'] != text: raise ValueError('Input ID belongs to different text')
@@ -79,19 +145,23 @@ async def consume(engine, event_callback=None):
     if not pending(engine) or engine.abort_event.is_set(): return []
     items = copy.deepcopy(engine.user_inbox)
     original = list(engine.messages)
-    seen = {m.get('_steering_id') for m in original}
+    previous_receipts = engine.applied_user_inputs
+    receipts = restore_applied(previous_receipts, original, items)
     applied = []
     for item in items:
-        if item['id'] in seen: continue
+        if item['id'] in receipts: continue
+        receipts[item['id']] = input_digest(item['text'])
         message = create_user_message(item['text'], msg_uuid=item['id'], origin='human')
         message['_steering_id'] = item['id']
         engine.messages.append(message)
         applied.append(item)
     engine.user_inbox = []
+    engine.applied_user_inputs = receipts
     engine._sync_message_context()
     if not engine.persist_session_state():
         engine.messages = original
         engine.user_inbox = items
+        engine.applied_user_inputs = previous_receipts
         engine._sync_message_context()
         raise PersistenceError('Supplemental input delivery could not be saved; no new model request was started')
     engine.user_input_event.clear()

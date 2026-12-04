@@ -88,6 +88,33 @@ class _Registration:
     modes: Optional[frozenset] = None
 
 
+def _filter_names(values, field_name):
+    if values is None:
+        return None
+    if isinstance(values, (str, bytes, dict)):
+        raise ValueError(f"Hook {field_name} must be a collection of names, not a string or mapping")
+    names = list(values)
+    if any(not isinstance(name, str) or not name or name.strip() != name for name in names):
+        raise ValueError(f"Hook {field_name} must contain non-empty names")
+    return frozenset(names) if names else None
+
+
+def _validate_guard_answer(answer):
+    if not isinstance(answer, dict):
+        raise ValueError("BeforeToolUse must return a dictionary or None")
+    if set(answer) - {"decision", "reason", "context", "updated_input"}:
+        raise ValueError("Unknown BeforeToolUse response field")
+    if "decision" in answer:
+        value = answer["decision"]
+        if not isinstance(value, str) or value.strip().lower() not in {"allow", "approve", "continue", "reject", "deny"}:
+            raise ValueError("Invalid BeforeToolUse decision")
+    if "updated_input" in answer and not isinstance(answer["updated_input"], dict):
+        raise ValueError("BeforeToolUse updated_input must be a dictionary")
+    for name in ("reason", "context"):
+        if answer.get(name) is not None and not isinstance(answer[name], str):
+            raise ValueError(f"BeforeToolUse {name} must be text")
+
+
 class HookManager:
     """
     Lifecycle hooks with shell command execution support.
@@ -132,7 +159,7 @@ class HookManager:
             raise ValueError("Unknown hook event: " + str(event) + ". Known: " + ", ".join(HOOK_EVENTS))
         if not callable(callback):
             raise TypeError("Hook callback must be callable")
-        registration = _Registration(event, callback, frozenset(tools) if tools else None, frozenset(modes) if modes else None)
+        registration = _Registration(event, callback, _filter_names(tools, "tools"), _filter_names(modes, "modes"))
         self._callbacks.append(registration)
         return registration
 
@@ -173,6 +200,8 @@ class HookManager:
                 answer = registration.callback(view)
                 if inspect.isawaitable(answer):
                     answer = await answer
+                if fail_closed and answer is not None:
+                    _validate_guard_answer(answer)
             except Exception as error:
                 _logger.warning("Hook callback for %s failed: %s", event, type(error).__name__)
                 if fail_closed:
@@ -385,18 +414,26 @@ class HookManager:
                 if not self._hook_matches(hook, effective_payload):
                     continue
 
-                behavior = str(
-                    hook.get("behavior", hook.get("action", "allow"))
-                ).strip().lower()
+                if str(hook.get("type", "template")).strip().lower() != "template":
+                    raise ValueError("BeforeToolUse configuration supports templates; use a Python callback for executable guards")
+                for field_name in ("updated_input", "input_patch"):
+                    if field_name in hook and not isinstance(hook[field_name], dict):
+                        raise ValueError(f"BeforeToolUse {field_name} must be a dictionary")
+                behavior = hook.get("behavior", hook.get("action", "allow"))
+                if not isinstance(behavior, str):
+                    raise ValueError("BeforeToolUse behavior must be text")
                 normalized_behavior = {
                     "approve": "allow",
                     "accept": "allow",
                     "allow": "allow",
                     "continue": "allow",
+                    "observe": "allow",
                     "deny": "reject",
                     "block": "reject",
                     "reject": "reject",
-                }.get(behavior, "allow")
+                }.get(behavior.strip().lower())
+                if normalized_behavior is None:
+                    raise ValueError("Invalid BeforeToolUse behavior")
 
                 if review and normalized_behavior != "reject":
                     continue
@@ -633,15 +670,13 @@ class HookManager:
             return {}
         with open(self.config_path, "r", encoding="utf-8") as f:
             payload = json.load(f)
-        if suppress_review_hooks.get():
-            if not isinstance(payload, dict):
-                raise ValueError("Hook configuration must be a JSON object.")
-            rules = payload.get("BeforeToolUse", [])
-            if not isinstance(rules, list) or any(not isinstance(rule, dict) for rule in rules):
-                raise ValueError("BeforeToolUse must be a list of rule objects.")
-            return {"BeforeToolUse": rules}
         if not isinstance(payload, dict):
-            return {}
+            raise ValueError("Hook configuration must be a JSON object.")
+        rules = payload.get("BeforeToolUse", [])
+        if not isinstance(rules, list) or any(not isinstance(rule, dict) for rule in rules):
+            raise ValueError("BeforeToolUse must be a list of rule objects.")
+        if suppress_review_hooks.get():
+            return {"BeforeToolUse": rules}
         for legacy, current in HOOK_EVENT_ALIASES.items():
             # Both spellings are accepted; legacy keys run first.
             merged = list(payload.get(legacy, []) or []) + list(payload.get(current, []) or [])
@@ -649,13 +684,13 @@ class HookManager:
         return payload
 
     def _hook_matches(self, hook: Dict[str, Any], payload: Dict[str, Any]) -> bool:
-        tools = hook.get("tools")
+        tools = _filter_names(hook.get("tools"), "tools")
         if tools:
             tool_name = str(payload.get("tool_name", "")).strip()
             if tool_name not in set(str(item) for item in tools):
                 return False
 
-        modes = hook.get("modes")
+        modes = _filter_names(hook.get("modes"), "modes")
         if modes:
             current_mode = str(payload.get("mode", "")).strip()
             if current_mode not in set(str(item) for item in modes):

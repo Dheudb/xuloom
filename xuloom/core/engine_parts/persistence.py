@@ -111,7 +111,9 @@ class SessionPersistenceMixin(EngineState):
 
     def load_session(self, sid: str) -> bool:
         self._assert_open()
-        if (self.has_active_turn() or any(not task.done() for task in self.tool_context["subagent_tasks"].tasks.values())
+        goal_task = getattr(self, "_goal_task", None)
+        if (self.has_active_turn() or (goal_task is not None and not goal_task.done())
+                or any(not task.done() for task in self.tool_context["subagent_tasks"].tasks.values())
                 or self.tool_context["command_sessions"].has_active()
                 or any(row.get("status") == "running" for row in self.shell_task_manager.list_tasks())):
             raise SessionBusyError("Stop or finish owned work before loading another session")
@@ -179,8 +181,10 @@ class SessionPersistenceMixin(EngineState):
             from xuloom.features.goals import recover
             self.goal = recover(metadata.get("goal"))
             self.scheduled_deliveries = copy.deepcopy(metadata.get("scheduled_deliveries", {}))
-            from xuloom.core.steering import restore as restore_input
+            from xuloom.core.steering import restore as restore_input, restore_receipts
             self.user_inbox = restore_input(metadata.get("user_inbox", []))
+            self.applied_user_inputs = restore_receipts(metadata, self.messages, self.user_inbox,
+                                                        cwd=self.session_cwd, session_id=sid)
             if self.user_inbox: self.user_input_event.set()
             else: self.user_input_event.clear()
             self.last_run_result = copy.deepcopy(metadata.get("last_run_result"))
@@ -232,7 +236,8 @@ class SessionPersistenceMixin(EngineState):
             self.plan_manager.set_session(sid)
             self.plan_manager.load(
                 mode=plan_state.get("mode", "normal"),
-                content="",  # Materialize the plan only after every restore step succeeds.
+                content=plan_state.get("content", ""),
+                read_only=True,
             )
             self.sandbox_manager.load_state(metadata.get("sandbox", {}))
             self.browser_manager.load_state(metadata.get("browser", {}))
@@ -249,29 +254,33 @@ class SessionPersistenceMixin(EngineState):
             self.security_classifier.load_state(metadata.get("security_classifier", {}))
             self.vcr_manager.load_state(metadata.get("vcr", {}))
             thinking_state = metadata.get("thinking", {})
-            self._thinking_config_explicit = thinking_state.get("explicit", bool(thinking_state))
-            self.tool_context["thinking_config_explicit"] = self._thinking_config_explicit
-            saved_profile = thinking_state.get("profile")
             saved_runtime = metadata.get("model_runtime", {})
-            if saved_profile and self.reasoning_profile and saved_runtime.get("primary_model") == self.primary_model and saved_runtime.get("provider") == self.model_provider and saved_runtime.get("api_base_url", "") == self.api_base_url:
-                # Keep saved choices only under the current connection's declared capabilities.
-                candidate = {**self.reasoning_profile, **{key: saved_profile[key] for key in ("thinking", "effort") if key in saved_profile}}
-                try:
-                    self.reasoning_profile = normalize_profile(candidate, self.model_provider)
-                except ValueError:
-                    pass
-                self.tool_context["reasoning_profile"] = copy.deepcopy(self.reasoning_profile)
-            self.reasoning_effort = thinking_state.get("reasoning_effort")
-            self.tool_context["reasoning_effort"] = self.reasoning_effort
-            self.default_thinking_config = self._normalize_thinking_config(
-                thinking_state.get("default", self.default_thinking_config)
-            ) or {"type": "disabled"}
-            loaded_mode_overrides = {}
-            for mode_name, config in dict(thinking_state.get("mode_overrides", {}) or {}).items():
-                normalized = self._normalize_thinking_config(config)
-                if normalized is not None:
-                    loaded_mode_overrides[str(mode_name)] = normalized
-            self.mode_thinking_overrides = loaded_mode_overrides
+            same_model = (saved_runtime.get("primary_model") == self.primary_model
+                          and saved_runtime.get("provider") == self.model_provider
+                          and saved_runtime.get("api_base_url", "") == self.api_base_url)
+            if same_model:
+                self._thinking_config_explicit = thinking_state.get("explicit", bool(thinking_state))
+                self.tool_context["thinking_config_explicit"] = self._thinking_config_explicit
+                saved_profile = thinking_state.get("profile")
+                if saved_profile and self.reasoning_profile:
+                    # Keep saved choices only under the current connection's declared capabilities.
+                    candidate = {**self.reasoning_profile, **{key: saved_profile[key] for key in ("thinking", "effort") if key in saved_profile}}
+                    try:
+                        self.reasoning_profile = normalize_profile(candidate, self.model_provider)
+                    except ValueError:
+                        pass
+                    self.tool_context["reasoning_profile"] = copy.deepcopy(self.reasoning_profile)
+                self.reasoning_effort = thinking_state.get("reasoning_effort")
+                self.tool_context["reasoning_effort"] = self.reasoning_effort
+                self.default_thinking_config = self._normalize_thinking_config(
+                    thinking_state.get("default", self.default_thinking_config)
+                ) or {"type": "disabled"}
+                loaded_mode_overrides = {}
+                for mode_name, config in dict(thinking_state.get("mode_overrides", {}) or {}).items():
+                    normalized = self._normalize_thinking_config(config)
+                    if normalized is not None:
+                        loaded_mode_overrides[str(mode_name)] = normalized
+                self.mode_thinking_overrides = loaded_mode_overrides
             self.subagent_registry = metadata.get("subagents", [])
             self.tool_context["pipelines"] = copy.deepcopy(metadata.get("pipelines", {}))
             for worker in self.subagent_registry:
@@ -316,10 +325,6 @@ class SessionPersistenceMixin(EngineState):
                 thinking_config=copy.deepcopy(self.default_thinking_config),
                 mode_thinking_overrides=copy.deepcopy(self.mode_thinking_overrides))
             self._sync_model_runtime_context()
-            content = plan_state.get("content", "")
-            if content:
-                from xuloom.core.storage import atomic_text
-                atomic_text(self.plan_manager.plan_file_path, content)
             return True
         return False
 
@@ -333,6 +338,7 @@ class SessionPersistenceMixin(EngineState):
             "goal": self.goal,
             "scheduled_deliveries": self.scheduled_deliveries,
             "user_inbox": copy.deepcopy(self.user_inbox),
+            "applied_user_inputs": dict(self.applied_user_inputs),
             "native_context": copy.deepcopy(self.native_context),
             "last_compaction": copy.deepcopy(self.last_compaction),
             "context_calibration": copy.deepcopy(self.context_calibration),
@@ -442,6 +448,7 @@ class SessionPersistenceMixin(EngineState):
         self.session_manager.acquire_writer(owner)
         try:
             self.session_manager.check_current(owner)
+            self.plan_manager.materialize_restored()
         except BaseException:
             if not owned:
                 self.session_manager.release_writer(owner)

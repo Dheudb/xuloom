@@ -289,8 +289,6 @@ async def compact(engine, log=print, *, force=False, aggressive=False, focus="",
     engine.require_writer()
     if getattr(engine, "_context_compacting", False): raise ContextLimitError("Context compaction is already running")
     engine._context_compacting = True
-    engine.session_memory_manager.cancel_pending()
-    engine.memory_extractor.cancel_pending()
     original = copy.deepcopy(engine.messages)
     old_native = copy.deepcopy(getattr(engine, "native_context", None))
     old_last = copy.deepcopy(getattr(engine, "last_compaction", None))
@@ -311,6 +309,8 @@ async def compact(engine, log=print, *, force=False, aggressive=False, focus="",
         messages = copy.deepcopy(engine._get_messages_after_compact_boundary())
         before = measure(engine, messages, system, tools, thinking)
         if not force and before < spec["inputBudget"]: return False
+        engine.session_memory_manager.cancel_pending()
+        engine.memory_extractor.cancel_pending()
         notice_id = uuid.uuid4().hex
         dispatch = getattr(engine, "_dispatch_hook", None)
         if dispatch is not None:

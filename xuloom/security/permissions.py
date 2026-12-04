@@ -643,19 +643,22 @@ class PermissionManager:
         if raw_decision is None:
             return None
         if isinstance(raw_decision, PermissionDecision):
-            return raw_decision
-        if isinstance(raw_decision, dict):
+            decision = raw_decision
+        elif isinstance(raw_decision, dict):
             behavior = str(raw_decision.get("behavior", raw_decision.get("action", "ask"))).strip().lower()
-            return PermissionDecision(
+            decision = PermissionDecision(
                 behavior=behavior,
                 reason=str(raw_decision.get("reason", "")),
                 source=str(raw_decision.get("source", "tool_check")),
                 metadata={key: value for key, value in raw_decision.items() if key not in {"behavior", "action", "reason", "source"}},
             )
-        if isinstance(raw_decision, str):
-            normalized = raw_decision.strip().lower()
-            return PermissionDecision(normalized, "", source="tool_check")
-        return None
+        elif isinstance(raw_decision, str):
+            decision = PermissionDecision(raw_decision, "", source="tool_check")
+        else:
+            return PermissionDecision("deny", "Tool permission check returned an unsupported response type; the action was not authorized.",
+                                      source="tool_check_invalid")
+        # Canonicalize before routing: approval aliases must still pass asks and delegated authority.
+        return replace(decision, behavior=self._normalize_behavior(decision.behavior))
 
     def _run_auto_classifier(self, request: PermissionRequest) -> Optional[PermissionDecision]:
         classifier = self.classifier_manager
@@ -672,19 +675,19 @@ class PermissionManager:
     def _should_escalate_denial(self, tool_name: str) -> bool:
         return int(self.consecutive_denials.get(tool_name, 0) or 0) >= self.denial_escalation_threshold
 
+    @staticmethod
+    def _normalize_behavior(value):
+        behavior = str(value or "").strip().lower()
+        behavior = {"approve": "allow", "accept": "allow", "block": "deny", "reject": "deny"}.get(behavior, behavior)
+        return behavior if behavior in {"allow", "deny", "ask"} else "deny"
+
     def _finalize_permission_decision(
         self,
         tool_name: str,
         decision: PermissionDecision,
         request: PermissionRequest,
     ) -> PermissionDecision:
-        behavior = str(decision.behavior or "").strip().lower()
-        if behavior in {"approve", "accept"}:
-            behavior = "allow"
-        if behavior in {"block", "reject"}:
-            behavior = "deny"
-        if behavior not in {"allow", "deny", "ask"}:
-            behavior = "deny"
+        behavior = self._normalize_behavior(decision.behavior)
 
         metadata = dict(decision.metadata or {})
         metadata["denial_count_before"] = int(self.consecutive_denials.get(tool_name, 0) or 0)

@@ -289,7 +289,7 @@ function remoteWorkspaces(context) {
       if (running(source) || source.attachmentImport) throw new Error("请等待远端任务结束后压缩上下文");
       source.busy = true;
       try { return { handled: true, value: await source.transport.request(method, payload) }; }
-      finally { source.busy = false; }
+      finally { source.busy = !!source.stopping; }
     }
     if (method === "prompt" || method === "prompt.resume" || plugin?.operation) {
       if (source.busy || source.attachmentImport) throw new Error("远端会话已有运行中的任务或附件传输");
@@ -299,7 +299,7 @@ function remoteWorkspaces(context) {
         const value = await source.transport.request(method, payload), row = find(session);
         if (method === "prompt") update(session, { draft: "", draftEditId: "", draftAttachments: [], updated: Date.now(), ...(!titleOf(row) && String(params.text || "").trim() ? { title: String(params.text).split("\n")[0].slice(0, 80) } : {}) });
         broadcast(); return { handled: true, value };
-      } catch (error) { source.busy = false; throw error; }
+      } catch (error) { source.busy = !!source.stopping; throw error; }
     }
     if (!context.methods.has(method) && !plugin && !REMOTE_BUILTINS.includes(method)) throw new Error("不支持的远端操作");
     return { handled: true, value: await source.transport.request(method, payload) };

@@ -67,6 +67,8 @@ class _PluginRpcContext:
         self._bridge.emit(event)
 
     def start_operation(self, name, work):
+        # Preparation may await; claim the slot only after checking its current owner.
+        self._bridge.require_idle()
         self._bridge.turn_task = asyncio.create_task(work())
 
 
@@ -204,7 +206,7 @@ class DesktopBridge:
             self.mcp_testing = False
 
     def busy(self):
-        return self.turn_task is not None and not self.turn_task.done() or bool(self.engine and getattr(self.engine, "_context_compacting", False))
+        return self.turn_task is not None and not self.turn_task.done() or bool(self.engine and self.engine.has_active_turn())
 
     def require_idle(self):
         if self.attachment_upload is not None: raise ValueError("Wait for the attachment upload to finish or abort it")
@@ -504,17 +506,20 @@ class DesktopBridge:
 
     def pricing(self, method, params):
         """Model prices and the task cost cap kept in ~/.xuloom/pricing.json (shared with the CLI)."""
-        from xuloom.observability.cost import load_pricing_settings, pricing_path, save_pricing_settings, load_cny_limit, price_dict
+        from xuloom.observability.cost import load_pricing_snapshot, pricing_path, save_pricing_settings, price_dict
         if method == "pricing.save":
             models = params.get("models") or {}
             if not isinstance(models, dict):
                 raise ValueError("models must be an object of model -> prices")
             cap = params.get("maxCostUsd")
-            cny = params.get("maxCostCny", load_cny_limit())
-            save_pricing_settings(models, None if cap in (None, "") else float(cap),
-                                  max_cost_cny=None if cny in (None, "") else float(cny))
-        prices, cap = load_pricing_settings()
-        cny_cap = load_cny_limit()
+            if isinstance(cap, bool) or isinstance(params.get("maxCostCny"), bool):
+                raise ValueError("Cost limits must be non-negative numbers, not booleans")
+            options = {}
+            if "maxCostCny" in params:
+                cny = params["maxCostCny"]
+                options["max_cost_cny"] = None if cny in (None, "") else float(cny)
+            save_pricing_settings(models, None if cap in (None, "") else float(cap), **options)
+        prices, cap, cny_cap = load_pricing_snapshot()
         engine = self.engine
         if method in {"pricing.save", "pricing.reload"} and engine is not None:
             # The open conversation uses the new prices and cap from its next request
@@ -616,6 +621,7 @@ class DesktopBridge:
                 future.cancel()
             for future in list(self.capture_pending.values()):
                 future.cancel()
+            self.emit({"type": "stop_state", "status": "running"})
             cleanup = []
             if self.engine:
                 cleanup.append(asyncio.create_task(self.engine.request_abort()))
@@ -625,7 +631,9 @@ class DesktopBridge:
             results = await asyncio.gather(*cleanup, return_exceptions=True)
             for result in results:
                 if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                    self.emit({"type": "stop_state", "status": "failed", "message": str(result)})
                     raise result
+            self.emit({"type": "stop_state", "status": "completed"})
             return True
         if method == "plugins.rpc":
             return {"methods": [{"name": name, **options} for name, (_, options) in sorted(self.plugin_rpc_methods().items())]}

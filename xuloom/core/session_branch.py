@@ -33,7 +33,7 @@ def branch_snapshot(raw, point, source_id):
     for trace in traces:
         for change in trace.get("files", []):
             files[change["path"]] = copy.deepcopy(change)
-    kept = {key: copy.deepcopy(metadata[key]) for key in ("thinking", "collaboration_mode") if key in metadata}
+    kept = {key: copy.deepcopy(metadata[key]) for key in ("thinking", "collaboration_mode", "model_runtime") if key in metadata}
     kept.update(turn_traces=traces, file_changes=list(files.values()),
                 forked_from={"session_id": source_id, "through_turn": through, "user_message_id": chosen.get("_userId")})
     references = metadata.get("artifacts", {}).get("references", {})

@@ -124,11 +124,14 @@ class PluginAPI:
 
     def _commit_adapters(self) -> dict:
         """Register collected adapters all-or-nothing; returns the rollback snapshot."""
-        from xuloom.models.registry import _restore, _snapshot, register_adapter
+        from xuloom.models.registry import _restore, _snapshot, _register_for_plugin
+        if not self.adapters:
+            return {}
         snapshot = _snapshot([str(adapter.name or "") for adapter in self.adapters])
         try:
             for adapter in self.adapters:
-                register_adapter(adapter, owner="plugin:" + self.name)
+                name, receipt = _register_for_plugin(adapter, "plugin:" + self.name)
+                snapshot.installed[name] = receipt
         except BaseException:
             _restore(snapshot)
             raise
@@ -174,7 +177,7 @@ class RpcContext:
         raise NotImplementedError
 
     def start_operation(self, name: str, work: Callable[[], Any]) -> None:
-        """Run ``await work()`` as the window's current operation (stoppable from the UI)."""
+        """Claim an idle window and run ``await work()``; raise if another operation owns it."""
         raise NotImplementedError
 
 
@@ -261,16 +264,24 @@ def set_plugin_enabled(name: str, enabled: bool, home: Optional[Path] = None) ->
     from xuloom.editions import profile
     if enabled and name in BUNDLED_PLUGINS and not profile()["bundledPlugins"]:
         raise PluginError("This bundled capability is not included in Xuloom Core; install an explicit external extension")
-    settings = _read_plugin_settings(home)
-    if name in BUNDLED_PLUGINS:
-        settings["disabled"] = [item for item in settings["disabled"] if item != name] + ([] if enabled else [name])
-    if name not in BUNDLED_PLUGINS or name in _OPT_IN_BUNDLED:
-        settings["enabled"] = [item for item in settings["enabled"] if item != name] + ([name] if enabled else [])
+    from xuloom.core.session_lock import SessionLock, SessionBusyError
     path = plugins_home(home) / "plugins.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    from xuloom.core.storage import atomic_json
-    atomic_json(path, {"enabled": settings["enabled"], "disabled": settings["disabled"]})
-    return default_plugin_names(home)
+    lease = SessionLock(path.parent, "plugins-writer")
+    try:
+        try:
+            lease.acquire()
+        except SessionBusyError as error:
+            raise PluginError("Plugin settings are being changed by another process; retry after it finishes.") from error
+        settings = _read_plugin_settings(home)
+        if name in BUNDLED_PLUGINS:
+            settings["disabled"] = [item for item in settings["disabled"] if item != name] + ([] if enabled else [name])
+        if name not in BUNDLED_PLUGINS or name in _OPT_IN_BUNDLED:
+            settings["enabled"] = [item for item in settings["enabled"] if item != name] + ([name] if enabled else [])
+        from xuloom.core.storage import atomic_json
+        atomic_json(path, {"enabled": settings["enabled"], "disabled": settings["disabled"]})
+        return default_plugin_names(home)
+    finally:
+        lease.close()
 
 
 def _entry_points():

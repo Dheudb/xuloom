@@ -101,6 +101,31 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result["session_id"], sid)
         self.assertIn("Analyze this sentence", json.dumps(self.requests[-1], ensure_ascii=False))
 
+    def test_context_status_cannot_replace_live_owners_plan(self):
+        import asyncio
+        from unittest.mock import patch
+        from xuloom.core.engine import QueryEngine
+
+        async def check():
+            config_dir = Path(self.env['XULOOM_CONFIG_DIR'])
+            with patch.dict(os.environ, self.env), patch.multiple('xuloom.core.config',
+                    CONFIG_DIR=config_dir, CONFIG_FILE=config_dir / 'config.json'):
+                async with QueryEngine(model='fixture', model_provider='openai', api_key='fixture',
+                        api_base_url=self.env['OPENAI_BASE_URL'], cwd=str(self.root),
+                        network_mode='direct', collaboration_mode='solo') as owner:
+                    owner.require_writer()
+                    owner.plan_manager.write_plan('Saved checkpoint plan')
+                    self.assertTrue(owner.persist_session_state())
+                    checkpoint = Path(owner.session_manager._session_path(owner.session_id))
+                    before = checkpoint.read_bytes()
+                    owner.plan_manager.write_plan('New plan still being edited')
+                    process, _, report = self.cli('context', 'status', '--session', owner.session_id)
+                    self.assertEqual(process.returncode, 0, process.stderr + str(report))
+                    self.assertEqual(owner.plan_manager.get_plan(), 'New plan still being edited')
+                    self.assertEqual(checkpoint.read_bytes(), before)
+                    self.assertEqual(self.requests, [])
+        asyncio.run(check())
+
     def test_context_cli_native_checkpoint_roundtrip_through_actual_sdk(self):
         self.mode = "responses"
         directory = self.root / "config"; directory.mkdir()

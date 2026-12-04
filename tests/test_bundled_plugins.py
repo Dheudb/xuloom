@@ -24,14 +24,22 @@ class BundledMediaPluginTests(unittest.IsolatedAsyncioTestCase):
         self.env = patch.dict(os.environ, {"XULOOM_DATA_DIR": str(self.root / "data"), "XULOOM_CONFIG_DIR": str(self.home / ".xuloom"), "HOME": str(self.home),
                                            "USERPROFILE": str(self.home)})
         self.env.start()
-
-    async def asyncTearDown(self):
-        self.env.stop()
-        self.temp.cleanup()
+        config_dir = Path(os.environ["XULOOM_CONFIG_DIR"])
+        self.config_path_patch = patch.multiple("xuloom.core.config", CONFIG_DIR=config_dir, CONFIG_FILE=config_dir / "config.json")
+        self.config_path_patch.start()
+        # Async bridge cleanups registered by tests run before environment teardown.
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(self.env.stop)
+        self.addCleanup(self.config_path_patch.stop)
 
     def engine(self, **changes):
         return QueryEngine(EngineConfig(model="m", model_provider="openai", api_base_url="http://127.0.0.1:9/v1",
                                         api_key="k", cwd=str(self.root / "work"), network_mode="direct").replace(**changes))
+
+    async def test_fixture_config_is_inside_temporary_home(self):
+        from xuloom.core import config
+        self.assertEqual(config.CONFIG_FILE, self.home / '.xuloom' / 'config.json')
+        self.assertEqual(config.CONFIG_DIR, self.home / '.xuloom')
 
     async def test_media_tool_comes_from_the_plugin_and_stays_latent(self):
         self.assertIn("media", BUNDLED_PLUGINS)

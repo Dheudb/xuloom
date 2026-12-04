@@ -133,6 +133,9 @@ class SessionMemoryManager:
                 return False
             self._initialized = True
 
+        # Compaction or pruning lowers the history size; start measuring new growth
+        # from that smaller context instead of waiting to exceed the old window.
+        self._tokens_at_last_extraction = min(self._tokens_at_last_extraction, estimated_tokens)
         token_growth = estimated_tokens - self._tokens_at_last_extraction
         has_met_token_threshold = token_growth >= self.config.minimum_tokens_between_update
         has_met_tool_threshold = self._tool_calls_since_update >= self.config.tool_calls_between_updates

@@ -119,7 +119,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace
         original = {"role": "user", "_uuid": "original", "content": "task"}
         trace = {"id": "same", "userMessageId": "original", "status": "cancelled", "steps": [], "files": [], "answer": "partial"}
-        engine = SimpleNamespace(messages=[original], turn_traces=[trace], goal=None, get_mode=Mock(return_value="plan"),
+        engine = SimpleNamespace(messages=[original], turn_traces=[trace], goal=None, has_active_turn=Mock(return_value=False), get_mode=Mock(return_value="plan"),
             tool_context={"subagent_tasks": SimpleNamespace(tasks={}), "command_sessions": SimpleNamespace(records={})})
         self.bridge.engine = engine
         self.bridge.ensure_engine = AsyncMock(return_value=engine)

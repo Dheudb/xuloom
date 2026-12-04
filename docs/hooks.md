@@ -39,9 +39,11 @@ engine.remove_hook(handle)
 
 回调接收载荷的副本，返回 `None`（只观察）或字典：`decision`、`reason`、`context`（作为系统提醒加入对话）、`updated_input`（仅 BeforeToolUse）。可用 `tools=[...]`、`modes=[...]` 过滤。
 
+`updated_input` 是完整替换，`{}` 表示明确清空参数，不回退到模型原参数；模板的 `input_patch` 则是局部合并。改写后继续进行工具参数校验和权限检查：缺少必填参数会拒绝执行，全为可选参数的工具可使用其默认值。
+
 `context` 的去向：`SessionStart`、`UserPromptSubmit`、`TurnEnd` 立即加入对话；`BeforeToolUse` 附在该工具结果前；`PostSampling` 记为采样后提醒；其余事件（`AfterToolUse`、`Stop`、`TurnError`、`PreCompact`、`PostCompact`、`SubagentStart`、`SubagentStop`）进入同一个队列，在本会话的下一次模型请求前加入，例如出错重试的那次请求。`SessionEnd` 的 `context` 不再使用。
 
-回调抛出异常时只记录异常类型，不中断任务；**BeforeToolUse 例外**：回调出错会拒绝这次工具调用，避免安全检查失效后工具照常执行。
+回调抛出异常时只记录异常类型，不中断任务；**BeforeToolUse 例外**：回调出错或返回无效结构时拒绝这次工具调用。该事件允许 `None`、空字典，或只含 `decision`、`reason`、`context`、`updated_input` 的字典；决定只能是 `allow` / `approve` / `continue` / `reject` / `deny`，参数改写必须为字典，原因与上下文必须为文本。未知字段或拼错决定不会被当作放行。`tools` 和 `modes` 必须是名称集合，不能传单个字符串。
 
 交互式 CLI 的只读审查回合保留 BeforeToolUse 的拒绝决定。审查期间忽略该事件的参数改写及附加上下文，暂停其他生命周期 Hook。BeforeToolUse 配置格式无效时，审查会拒绝对应的工具调用。
 
@@ -57,7 +59,8 @@ engine.remove_hook(handle)
 ```
 
 - 模板 hook：`content` 支持 `{字段名}` 占位；`behavior` 取该事件支持的决定。
-- 命令 hook：载荷以 JSON 从标准输入传入，工作目录为工作区。标准输出第一行若是 JSON，读取 `decision`、`reason`、`context`；退出码 2 表示 `block`。超时默认 120 秒。系统执行隔离开启时命令 hook 不执行。
+- `BeforeToolUse` 配置必须是规则对象列表，当前只支持模板（可观察、拒绝或改写参数）；可执行检查请用 Python 回调。配置为 `type: "command"` 会明确拒绝对应工具调用，不会假装已运行检查。模板 `behavior` 支持 `allow` / `approve` / `accept` / `continue` / `observe` 和 `reject` / `deny` / `block`；错误结构、未知行为和无效参数改写均拒绝执行，普通任务和只读审查一致。
+- 其他支持命令的生命周期事件：载荷以 JSON 从标准输入传入，工作目录为工作区。标准输出第一行若是 JSON，读取 `decision`、`reason`、`context`；退出码 2 表示 `block`。超时默认 120 秒。系统执行隔离开启时命令 hook 不执行。
 - `StopHook`、`PostSamplingHook` 等旧键继续有效，与新名称合并执行。
 
 `Stop` / `StopHook` 每个用户任务最多追加两次修正请求；第三次检查仍返回 `block` / `retry` 时，以 `stop_hook_blocked` 停止并保留已有回答和操作。不会把未通过的检查当作完成；后续新任务重新计数。

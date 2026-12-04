@@ -191,6 +191,7 @@ export type SessionView = InitialSession & {
   permissionMode: PermissionMode;
   persistedId?: string;
   busy: boolean;
+  stopping?: boolean;
   error: string;
   messages: HistoryItem[];
   contextCompacting?: boolean;

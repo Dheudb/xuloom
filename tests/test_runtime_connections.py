@@ -32,6 +32,9 @@ class RuntimeConnectionTests(unittest.IsolatedAsyncioTestCase):
             "XULOOM_NETWORK_MODE": "direct", "HTTP_PROXY": "", "HTTPS_PROXY": "", "ALL_PROXY": "", "NO_PROXY": "*",
         })
         self.env.start()
+        config_dir = Path(os.environ["XULOOM_CONFIG_DIR"])
+        self.config_path_patch = patch.multiple("xuloom.core.config", CONFIG_DIR=config_dir, CONFIG_FILE=config_dir / "config.json")
+        self.config_path_patch.start()
         self.tokens = patch.object(MemoryCompactor, "_resolve_token_encoder", return_value=None); self.tokens.start()
         owner = self
         class Handler(BaseHTTPRequestHandler):
@@ -66,7 +69,7 @@ class RuntimeConnectionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await asyncio.gather(*(engine.aclose() for engine in self.engines))
         await asyncio.to_thread(self.server.shutdown); self.server.server_close(); self.thread.join(timeout=5)
-        self.tokens.stop(); self.env.stop()
+        self.tokens.stop(); self.config_path_patch.stop(); self.env.stop()
         from tests.owned_cleanup import remove_fixture
         remove_fixture(self.root, 'xuloom connections ')
         self.temp.cleanup()

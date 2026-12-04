@@ -48,6 +48,12 @@ export function applyEvent(
 ): SessionView {
   if (event.session !== session.id) return session;
   switch (event.type) {
+    case "stop_state":
+      return { ...session, stopping: event.status !== "completed", busy: event.status !== "completed",
+        error: event.status === "failed" ? "停止清理失败，请再次点击停止重试。已有结果保留。" : event.status === "completed" ? "任务已停止，已收到的内容保留。" : "",
+        errorAction: event.status === "failed" ? "activity" : undefined,
+        logs: event.status === "failed" && event.message ? [...session.logs, event.message] : session.logs };
+
     case "user_input_queued":
       if (session.messages.some(message => message.id === event.input.id)) return session;
       return { ...session, pendingInputs: [...(session.pendingInputs || []).filter(item => item.id !== event.input.id), event.input] };
@@ -70,7 +76,7 @@ export function applyEvent(
     case "operation_started":
       return { ...session, busy: true, error: "" };
     case "operation_finished":
-      return { ...session, busy: false, interactions: [] };
+      return { ...session, busy: !!session.stopping, interactions: [] };
     case "operation_error":
       return { ...session, error: event.message };
     case "turn_restarted":
@@ -122,11 +128,11 @@ export function applyEvent(
       return { ...session, messages };
     }
     case "turn_finished":
-      return { ...session, busy: false, streamIndex: null, messages: finishTrace(session, "completed") };
+      return { ...session, busy: !!session.stopping, streamIndex: null, messages: finishTrace(session, "completed") };
     case "turn_cancelled":
       return {
         ...session,
-        busy: false,
+        busy: !!session.stopping,
         messages: finishTrace(session, "cancelled"),
         streamIndex: null,
         error: "任务已停止，已收到的内容保留。",
@@ -140,7 +146,8 @@ export function applyEvent(
         ...session,
         commands: event.type === "engine_exit" ? Object.fromEntries(Object.entries(session.commands || {}).map(([id, command]) => [id, { ...command, status: command.status === "running" ? "interrupted" : command.status }])) : session.commands,
         workers: event.type === "engine_exit" ? session.workers.map(worker => ["running", "queued"].includes(worker.status) ? { ...worker, status: "interrupted" } : worker) : session.workers,
-        busy: false,
+        busy: event.type !== "engine_exit" && !!session.stopping,
+        stopping: event.type !== "engine_exit" && session.stopping,
         streamIndex: null,
         messages: finishTrace(session, event.type === "engine_exit" ? "interrupted" : "error").filter((message, index) =>
           index !== session.streamIndex || !!message.text.trim() || !!message.trace?.steps.length || !!message.trace && message.trace.id !== "pending"),

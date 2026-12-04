@@ -223,3 +223,25 @@ test("settled turn traces survive final replacement and remain isolated per ques
   assert.deepEqual(session.messages[1].trace, trace);
   assert.deepEqual(session.messages[3].trace.steps, []);
 });
+
+test("stop cleanup keeps the stop control available after turn completion and failure", async () => {
+  const {createSession, beginTurn, applyEvent} = await state;
+  for (const type of ["turn_cancelled", "turn_finished", "turn_error", "operation_finished"]) {
+    let session = beginTurn(createSession(initial), "work");
+    const send = (type, extra = {}) => {session = applyEvent(session, {session:"one", type, ...extra});};
+    send("stop_state", {status:"running"});
+    send(type, {message:"partial failure"});
+    assert.equal(session.busy, true, type);
+    send("stop_state", {status:"failed", message:"backend stop failed"});
+    assert.equal(session.busy, true);
+    assert.equal(session.stopping, true);
+    send("stop_state", {status:"running"});
+    send("stop_state", {status:"completed"});
+    assert.equal(session.busy, false);
+    assert.equal(session.stopping, false);
+  }
+  let session = applyEvent(createSession(initial), {session:"one",type:"stop_state",status:"failed"});
+  session = applyEvent(session, {session:"one",type:"engine_exit",message:"closed"});
+  assert.equal(session.busy, false);
+  assert.equal(session.stopping, false);
+});

@@ -189,6 +189,86 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(client.chat.completions.create.await_count,1)
         finally: goals.CURRENT_BUDGET.reset(token)
 
+    async def test_host_validation_counts_against_time_budget(self):
+        self.create()
+        self.fixture([self.report(), "DONE"])
+        cancelled = asyncio.Event()
+        async def validate(goal):
+            self.engine.goal['budget']['seconds'] = self.engine.goal['elapsed_seconds'] + 0.1
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        result = await asyncio.wait_for(goals.run(self.engine, self.emit, validator=validate), 5)
+        self.assertEqual(result['status'], 'budget_exhausted')
+        self.assertTrue(cancelled.is_set())
+        self.assertGreaterEqual(result['elapsed_seconds'], result['budget']['seconds'])
+
+    async def test_cancelling_goal_during_validation_checkpoints_interruption(self):
+        self.create()
+        self.fixture([self.report(), "DONE"])
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+        async def validate(goal):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        task = asyncio.create_task(goals.run(self.engine, self.emit, validator=validate))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.assertTrue(cancelled.is_set())
+            saved = self.engine.session_manager.load_session_state(self.engine.session_id)
+            self.assertEqual(saved['metadata']['goal']['status'], 'interrupted')
+            self.assertIsNone(self.engine._goal_task)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_waiting_validator_stops_on_pause(self):
+        await self.check_validator_stop("pause")
+
+    async def test_waiting_validator_stops_on_cancel(self):
+        await self.check_validator_stop("cancel")
+
+    async def test_waiting_validator_stops_on_mailbox(self):
+        await self.check_validator_stop("mailbox")
+
+    async def test_waiting_validator_stops_on_abort(self):
+        await self.check_validator_stop("abort")
+
+    async def check_validator_stop(self, stop):
+        self.create()
+        self.fixture([self.report(), "DONE"])
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+        async def validate(goal):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        task = asyncio.create_task(goals.run(self.engine, self.emit, validator=validate))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            if stop == 'mailbox':
+                goals.request_control(self.root, self.engine.session_id, self.engine.goal['id'], 'pause')
+            elif stop == 'abort':
+                await self.engine.request_abort()
+            else:
+                await goals.control(self.engine, stop)
+            done, _ = await asyncio.wait({task}, timeout=2)
+            self.assertIn(task, done, 'Waiting validator ignored stop request')
+            result = await task
+            self.assertEqual(result['status'], {'cancel': 'cancelled', 'abort': 'interrupted'}.get(stop, 'paused'))
+            self.assertTrue(cancelled.is_set())
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            if self.engine.goal["status"] not in goals.TERMINAL:
+                await goals.control(self.engine, "cancel")
+
     async def test_pause_wins_a_race_with_host_acceptance(self):
         self.create()
         self.fixture([self.report(), "DONE"])

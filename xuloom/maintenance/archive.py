@@ -258,7 +258,7 @@ def diagnostic(root, output):
 def import_settings(root):
     """Explicitly import metadata/prices after restore; existing secrets always stay with their original route."""
     from xuloom.core.config import load_config, save_config, CONFIG_FILE
-    from xuloom.observability.cost import pricing_path, save_pricing_settings, load_pricing_settings, ModelPrice, load_cny_limit
+    from xuloom.observability.cost import pricing_path, _save_pricing_settings, load_pricing_snapshot, ModelPrice
     from xuloom.core.model_catalog import connections
     source = Path(root) / 'restored-settings.json'
     restored = json.loads(source.read_text(encoding='utf-8'))
@@ -295,13 +295,15 @@ def import_settings(root):
     lease = SessionLock(CONFIG_FILE.parent, 'config-writer')
     lease.acquire()
     previous = {}
+    pricing_lease = SessionLock(pricing_path().resolve().parent, 'pricing-writer')
     try:
+        pricing_lease.acquire()
         for path in (CONFIG_FILE, pricing_path()):
             previous[path] = path.read_bytes() if path.exists() else None
             if path.exists():
                 shutil.copy2(path, rollback / path.name)
         cfg = merge(load_config())
-        prices, cap = load_pricing_settings()
+        prices, cap, cny_cap = load_pricing_snapshot()
         values = {k: asdict(v) for k, v in prices.items()}
         for key, value in restored_prices.items():
             if key.startswith('@') and '/' in key:
@@ -309,8 +311,7 @@ def import_settings(root):
                 key = '@' + mapping.get(connection, connection) + '/' + model
             values.setdefault(key, value)
         save_config(cfg)
-        cny_cap = load_cny_limit()
-        save_pricing_settings(values, cap, max_cost_cny=(cny_cap if cny_cap is not None else restored.get("pricing", {}).get("max_cost_cny")))
+        _save_pricing_settings(values, cap, max_cost_cny=(cny_cap if cny_cap is not None else restored.get("pricing", {}).get("max_cost_cny")))
         os.replace(source, source.with_suffix('.imported.json'))
     except BaseException:
         from xuloom.core.storage import atomic_bytes
@@ -321,5 +322,6 @@ def import_settings(root):
                 atomic_bytes(path, data)
         raise
     finally:
+        pricing_lease.close()
         lease.close()
     return {'connections': len(saved['model_connections']), 'rollback': str(rollback)}

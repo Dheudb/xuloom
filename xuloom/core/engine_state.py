@@ -50,6 +50,7 @@ class EngineState:
     POST_COMPACT_TOKEN_BUDGET: Any
     SIBLING_CANCEL_TOOLS: Any
     _ERROR_ATTACHMENT_MARKERS: Any
+    _abort_task: Any
     _api_key: Any
     _close_task: Any
     _compact_boundary_index: Any
@@ -60,6 +61,7 @@ class EngineState:
     _owns_observability: Any
     _pending_hook_context: Any
     _retired_model_clients: Any
+    _stream_cleanup_active: Any
     _thinking_config_explicit: Any
     _tool_result_budget_chars: Any
     abort_event: Any
@@ -72,6 +74,7 @@ class EngineState:
     agent_id: Any
     agent_role: Any
     api_base_url: Any
+    applied_user_inputs: Any
     artifact_tracker: ArtifactTracker
     attachment_collector: AttachmentCollector
     auto_commit_manager: AutoCommitManager
@@ -151,6 +154,8 @@ class EngineState:
     verification_manager: VerificationManager
 
     if TYPE_CHECKING:
+        async def _abort_owned_work(self) -> bool:
+            ...
         async def _abort_turn(self) -> bool:
             ...
         def _append_hook_messages(self, event: str, outputs: list):

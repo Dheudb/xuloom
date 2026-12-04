@@ -179,13 +179,16 @@ function send(id, payload) {
   if (payload.type === "browser_capture_cancel") { browserCaptures.cancel(id, payload.requestId); return; }
   if (payload.type === "engine_exit") browserCaptures.cancel(id);
   if (source?.remote && payload.type === "engine_exit") {
-    source.busy = false; source.disconnected = true;
+    source.busy = false; source.stopping = false; source.disconnected = true;
     for (const [key, status] of source.workers) if (["running", "queued"].includes(status)) source.workers.set(key, "interrupted");
     for (const [key, status] of source.commands || []) if (status === "running") source.commands.set(key, "interrupted");
     void source.transport.close().catch(error => settingsFailure(error, "SSH 连接关闭未确认："));
   }
+  if (source && payload.type === "stop_state") {
+    source.stopping = payload.status !== "completed"; source.busy = source.stopping;
+  }
   if (source && ["managed_turn_started", "operation_started"].includes(payload.type)) source.busy = true;
-  if (source && ["turn_finished", "operation_finished"].includes(payload.type)) source.busy = false;
+  if (source && ["turn_finished", "operation_finished"].includes(payload.type)) source.busy = !!source.stopping;
   if (source && payload.type === "subagent_status") source.workers.set(payload.agent.agent_id, payload.agent.status);
   if (source && payload.type === "command_status") {
     source.commands ||= new Map();
@@ -849,7 +852,7 @@ async function invoke(method, params) {
     if (running(source) || source.attachmentImport) throw new Error("请等待当前任务结束后压缩上下文");
     source.busy = true;
     try { return await source.transport.request(method, payload); }
-    finally { source.busy = false; }
+    finally { source.busy = !!source.stopping; }
   }
   if (method === "prompt" || method === "prompt.resume" || plugin?.operation) {
     if (source.busy || source.attachmentImport) throw new Error("此会话已有运行中的任务或附件正在添加");
@@ -862,7 +865,7 @@ async function invoke(method, params) {
       broadcastCatalog();
       return result;
     }
-    catch (error) { source.busy = false; throw error; }
+    catch (error) { source.busy = !!source.stopping; throw error; }
   }
   return source.transport.request(method, payload);
 }

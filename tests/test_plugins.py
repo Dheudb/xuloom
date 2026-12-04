@@ -45,6 +45,9 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.env = patch.dict(os.environ, {"XULOOM_DATA_DIR": str(self.root / "data"), "XULOOM_CONFIG_DIR": str(self.home / ".xuloom"), "HOME": str(self.home),
                                            "USERPROFILE": str(self.home)})
         self.env.start()
+        config_dir = Path(os.environ["XULOOM_CONFIG_DIR"])
+        self.config_path_patch = patch.multiple("xuloom.core.config", CONFIG_DIR=config_dir, CONFIG_FILE=config_dir / "config.json")
+        self.config_path_patch.start()
         FakeOllama.script, FakeOllama.requests = [], []
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -56,7 +59,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         if get_adapter("ollama") is not None:
             unregister_adapter("ollama")
         sys.modules.pop("xuloom_plugin_ollama_native", None)
-        self.env.stop()
+        self.config_path_patch.stop(); self.env.stop()
         self.temp.cleanup()
 
     def install_example(self, enable=True):

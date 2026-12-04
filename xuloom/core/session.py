@@ -20,6 +20,7 @@ class SessionManager:
         self.last_save_ok = True
         self._writers = {}
         self._versions = {}
+        self._deleted_sessions = set()
         self.lock_directory = Path(self.session_dir) / ".locks" if session_dir is not None else data_directory() / "session-locks"
         self.central = session_dir is None
 
@@ -31,6 +32,8 @@ class SessionManager:
 
     def acquire_writer(self, session_id):
         session_id = session_identity(session_id)
+        if session_id in self._deleted_sessions:
+            raise SessionConflictError("This owner deleted the session; create a new engine before executing or saving.")
         created = session_id not in self._writers
         if session_id not in self._writers:
             lock = SessionLock(self.lock_directory, session_id)
@@ -258,6 +261,8 @@ class SessionManager:
 
     def delete_session(self, session_id: str) -> bool:
         session_id = session_identity(session_id)
+        if session_id in self._deleted_sessions:
+            return False
         owned = self.owns_writer(session_id)
         self.acquire_writer(session_id)
         try:
@@ -274,7 +279,12 @@ class SessionManager:
             self._versions.pop(path, None)
             return found
         finally:
-            if not owned:
+            # Deletion retires this owner's in-memory history, even if later resource cleanup fails.
+            # Otherwise engine.aclose() could recreate the checkpoint that the user just removed.
+            if not IOPath(self._session_path(session_id)).exists():
+                self._deleted_sessions.add(session_id)
+                self.release_writer(session_id)
+            elif not owned:
                 self.release_writer(session_id)
 
     def _cleanup_subagents_for_session(self, session_id: str):

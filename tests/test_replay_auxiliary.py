@@ -31,12 +31,16 @@ class Fixture(unittest.IsolatedAsyncioTestCase):
 
     async def scenario(self, engine):
         """Several long turns, a compaction, then one more question."""
-        answers = []
-        for index in range(6):
-            answers.append((await engine.run(f"question {index} " + "q" * 3000, **QUIET)).text)
-        await engine._apply_layered_compaction_if_needed(lambda *_: None, force=True)
-        answers.append((await engine.run("final question", **QUIET)).text)
-        return answers
+        # This cassette specifies turns and compaction only. Background memory
+        # has its own lifecycle/replay tests and must not consume this script.
+        with (patch.object(engine.session_memory_manager, "should_extract", return_value=False),
+              patch.object(engine.memory_extractor, "should_extract", return_value=False)):
+            answers = []
+            for index in range(6):
+                answers.append((await engine.run(f"question {index} " + "q" * 3000, **QUIET)).text)
+            await engine._apply_layered_compaction_if_needed(lambda *_: None, force=True)
+            answers.append((await engine.run("final question", **QUIET)).text)
+            return answers
 
     def live_script(self):
         script = [model_response(text=f"answer {index} " + "a" * 3000, input_tokens=10, output_tokens=10) for index in range(6)]

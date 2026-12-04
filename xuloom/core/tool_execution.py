@@ -71,6 +71,13 @@ def restore_tool_activity(engine, metadata):
             json.dumps({"saved_results": unlinked, "uncertain_operations": uncertain}, ensure_ascii=False), is_meta=True, origin="tool_recovery"))
 
 
+def _stop_pending(engine):
+    cleanup = getattr(engine, "_abort_task", None)
+    turn = engine.active_run_task
+    return (cleanup is not None and (not cleanup.done() or cleanup.cancelled() or cleanup.exception() is not None)
+            or engine.abort_event.is_set() and turn is not None and not turn.done())
+
+
 async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int = 0, event_callback=None, result_callback=None):
     from xuloom.core.session_lock import SessionBusyError, SessionConflictError
     try:
@@ -130,7 +137,7 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
             for index, content in enumerate(before_tool_decision.outputs, start=1)
         )
         before_tool_prefix += "\n\n"
-    tool_inputs = copy.deepcopy(before_tool_decision.updated_input or tool_inputs)
+    tool_inputs = copy.deepcopy(before_tool_decision.updated_input)
     if before_tool_decision.behavior != "reject" and self.hook_manager.has_callbacks("BeforeToolUse"):
         # Python hooks fail closed: an exception rejects the call instead of running it unchecked.
         hooked = await self.hook_manager.run_callbacks("BeforeToolUse", self._hook_payload(
@@ -278,6 +285,10 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
                     artifact_dir=str(artifact_directory(self.session_cwd) / self.session_id),
                     spill_recorder=spill_recorder,
                 )
+            elif _stop_pending(self):
+                res_text = serialize_tool_result(build_tool_result(ok=False, is_error=True,
+                    content="Tool cancelled before execution; no operation was started.",
+                    metadata={"executed": False, "code": "cancelled"}))
             elif pending(self):
                 res_text = serialize_tool_result(build_tool_result(ok=False, is_error=True,
                     content=deferred_result(tool_id)['content'], metadata={'executed':False,'code':'user_input_pending'}))

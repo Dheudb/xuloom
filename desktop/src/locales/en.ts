@@ -1895,4 +1895,6 @@ export const english: Record<string, string> = {
   "，与 CLI 共用；已打开的本机会话从下一次请求开始使用。": ", shared with the CLI; open local conversations use it from their next request.",
   "；已收到": "; received",
   "；需要对应 CLI、账户和 API 权限。": "; needs the matching CLI, account and API access.",
+  "停止清理失败，请再次点击停止重试。已有结果保留。": "Stop cleanup failed. Click Stop again to retry. Existing results are preserved.",
+  "停止清理尚未完成，可再次点击停止重试": "Stop cleanup is not complete. Click Stop again to retry.",
 };

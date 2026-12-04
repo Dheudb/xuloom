@@ -261,12 +261,12 @@ export default function WorkbenchComposer({
             placeholder={
               active?.controlledExecution
                 ? t("子代理历史 · 请返回主会话继续执行")
-                : active?.busy && active.steering
+                : active?.busy && active.steering && !active.stopping
                   ? t("补充要求，将在当前步骤结束后送达…")
                   : undefined
             }
             allowSkills={!active?.busy}
-            disabled={opening || !active || (active.busy && !active.steering) || !!active.controlledExecution}
+            disabled={opening || !active || (active.busy && (!active.steering || active.stopping)) || !!active.controlledExecution}
             inputRef={inputRef}
             update={update}
             send={send}
@@ -394,7 +394,7 @@ export default function WorkbenchComposer({
                 {active.loaded.length} Skills
               </span>
             ) : null}
-            {active?.busy && active.steering && !!active.draft.trim() && (
+            {active?.busy && active.steering && !active.stopping && !!active.draft.trim() && (
               <button
                 className="send-button"
                 aria-label={t("追加指令")}
@@ -406,7 +406,7 @@ export default function WorkbenchComposer({
               </button>
             )}
             {active?.busy ? (
-              <button className="send-button stop" aria-label={t("停止任务")} onClick={() => invoke("stop").catch(onError)}>
+              <button className="send-button stop" title={active.stopping ? t("停止清理尚未完成，可再次点击停止重试") : t("停止任务")} aria-label={t("停止任务")} onClick={() => invoke("stop").catch(onError)}>
                 <Square size={15} fill="currentColor" />
               </button>
             ) : (

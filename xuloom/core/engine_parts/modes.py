@@ -11,9 +11,8 @@ class ModesMixin(EngineState):
         if mode not in edition_profile(self.config.edition)["collaborationModes"]:
             raise ValueError("This collaboration mode is not available in " + edition_profile(self.config.edition)["name"])
         from xuloom.agents.collaboration import policy, new_run
-        active = getattr(self, "active_run_task", None)
         workers = self.tool_context.get("subagent_tasks")
-        if (active and not active.done()) or (workers and any(not task.done() for task in workers.tasks.values())):
+        if self.has_active_turn() or (workers and any(not task.done() for task in workers.tasks.values())):
             raise ValueError("请先停止或等待当前任务，再切换协作档位")
         profile = policy(mode, self.tool_context["skill_registry"].settings(), edition=self.config.edition)
         if persist:

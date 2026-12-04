@@ -40,12 +40,15 @@ class AdapterFixture(unittest.IsolatedAsyncioTestCase):
         self.env = patch.dict(os.environ, {"XULOOM_DATA_DIR": str(self.root / "data"), "XULOOM_CONFIG_DIR": str(self.root / "home" / ".xuloom"), "HOME": str(self.root / "home"),
                                            "USERPROFILE": str(self.root / "home")})
         self.env.start()
+        config_dir = Path(os.environ["XULOOM_CONFIG_DIR"])
+        self.config_path_patch = patch.multiple("xuloom.core.config", CONFIG_DIR=config_dir, CONFIG_FILE=config_dir / "config.json")
+        self.config_path_patch.start()
         self.adapter = ScriptedAdapter()
         register_adapter(self.adapter, replace=True)
 
     async def asyncTearDown(self):
         unregister_adapter(self.adapter.name)
-        self.env.stop()
+        self.config_path_patch.stop(); self.env.stop()
         self.temp.cleanup()
 
     def engine(self, **changes):

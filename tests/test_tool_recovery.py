@@ -57,6 +57,9 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             "USERPROFILE": str(self.root / "home"), "HOME": str(self.root / "home"),
             "OPENAI_API_KEY": "fixture", "XULOOM_MODEL_PROVIDER": "openai"})
         self.env.start()
+        config_dir = Path(os.environ["XULOOM_CONFIG_DIR"])
+        self.config_path_patch = patch.multiple("xuloom.core.config", CONFIG_DIR=config_dir, CONFIG_FILE=config_dir / "config.json")
+        self.config_path_patch.start()
         self.tokens = patch.object(MemoryCompactor, "_resolve_token_encoder", return_value=None)
         self.tokens.start()
         self.engine = QueryEngine(model="fixture", model_provider="openai", cwd=str(self.root))
@@ -76,7 +79,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.compactor.client.close()
         self.engine.session_manager.release_writer()
         self.tokens.stop()
-        self.env.stop()
+        self.config_path_patch.stop(); self.env.stop()
         self.temp.cleanup()
 
     def fixture(self, completions):

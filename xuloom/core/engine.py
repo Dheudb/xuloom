@@ -198,14 +198,10 @@ class QueryEngine(
     def _init_observability(self, config: EngineConfig):
         """Tracer (config + environment exporters) and cost meter (prices + task cap)."""
         from xuloom.observability import CostMeter, Tracer, environment_exporters
-        from xuloom.observability.cost import load_pricing_settings, load_cny_limit
+        from xuloom.observability.cost import load_pricing_snapshot
+        # A damaged file may contain a saved spending cap: never turn it into unlimited execution.
+        prices, file_cap, cny_cap = load_pricing_snapshot()
         self.tracer = Tracer(tuple(config.trace_exporters) + tuple(environment_exporters()))
-        try:
-            prices, file_cap = load_pricing_settings()
-            cny_cap = load_cny_limit()
-        except ValueError as error:
-            _engine_logger.warning("Model prices were not loaded: %s", error)
-            prices, file_cap, cny_cap = {}, None, None
         prices.update(config.model_prices or {})
         # EngineConfig / XULOOM_MAX_COST_USD win over the cap saved in pricing.json (desktop settings).
         self.cost_meter = CostMeter(prices, limit_usd=config.max_cost_usd if config.max_cost_usd is not None else file_cap,
@@ -339,6 +335,7 @@ class QueryEngine(
         self.goal = None
         self.scheduled_deliveries = {}
         self.user_inbox = []
+        self.applied_user_inputs = {}
         self.user_input_event = asyncio.Event()
         self.loop_transition_history = []
         self.token_usage_history = []
@@ -672,13 +669,23 @@ class QueryEngine(
         return bool(self.model_provider and self.primary_model)
 
     def has_active_turn(self) -> bool:
-        return bool(getattr(self, "_context_compacting", False)) or self.active_run_task is not None and not self.active_run_task.done()
+        abort_task = getattr(self, "_abort_task", None)
+        return (bool(getattr(self, "_context_compacting", False)) or bool(getattr(self, "_stream_cleanup_active", False))
+                or abort_task is not None and (not abort_task.done() or abort_task.cancelled() or abort_task.exception() is not None)
+                or self.active_run_task is not None and not self.active_run_task.done())
 
     def queue_input(self, text: str, request_id=None):
         from xuloom.core.steering import enqueue
         return enqueue(self, text, request_id)
 
     async def request_abort(self) -> bool:
+        task = getattr(self, "_abort_task", None)
+        if task is None or task.done():
+            task = self._abort_task = asyncio.create_task(self._abort_owned_work())
+        # Stop belongs to the engine, not to whichever UI/RPC caller waits for it.
+        return await asyncio.shield(task)
+
+    async def _abort_owned_work(self) -> bool:
         commands = self.tool_context["command_sessions"]
         owner = self.agent_id if self.agent_depth else None
         had_commands = commands.has_active(owner)
@@ -697,7 +704,8 @@ class QueryEngine(
         if workers:
             await workers.close()
         await self.shell_task_manager.close(owner=self.agent_id if self.agent_depth else None)
-        if not self.has_active_turn():
+        if (not getattr(self, "_context_compacting", False) and not getattr(self, "_stream_cleanup_active", False)
+                and (self.active_run_task is None or self.active_run_task.done())):
             return had_workers
 
         self.abort_event.set()
@@ -714,13 +722,13 @@ class QueryEngine(
         if self.active_run_task is None or self.active_run_task.done():
             return True
 
-        try:
-            await asyncio.wait_for(asyncio.shield(self.active_run_task), timeout=1.5)
-        except asyncio.TimeoutError:
-            self.active_run_task.cancel()
-            await asyncio.gather(self.active_run_task, return_exceptions=True)
-        except Exception:
-            pass
+        task = self.active_run_task
+        # Cancellation of the owned turn is an expected stop outcome, not a
+        # cancellation of this cleanup owner. The turn may clear its pointer.
+        done, _ = await asyncio.wait({task}, timeout=1.5)
+        if not done:
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
         return True
             
@@ -882,13 +890,24 @@ class QueryEngine(
             result = await task
             yield {"type": "final", "text": result.text, "result": result.to_dict()}
         finally:
-            if not task.done():
-                self.abort_event.set()
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-                await self.tool_context["subagent_tasks"].close()
-            if task.cancelled():
-                finish_run(self, "Event consumer cancelled execution; completed effects and uncertain tool receipts are retained.", "cancelled")
-            self.active_run_task = None
-            self.active_stream = None
-            self.active_streaming_tool_entries = []
+            # A consumer may close an old final stream after a newer turn starts.
+            # Only the stream that still owns the engine may clear its live state.
+            owns_turn = self.active_run_task is task
+            if owns_turn:
+                self._stream_cleanup_active = True
+            try:
+                if not task.done():
+                    if owns_turn:
+                        self.abort_event.set()
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    if owns_turn:
+                        await self.tool_context["subagent_tasks"].close()
+                if owns_turn and task.cancelled():
+                    finish_run(self, "Event consumer cancelled execution; completed effects and uncertain tool receipts are retained.", "cancelled")
+            finally:
+                if owns_turn:
+                    self.active_run_task = None
+                    self.active_stream = None
+                    self.active_streaming_tool_entries = []
+                    self._stream_cleanup_active = False
