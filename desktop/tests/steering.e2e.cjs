@@ -26,7 +26,7 @@ async function launch(){
 }
 const input=()=>page.getByRole('textbox',{name:'任务输入',exact:true});
 async function send(value){await input().fill(value);await page.getByRole('button',{name:'发送任务',exact:true}).click();}
-async function append(value){await input().fill(value);await page.getByRole('button',{name:'追加指令',exact:true}).click();}
+async function append(value){await input().fill(value);assert.equal(await page.locator('.composer .send-button').count(),1,'Running draft must have only one primary action');assert(await page.getByRole('button',{name:'停止任务',exact:true}).isEnabled(),'Stop stays accessible while composing');await page.getByRole('button',{name:'追加指令',exact:true}).click();}
 (async()=>{try{
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  fs.writeFileSync(path.join(config,'config.json'),JSON.stringify({model_provider:'openai',openai_model:'fixture',openai_api_key:'fixture',openai_base_url:`http://127.0.0.1:${server.address().port}/v1`}));

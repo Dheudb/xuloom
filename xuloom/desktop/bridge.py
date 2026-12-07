@@ -467,7 +467,7 @@ class DesktopBridge:
                 if event.get("type") == "final" and not event.get("result", {}).get("ok", False):
                     from xuloom.core.run_result import failure_help
                     receipt = event.get("result", {})
-                    help = failure_help(receipt.get("reason", "unknown"))
+                    help = failure_help(receipt.get("reason", "unknown"), receipt.get("diagnostic"))
                     self.emit({"type": "turn_error", "message": re.sub(r"\[/?bold red\]", "", event["text"]) + " " + help["message"], "result": receipt, "help": help})
                     continue
                 self.emit(event)

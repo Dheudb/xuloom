@@ -19,6 +19,7 @@ from xuloom.features.workspace_files import git_changes, git_file_diff, git_stat
 async def dispatch_workspace_rpc(bridge, method: str, params: dict):
     """Handle session/workspace/goal/schedule/mode RPCs; return (True, result) or (False, None)."""
     from xuloom.desktop import bridge as _bridge_mod
+    preview_cwd = (params.get("_preview_root") or bridge.cwd) if method.startswith("files.") else None
 
     if method in {"context.get", "context.compact"}:
         from xuloom.context.compaction import status
@@ -446,7 +447,7 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
         from xuloom.features.document_preview import inspect
         return True, await asyncio.to_thread(
             inspect,
-            bridge.cwd,
+            preview_cwd,
             params.get("path"),
             bridge.file_changes,
             metadata=method == "files.documentInfo",
@@ -456,19 +457,19 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
             width=params.get("width", 1200),
         )
     if method == "files.read":
-        return True, preview_file(bridge.cwd, params.get("path"), bridge.file_changes)
+        return True, preview_file(preview_cwd, params.get("path"), bridge.file_changes)
     if method == "files.reference":
         from xuloom.features.workspace_files import inspect_reference
-        return True, inspect_reference(bridge.cwd, params.get("path"), bridge.file_changes, params.get("basePath"))
+        return True, inspect_reference(preview_cwd, params.get("path"), bridge.file_changes, params.get("basePath"))
     if method in {"files.htmlInfo", "files.htmlChunk"}:
         from xuloom.features import html_preview
         if method == "files.htmlInfo":
             return True, await asyncio.to_thread(
-                html_preview.info, bridge.cwd, params.get("path"), bridge.file_changes, params.get("asset")
+                html_preview.info, preview_cwd, params.get("path"), bridge.file_changes, params.get("asset")
             )
         return True, await asyncio.to_thread(
             html_preview.read,
-            bridge.cwd,
+            preview_cwd,
             params.get("path"),
             bridge.file_changes,
             params.get("asset"),
@@ -479,10 +480,10 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
     if method in {"files.mediaInfo", "files.mediaChunk"}:
         from xuloom.features import media_preview as preview
         if method == "files.mediaInfo":
-            return True, await asyncio.to_thread(preview.info, bridge.cwd, params.get("path"), bridge.file_changes)
+            return True, await asyncio.to_thread(preview.info, preview_cwd, params.get("path"), bridge.file_changes)
         return True, await asyncio.to_thread(
             preview.read,
-            bridge.cwd,
+            preview_cwd,
             params.get("path"),
             bridge.file_changes,
             params.get("version"),
@@ -524,7 +525,7 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
         )
     if method == "files.image":
         return True, await asyncio.to_thread(
-            preview_image_file, bridge.cwd, params.get("path"), bridge.file_changes, params.get("basePath")
+            preview_image_file, preview_cwd, params.get("path"), bridge.file_changes, params.get("basePath")
         )
     if method == "media.read":
         from xuloom.context.tool_media import image_preview
@@ -541,7 +542,7 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
         engine = await bridge.ensure_engine(write=True)
         return True, await engine.undo_file(params.get("revisionId"))
     if method == "files.list":
-        return True, list_directory(bridge.cwd, params.get("path", ""))
+        return True, list_directory(preview_cwd, params.get("path", ""))
     if method == "git.status":
         return True, await git_status(bridge.cwd)
     if method == "files.gitDiff":

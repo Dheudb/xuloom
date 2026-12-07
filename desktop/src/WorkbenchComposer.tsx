@@ -96,11 +96,13 @@ export default function WorkbenchComposer({
   send,
   editLastPrompt,
 }: WorkbenchComposerProps) {
+  const canAppend = !!(active?.busy && active.steering && !active.stopping && active.draft.trim());
   return (
     <div className="composer-area">
-      {active?.error && (!paused || active.error !== "任务已停止，已收到的内容保留。") && (
+      {active && (active.disconnected || active.error && (!paused || active.error !== "任务已停止，已收到的内容保留。")) && (
         <div className="session-error" role="alert">
-          {tServer(active.error)}
+          {active.disconnected ? t("会话引擎已断开。请重新连接；已有结果保留，不会自动重放任务。") : tServer(active.error || "")}
+          {active.disconnected && <button disabled={opening} onClick={() => void invoke("session.select", { id: active.id }).catch(onError)}>{t("重新连接")}</button>}
           {active.errorAction && (
             <button
               onClick={() => {
@@ -394,7 +396,7 @@ export default function WorkbenchComposer({
                 {active.loaded.length} Skills
               </span>
             ) : null}
-            {active?.busy && active.steering && !active.stopping && !!active.draft.trim() && (
+            {canAppend && (
               <button
                 className="send-button"
                 aria-label={t("追加指令")}
@@ -405,7 +407,7 @@ export default function WorkbenchComposer({
                 <ArrowUp size={19} />
               </button>
             )}
-            {active?.busy ? (
+            {active?.busy ? !canAppend && (
               <button className="send-button stop" title={active.stopping ? t("停止清理尚未完成，可再次点击停止重试") : t("停止任务")} aria-label={t("停止任务")} onClick={() => invoke("stop").catch(onError)}>
                 <Square size={15} fill="currentColor" />
               </button>
@@ -420,6 +422,7 @@ export default function WorkbenchComposer({
                   modelChanging ||
                   permissionChanging ||
                   collaborationChanging ||
+                  !!active?.disconnected ||
                   !!active?.controlledExecution ||
                   !!active?.contextCompacting ||
                   !!active?.attachments.some((item) => item.available === false) ||
@@ -449,6 +452,9 @@ export default function WorkbenchComposer({
               value: active?.capabilities.agents.filter((agent) => agent.valid && !agent.shadowed).length || 0,
             })}
           </span>
+          {canAppend && <button className="text-button" aria-label={t("停止任务")} onClick={() => invoke("stop").catch(onError)}>
+            <Square size={12} />{t("停止任务")}
+          </button>}
           <span className="shortcut-hint">{t("Enter 发送 · Shift Enter 换行")}</span>
         </span>
       </div>

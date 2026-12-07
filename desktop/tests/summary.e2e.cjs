@@ -6,12 +6,12 @@ const root = path.resolve(__dirname, ".."), fixture = fs.mkdtempSync(path.join(o
 const data = path.join(fixture, "data"), config = path.join(fixture, "config"), work = path.join(fixture, "work");
 for (const dir of [data, config, work]) fs.mkdirSync(dir);
 atomicJSON(path.join(data, "workbench.json"), { projects: [], activeConversation: null, defaultDirectory: work });
-let app, page, sequence = 0, base;
+let app, page, sequence = 0, base, releaseSource;
 const errors = [];
 const server = http.createServer((req, res) => {
   if (req.method === "GET") {
     res.writeHead(200, { "Content-Type": "text/html" });
-    res.end('<html><head><title>Receipt-backed reference</title></head><body>Evidence. https://page-body.invalid/not-a-source</body></html>'); return;
+    releaseSource = () => res.end('<html><head><title>Receipt-backed reference</title></head><body>Evidence. https://page-body.invalid/not-a-source</body></html>'); return;
   }
   let raw = ""; req.on("data", chunk => raw += chunk);
   req.on("end", () => {
@@ -52,7 +52,16 @@ async function main() {
     await open(); await menu().getByText("本轮尚无输出文件或联网来源。", { exact: true }).waitFor();
     await page.keyboard.press("Escape"); await menu().waitFor({ state: "detached" });
     await page.getByLabel("访问权限", { exact: true }).selectOption("full"); await page.waitForFunction(() => !document.querySelector('.permission-picker').disabled);
-    await send("SUMMARY_FIRST", "SUMMARY_DONE. Sources: https://assistant-only.invalid/not-evidence");
+    await page.getByRole("textbox", { name: "任务输入" }).fill("SUMMARY_FIRST");
+    await page.getByRole("button", { name: "发送任务", exact: true }).click();
+    for (let attempt = 0; !releaseSource && attempt < 200; attempt++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert(releaseSource, "The write completed and the next tool is waiting");
+    await page.waitForFunction(() => document.querySelector('[data-turn-status="running"]'));
+    assert.equal(await page.locator('.message .file-changes').count(), 0, "Running turn must not show a finished-file summary");
+    releaseSource();
+    await page.getByText("SUMMARY_DONE. Sources: https://assistant-only.invalid/not-evidence", { exact: true }).waitFor();
+    await page.waitForFunction(() => !document.querySelector('.send-button.stop'));
+    assert.equal(await page.locator('.message .file-changes').count(), 1, "Finished turn retains its file summary");
     await open(); await menu().getByRole("button", { name: "summary-output.md", exact: true }).waitFor();
     const source = menu().getByRole("link", { name: /Receipt-backed reference/ }); await source.waitFor();
     assert.equal(await source.getAttribute("href"), base + "/source");

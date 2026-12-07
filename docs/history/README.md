@@ -2,6 +2,12 @@
 
 这里的数字、测试环境和结论只对应各自日期/提交/构建；不能用作当前版本的通过保证。旧文件保留原链接，当前能力与实际构建记录从[当前能力表](../current-capabilities.md)进入。
 
+- [模型错误诊断与文件引用（2026-12-04）](model-errors-file-preview-2026-12-04.md)
+
+- [引擎断开恢复（2026-12-04）](engine-reconnect-validation-2026-12-04.md)
+
+- [运行中界面修复（2026-12-04）](running-ui-validation-2026-12-04.md)
+
 - [参数清空与工具权限检查复核（2026-12-03）](hook-input-permission-audit-2026-12-03.md)
 
 - [最后两轮 Hook 执行边界复核（2026-12-03）](hook-boundaries-audit-2026-12-03.md)

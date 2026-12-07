@@ -89,7 +89,7 @@ export default function App() {
   const [attachmentPreview, setAttachmentPreview] = useState<{ name: string; source: string }>();
   const dragDepth = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
-  const [filePreview, setFilePreview] = useState<{ path: string; change?: FileChange; initialView: "diff" | "content"; line?: number; column?: number; directory?: boolean; ownerId?: string }>();
+  const [filePreview, setFilePreview] = useState<{ path: string; change?: FileChange; initialView: "diff" | "content"; line?: number; column?: number; directory?: boolean; referenceError?: string; ownerId?: string }>();
   const input = useRef<HTMLTextAreaElement>(null);
   const navigation = useRef(0);
   const turnOutcomes = useRef(new Map<string, TurnOutcome>());
@@ -163,7 +163,11 @@ export default function App() {
       }
       if (event.session) notifyOnFinish(turnOutcomes.current, event);
       if (event.type === "session_loaded") {
-        setSessions(previous => previous.some(session => session.id === event.initial.id) ? previous : [...previous, createSession(event.initial)]);
+        setSessions(previous => previous.some(session => session.id === event.initial.id)
+          ? previous.map(session => session.id === event.initial.id && session.disconnected
+            ? { ...createSession(event.initial), draft: session.draft, editingId: session.editingId,
+                attachments: session.attachments, logs: session.logs, disconnected: false } : session)
+          : [...previous, createSession(event.initial)]);
         return;
       }
       if (event.type === "settings_error") {
@@ -218,7 +222,15 @@ export default function App() {
     let owner = active.id;
     if (remoteUrl) { const loaded = await workspaceAction("chat.open", { url: remoteUrl }); if (!loaded) return; owner = loaded.activeId || loaded.existingId || loaded.id; }
     if (intent !== navigation.current) return;
-    const info = await window.xuloom.invoke("files.reference", { session: owner, path: target.path, basePath: target.basePath }).catch(error => { if (remoteUrl) onError(error); throw error; });
+    setSideOpen(false);
+    setPanelOpen(true);
+    let info;
+    try { info = await window.xuloom.invoke("files.reference", { session: owner, path: target.path, basePath: target.basePath }); }
+    catch (error) {
+      if (intent === navigation.current) setFilePreview({path: target.path, initialView: "content", ownerId: owner,
+        referenceError: String(error).replace(/^Error: Error invoking remote method '[^']+': Error: /, "")});
+      throw error;
+    }
     if (intent !== navigation.current) return;
     setFilePreview({ path: info.path, initialView: "content", directory: info.directory, line: target.line, column: target.column, ownerId: owner });
     setPanelOpen(true);
@@ -362,7 +374,7 @@ export default function App() {
     else if (name === "settings") void openSettings();
   }
   async function resume() {
-    if (!resumeAvailable || !active || opening || importing || modelChanging || permissionChanging || collaborationChanging) return;
+    if (!resumeAvailable || !active || active.disconnected || opening || importing || modelChanging || permissionChanging || collaborationChanging) return;
     const id = active.id;
     conversationScroll.followLatest();
     update({ busy: true, error: "" }, id);
@@ -387,7 +399,7 @@ export default function App() {
     finally { setSteeringSending(false); }
   }
   async function send() {
-    if (active?.controlledExecution || active?.contextCompacting) return;
+    if (active?.controlledExecution || active?.contextCompacting || active?.disconnected) return;
     if (active?.busy && active.steering) { await appendInput(); return; }
     if (resumeAvailable) { await resume(); return; }
     if (active?.pendingInputs?.length && !active.busy) { onError(t("还有未送达的补充要求，请继续原任务，或先取消这些消息再开始新任务。")); return; }
@@ -748,7 +760,7 @@ export default function App() {
                     </div>
                     {!!message.attachments?.length && <Attachments items={message.attachments} open={openAttachment} remote={!!active?.remote} />}
                     <GeneratedImages files={message.trace?.files} sessionId={activeId} />
-                    {!!message.trace?.files?.length && <FileChanges files={message.trace.files} project={active.project} onOpen={openFile}
+                    {!!message.trace?.files?.length && message.trace.status !== "running" && !(active.busy && index === active.streamIndex) && <FileChanges files={message.trace.files} project={active.project} onOpen={openFile}
                       onUndo={!active.busy && !runningWorkers && !runningCommands ? async (file) => {
                         await window.xuloom.invoke("files.undo", { session: active.id, revisionId: file.revisionId, confirm: true });
                         setFilePreview(undefined);
@@ -835,7 +847,10 @@ export default function App() {
           treeWidth={reviewTreeWidth} setTreeWidth={setReviewTreeWidth}
           saveTreeWidth={(value) => { void window.xuloom.invoke("layout.save", { reviewTreeWidth: value }).catch(onError); }}
           version={active.fileChanges?.find((file) => file.path === (filePreview.change?.path || filePreview.path) || relativeFile(file.path, active.project) === filePreview.path)?.updatedAt}
-          {...filePreview} changes={active.fileChanges || []} close={() => setFilePreview(undefined)} onOpen={openFile} /> : <CapabilityPanel
+          {...filePreview} onAuthorize={!active.remote && filePreview.referenceError ? async () => {
+            const info = await window.xuloom.invoke("files.authorizePreview", {session: active.id, path: filePreview.path});
+            if (!info.cancelled) await navigateReference({path: info.path});
+          } : undefined} changes={active.fileChanges || []} close={() => setFilePreview(undefined)} onOpen={openFile} /> : <CapabilityPanel
             onOpenFile={openFile}
           key={activeId || "empty"}
           session={active}

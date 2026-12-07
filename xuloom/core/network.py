@@ -3,11 +3,74 @@ import importlib
 import os
 import inspect
 import uuid
+import json
+import re
 
 import httpx
 
 from xuloom.core.config import load_config
 from xuloom.core.network_routes import MODES, automatic_transport, exhausted_routes
+
+
+def model_error_diagnostic(error):
+    """Allowlisted metadata only; never store response text, URLs or headers wholesale."""
+    seen = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(getattr(current, "status_code", None), int):
+            error = current
+            break
+        current = current.__cause__ or current.__context__
+    status = getattr(error, "status_code", None)
+    status = status if type(status) is int and 100 <= status <= 599 else None
+    body = getattr(error, "body", None)
+    if isinstance(body, str) and len(body) <= 32768:
+        try:
+            body = json.loads(body)
+        except ValueError:
+            body = None
+    body = body if isinstance(body, dict) else {}
+    nested = body.get("error")
+    detail = nested if isinstance(nested, dict) else body
+    base = body.get("base_resp")
+    base = base if isinstance(base, dict) else {}
+
+    def identifier(value):
+        if type(value) is int:
+            value = str(value)
+        if (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value)
+                and not value.lower().startswith(("sk-", "bearer", "basic"))):
+            return value
+        return None
+
+    code = identifier(detail.get("code")) or identifier(detail.get("type")) or identifier(base.get("status_code"))
+    request_id = identifier(getattr(error, "request_id", None))
+    if not request_id:
+        response = getattr(error, "response", None)
+        headers = getattr(response, "headers", {})
+        request_id = identifier(headers.get("request-id")) or identifier(headers.get("x-request-id"))
+    category = {"overloaded_error": "service", "api_error": "service", "server_error": "service",
+                "rate_limit_error": "rate_limit", "rate_limit_exceeded": "rate_limit",
+                "insufficient_quota": "quota", "billing_hard_limit_reached": "quota",
+                "authentication_error": "authentication", "invalid_api_key": "authentication",
+                "permission_error": "authentication", "invalid_request_error": "request",
+                "context_length_exceeded": "context", "request_too_large": "request"}.get(code)
+    if category is None:
+        category = ("authentication" if status in {401, 403} else "rate_limit" if status == 429
+                    else "request" if status in {400, 404, 409, 413, 422} else "service" if status and status >= 500
+                    else "network" if isinstance(error, (TimeoutError, ConnectionError)) or type(error).__name__ in
+                    {"APIConnectionError", "APITimeoutError", "ConnectError", "ReadTimeout"} else "unknown")
+    result = {"error_type": type(error).__name__, "category": category,
+              "retryable": category in {"service", "rate_limit", "network"},
+              "stream_error": status is not None and 200 <= status < 300}
+    if status is not None:
+        result["http_status"] = status
+    if code:
+        result["provider_code"] = code
+    if request_id:
+        result["request_id"] = request_id
+    return result
 
 
 def model_error_message(error):
@@ -17,7 +80,23 @@ def model_error_message(error):
         labels = {"direct": "直连", "system": "系统代理"}
         details = "、".join(f"{labels[route]}（{reason}）" for route, reason in failure.failures)
         return f"模型连接失败，已尝试{details}。请检查网络、代理和 API 地址。已有结果保留。"
-    status = getattr(error, "status_code", None)
+    diagnostic = model_error_diagnostic(error)
+    status = diagnostic.get("http_status")
+    if diagnostic["stream_error"] or diagnostic.get("provider_code") or status == 413:
+        labels = {"service": "模型服务暂时不可用，请稍后继续", "rate_limit": "模型服务限流，请稍后继续",
+                  "quota": "模型服务额度不足，请检查余额或预算", "authentication": "模型服务认证或权限失败，请检查连接配置",
+                  "request": "模型服务拒绝请求，请检查参数与输入大小", "context": "模型上下文超出限制，请检查上下文窗口与压缩设置",
+                  "unknown": "模型服务返回未识别错误，请查看活动诊断"}
+        message = labels.get(diagnostic["category"], "模型连接失败，请检查网络")
+        info = []
+        if status is not None:
+            info.append(f"HTTP {status}")
+        if diagnostic.get("provider_code"):
+            info.append("code=" + diagnostic["provider_code"])
+        if diagnostic.get("request_id"):
+            info.append("request_id=" + diagnostic["request_id"])
+        prefix = "流式响应报错：" if diagnostic["stream_error"] else ""
+        return prefix + message + ("（" + "; ".join(info) + "）" if info else "") + "。已有结果保留。"
     if status in (401, 403):
         return f"模型服务认证或权限失败（HTTP {status}）；请检查 Key、账号权限和 API 地址。已有结果保留。"
     if status == 429:
@@ -37,6 +116,8 @@ def model_error_message(error):
         return "运行依赖无法加载；桌面用户请重新解压完整程序包，源码环境请检查安装依赖。已有记录保留。"
     if isinstance(error, (TimeoutError, ConnectionError)) or type(error).__name__ in {"APIConnectionError", "APITimeoutError", "ConnectError", "ReadTimeout"}:
         return "模型连接失败或超时；请检查服务地址、网络和代理。已有结果保留，不会自动重放未确认操作。"
+    if status is not None:
+        return f"模型服务请求失败（HTTP {status}）；请查看活动诊断。已有结果保留。"
     return f"执行异常（{type(error).__name__}）；请查看活动记录并核对已有结果后继续。"
 
 

@@ -98,6 +98,10 @@ class ModelSamplingMixin(EngineState):
         return min(default_tokens, DEFAULT_CAPPED_MAX_TOKENS)
 
     def _is_model_fallback_error(self, error: Exception) -> bool:
+        from xuloom.core.network import model_error_diagnostic
+        diagnostic = model_error_diagnostic(error)
+        if diagnostic.get("provider_code") and not diagnostic["retryable"]:
+            return False
         if self.network_mode == "auto":
             return False  # The HTTP transport owns retries and preserves uncertain outcomes.
         adapter = self._model_adapter()

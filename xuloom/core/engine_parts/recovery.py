@@ -145,7 +145,12 @@ class TurnRecoveryMixin(EngineState):
                     json.dumps(e.tool_results, ensure_ascii=False, default=str), is_meta=True, origin="stream_interrupted"))
             self._sync_message_context()
             self.persist_session_state()
-            return finish_run(self, ("[bold red]API Loop Exception:[/bold red] " + str(e)), 'stream_interrupted')
+            from xuloom.core.network import model_error_diagnostic, model_error_message
+            diagnostic = model_error_diagnostic(e)
+            message = model_error_message(e) if diagnostic.get("http_status") is not None else "[bold red]API Loop Exception:[/bold red] " + str(e)
+            await self._emit_stream_event(event_callback, {"type": "model_error", "turn": turn_count,
+                "message": message, "diagnostic": diagnostic})
+            return finish_run(self, message, 'stream_interrupted', diagnostic=diagnostic)
         if isinstance(e, PersistenceError):
             return finish_run(self, "Storage checkpoint failed: " + str(e), 'persistence_error')
         from xuloom.core.model_inputs import UnsupportedInput
@@ -174,10 +179,13 @@ class TurnRecoveryMixin(EngineState):
             if await self._recover_context_overflow(loop_state, turn_count, sys_print_callback, event_callback):
                 return _CONTINUE
         rolled_back = self._rollback_incomplete_tool_turn(assistant_message)
-        from xuloom.core.network import model_error_message
+        from xuloom.core.network import model_error_message, model_error_diagnostic
+        diagnostic = model_error_diagnostic(e)
+        await self._emit_stream_event(event_callback, {"type": "model_error", "turn": turn_count,
+            "message": model_error_message(e), "diagnostic": diagnostic})
         if rolled_back:
-            return finish_run(self, model_error_message(e) + " 未完成的工具调用记录已回退；已完成操作保留。", 'api_error')
-        return finish_run(self, model_error_message(e), 'api_error')
+            return finish_run(self, model_error_message(e) + " 未完成的工具调用记录已回退；已完成操作保留。", 'api_error', diagnostic=diagnostic)
+        return finish_run(self, model_error_message(e), 'api_error', diagnostic=diagnostic)
 
     async def _repair_tool_protocol(self, e, request, tools_schema, loop_state, counters, turn_count,
                                     sys_print_callback, event_callback):

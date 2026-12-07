@@ -347,7 +347,10 @@ async function createSession(project, resumeId) {
     project,
     onEvent: (event) => send(id, event),
   });
-  sessions.set(id, { transport, project, resumeId, scope: row.scope, busy: false, workers: new Map() });
+  const localSource = { transport, project, resumeId, scope: row.scope, busy: false, workers: new Map() };
+  const request = transport.request.bind(transport);
+  transport.request = (method, params = {}) => request(method, require("./preview-access.cjs").previewParams(localSource, method, params));
+  sessions.set(id, localSource);
   try {
     const initial = await transport.request("initialize", {
       sessionId: resumeId,
@@ -443,6 +446,8 @@ const maintenance = CORE ? { handle: async () => ({ handled: false }) } : requir
   python: () => resolveEnginePython({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, projectRoot: path.resolve(__dirname, "../..") }),
   rpc: (method, params) => globalConfig().request(method, params), isBusy: () => [...sessions.values()].some(running) });
 async function invoke(method, params) {
+  params = { ...params };
+  delete params._preview_root; // Only this host may attach an approved preview scope.
   requireMethod(product, method);
   const maintained = await maintenance.handle(method);
   if (maintained.handled) return maintained.value;
@@ -757,8 +762,22 @@ async function invoke(method, params) {
     return globalConfig().request(method, params);
   }
   const source = sessions.get(params.session);
-  if (!source) throw new Error("请先打开项目");
+  if (!source) {
+    if (params.session) {
+      send(params.session, { type: "engine_exit", message: "会话引擎已断开，请重新连接后再操作。已有记录保留，不会自动恢复或重放任务。" });
+      throw new Error("会话引擎已断开，请重新连接后再操作");
+    }
+    throw new Error("请先选择一个会话");
+  }
   if (source.moving) throw new Error("会话正在移动，请稍候");
+  if (method === "files.authorizePreview") {
+    return require("./preview-access.cjs").authorizePreview(source, params.path, async root => {
+      const answer = await dialog.showMessageBox(window, { type: "question", title: "只读预览工作区外目录 / Read-only preview outside workspace",
+        message: root, detail: "仅允许本会话在右侧预览该目录；不会改变工作区、模型工具权限或自动执行任务。 / Allow this session to preview this folder only; workspace and tool permissions stay unchanged.",
+        buttons: ["允许只读预览 / Allow read-only preview", "取消 / Cancel"], defaultId: 1, cancelId: 1 });
+      return answer.response === 0;
+    });
+  }
   if (method === "attachments.import") {
     if (source.busy || source.attachmentImport) throw new Error("请等待当前任务结束后添加附件");
     const row = catalog.find(params.session);

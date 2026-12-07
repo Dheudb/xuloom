@@ -54,7 +54,7 @@ class EngineTransport {
     this.child.stderr.on("data", (chunk) => {
       this.stderr = (this.stderr + chunk.toString("utf8")).slice(-6000);
     });
-    const fail = (message) => {
+    const fail = (message, details = {}) => {
       if (this.closed) return;
       this.closed = true;
       for (const pending of this.pending.values()) {
@@ -63,13 +63,13 @@ class EngineTransport {
       }
       this.pending.clear();
       this.lines.close();
-      if (!this.closing) onEvent({ type: "engine_exit", message });
+      if (!this.closing) onEvent({ type: "engine_exit", message, ...details });
     };
     this.child.on("error", (error) =>
       fail("Python 启动失败：" + error.message),
     );
-    this.child.on("exit", (code) =>
-      fail("Python 引擎已退出 (" + code + ")。" + this.stderr),
+    this.child.on("exit", (code, signal) =>
+      fail("Python 引擎已退出 (" + code + ")。" + this.stderr, { exitCode: code, signal }),
     );
     this.child.stdin.on("error", () => {});
   }

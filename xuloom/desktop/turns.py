@@ -1,5 +1,6 @@
 """Persist the visible execution transcript separately from model input."""
 import copy
+import json
 import re
 import time
 import uuid
@@ -171,6 +172,12 @@ class TurnRecorder:
                 return False
             self.flush()
             record["steps"].append({"kind": "text", "text": text.strip()})
+        elif kind == "model_error":
+            if event.get("agent_id"): return False
+            record["runtimeStatus"] = "error"
+            record["steps"].append({"kind": "notice", "notice": {"status": "error", "reason": kind,
+                "title": "模型服务错误", "message": event.get("message", ""),
+                "detail": json.dumps(event.get("diagnostic", {}), ensure_ascii=False)}})
         elif kind in {"tool_protocol_error", "model_retry", "workflow_incomplete"}:
             if event.get("agent_id"): return False
             self.flush()

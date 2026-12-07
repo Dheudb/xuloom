@@ -6,8 +6,12 @@ class PersistenceError(OSError):
     """Execution cannot safely continue without its durable checkpoint."""
 
 
-def failure_help(reason):
+def failure_help(reason, diagnostic=None):
     """A display projection of existing receipts, not another execution state."""
+    if reason in {"api_error", "stream_interrupted"} and diagnostic:
+        category = diagnostic.get("category")
+        if category in {"service", "rate_limit", "network", "unknown"}:
+            return {"category": "model_service", "message": "查看活动中的模型服务诊断；已有结果保留，确认后再继续。", "action": "activity"}
     rows = {
         "not_configured": ("configuration", "请在设置中填写模型连接，再继续当前会话。", "settings"),
         "api_error": ("model_service", "检查模型、接口协议、Key、代理及服务额度；已有记录保留。", "settings"),
@@ -41,6 +45,7 @@ class RunResult:
     session_id: str = ""
     agent_id: str = ""
     user_message_id: str = ""
+    diagnostic: dict | None = None
 
     @property
     def status(self):
@@ -55,18 +60,18 @@ class RunResult:
         return self.reason == "completed" and self.persisted
 
     def to_dict(self):
-        return {**asdict(self), "status": self.status, "ok": self.ok}
+        return {**{key: value for key, value in asdict(self).items() if key != "diagnostic" or value is not None}, "status": self.status, "ok": self.ok}
 
     def __str__(self):
         return self.text
 
 
-def finish_run(engine, text, reason):
+def finish_run(engine, text, reason, *, diagnostic=None):
     from xuloom.core.tool_execution import tool_identity
     user_message_id, _ = tool_identity(engine, "", {})
     owner = engine.tool_context.get("delegation", {}).get("owner_session_id")
     result = RunResult(str(text), reason, persisted=True, execution_reason=reason,
-        session_id=owner or engine.session_id, agent_id=engine.agent_id or "", user_message_id=user_message_id)
+        session_id=owner or engine.session_id, agent_id=engine.agent_id or "", user_message_id=user_message_id, diagnostic=diagnostic)
     engine.last_run_result = result.to_dict()
     try:
         saved = engine.persist_session_state()

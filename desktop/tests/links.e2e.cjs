@@ -12,7 +12,8 @@ fs.writeFileSync(path.join(project, 'docs/README'), 'one\ntwo\nthree\nfour\nfive
 fs.writeFileSync(path.join(project, 'docs/index.md'), '[Relative nested](README:2)');
 fs.writeFileSync(path.join(project, 'Dockerfile'), 'FROM scratch');
 fs.writeFileSync(path.join(fixture, 'outside.txt'), 'OUTSIDE SECRET');
-atomicJSON(history, {"messages": [{"role": "user", "content": "查看来源链接", "_uuid": "question"}, {"role": "assistant", "content": "Sources:\n- [Chemistry paper](https://arxiv.org/abs/2506.17238)\n- [HTTP source](http://example.org/paper?from=search#abstract)\n- https://example.org/bare\n- [Unsafe](javascript:alert(1))\n- ![Image](zzc)\n- [File line](docs/README:3:2)\n- [Folder](docs/)\n- `Dockerfile`\n- [Nested document](docs/index.md)\n- [`README`](https://github.com/Dheudb/xuloom)\n- [Outside](../outside.txt)"}], "metadata": {"turn_traces": [{"id": "link-trace", "userMessageId": "question", "status": "completed", "elapsedMs": 1000, "steps": [{"kind": "text", "text": "[Process file](docs/README#L2)"}, {"kind": "tool", "tool": {"id": "read", "name": "file_read_tool", "status": "completed", "input": {"file_path": "docs/README"}, "result": "[Tool file](docs/README#L6)"}}], "answer": "Sources:\n- [Chemistry paper](https://arxiv.org/abs/2506.17238)\n- [HTTP source](http://example.org/paper?from=search#abstract)\n- https://example.org/bare\n- [Unsafe](javascript:alert(1))\n- ![Image](zzc)\n- [File line](docs/README:3:2)\n- [Folder](docs/)\n- `Dockerfile`\n- [Nested document](docs/index.md)\n- [`README`](https://github.com/Dheudb/xuloom)\n- [Outside](../outside.txt)", "files": []}], "subagents": [{"agent_id": "general-1", "description": "Link worker", "status": "completed", "result": "[Worker file](docs/README#L4)"}]}});
+fs.mkdirSync(path.join(fixture,'output'));fs.writeFileSync(path.join(fixture,'output/book.txt'),'APPROVED OUTPUT');
+atomicJSON(history, {"messages": [{"role": "user", "content": "查看来源链接", "_uuid": "question"}, {"role": "assistant", "content": "Sources:\n- [Chemistry paper](https://arxiv.org/abs/2506.17238)\n- [HTTP source](http://example.org/paper?from=search#abstract)\n- https://example.org/bare\n- [Unsafe](javascript:alert(1))\n- ![Image](zzc)\n- [File line](docs/README:3:2)\n- [Folder](docs/)\n- `Dockerfile`\n- [Nested document](docs/index.md)\n- [`README`](https://github.com/Dheudb/xuloom)\n- [Outside](../outside.txt)\n- [Output folder](../output/)"}], "metadata": {"turn_traces": [{"id": "link-trace", "userMessageId": "question", "status": "completed", "elapsedMs": 1000, "steps": [{"kind": "text", "text": "[Process file](docs/README#L2)"}, {"kind": "tool", "tool": {"id": "read", "name": "file_read_tool", "status": "completed", "input": {"file_path": "docs/README"}, "result": "[Tool file](docs/README#L6)"}}], "answer": "Sources:\n- [Chemistry paper](https://arxiv.org/abs/2506.17238)\n- [HTTP source](http://example.org/paper?from=search#abstract)\n- https://example.org/bare\n- [Unsafe](javascript:alert(1))\n- ![Image](zzc)\n- [File line](docs/README:3:2)\n- [Folder](docs/)\n- `Dockerfile`\n- [Nested document](docs/index.md)\n- [`README`](https://github.com/Dheudb/xuloom)\n- [Outside](../outside.txt)\n- [Output folder](../output/)", "files": []}], "subagents": [{"agent_id": "general-1", "description": "Link worker", "status": "completed", "result": "[Worker file](docs/README#L4)"}]}});
 atomicJSON(path.join(historyRoot(project, data), 'sessions/subagents/general-1.json'), {
   agent_id:'general-1', session_id:'links', messages:[{role:'assistant',content:'[History file](docs/README:5)'}],
   metadata:{delegation:{owner_session_id:'links'}}
@@ -73,6 +74,18 @@ async function main() {
     await page.getByRole('button',{name:'Outside',exact:true}).click();
     await page.getByRole('alert').filter({hasText:/当前|预览范围/}).first().waitFor();
     assert.equal(await page.getByText('OUTSIDE SECRET',{exact:true}).count(),0);
+    await page.getByRole('region',{name:'文件预览',exact:true}).waitFor();
+    await page.getByRole('button',{name:'关闭文件预览',exact:true}).click();
+    await app.evaluate(({dialog}) => {globalThis.previewPrompts=0;dialog.showMessageBox=async()=>{globalThis.previewPrompts++;return {response:1};};});
+    await page.getByRole('button',{name:'Output folder',exact:true}).click();
+    await page.getByRole('button',{name:'授权只读预览',exact:true}).click();
+    assert.equal(await page.getByText('APPROVED OUTPUT',{exact:true}).count(),0,'Dismissing authorization never grants access');
+    await app.evaluate(({dialog}) => {dialog.showMessageBox=async()=>{globalThis.previewPrompts++;return {response:0};};});
+    await page.getByRole('button',{name:'授权只读预览',exact:true}).click();
+    await page.getByRole('region',{name:'文件夹预览',exact:true}).getByRole('button',{name:'查看文件 book.txt',exact:true}).click();
+    await page.locator('.file-source').getByText('APPROVED OUTPUT',{exact:true}).waitFor();
+    assert.equal(await app.evaluate(()=>globalThis.previewPrompts),2);
+    await page.getByRole('button',{name:'关闭文件预览',exact:true}).click();
     await page.getByLabel('查看本轮执行过程').click();
     await expectLine('Process file',2);
     await page.locator('.turn-tool > summary').click(); await expectLine('Tool file',6);

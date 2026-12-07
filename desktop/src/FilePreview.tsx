@@ -12,8 +12,9 @@ import PanelResizer from "./PanelResizer";
 import { clampReviewTreeWidth, reviewTreeLimits } from "./panel-width";
 import { t, tServer, tx } from "./i18n";
 
-export default function FilePreview({ sessionId, project, path, change, version, close, onOpen, initialView, changes, treeWidth, setTreeWidth, saveTreeWidth, line, column, directory = false }: {
+export default function FilePreview({ sessionId, project, path, change, version, close, onOpen, initialView, changes, treeWidth, setTreeWidth, saveTreeWidth, line, column, directory = false, referenceError, onAuthorize }: {
   sessionId: string; project: string; path: string; line?: number; column?: number; directory?: boolean; change?: FileChange; version?: number;
+  referenceError?: string; onAuthorize?: () => Promise<void>;
   initialView: "diff" | "content"; changes: FileChange[];
   close: () => void; onOpen: (path: string, change?: FileChange) => void;
   treeWidth: number; setTreeWidth: (width: number) => void; saveTreeWidth: (width: number) => void;
@@ -51,13 +52,13 @@ export default function FilePreview({ sessionId, project, path, change, version,
   }, [path, line, column, initialView, change?.updatedAt]);
   useEffect(() => {
     let cancelled = false; setLoading(true); setError(""); setFile(undefined);
-    if (directory) { setLoading(false); return; }
+    if (directory || referenceError) { setLoading(false); return; }
     if (documentFile && !textDocument) { setFile({ path, content: "", size: 0, truncated: false }); setLoading(false); return; }
     window.xuloom.invoke(media ? "files.mediaInfo" : "files.read", { session: sessionId, path }).then((value) => { if (!cancelled) setFile(media ? { ...value, content: "", truncated: false } : value); })
       .catch((reason) => { if (!cancelled) setError(String(reason)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [sessionId, path, directory, refresh, version]);
+  }, [sessionId, path, directory, referenceError, refresh, version]);
   useEffect(() => {
     let cancelled = false; setGitChange(undefined); setDiffError(""); setDiffLoading(change?.source === "git");
     if (change?.source === "git") window.xuloom.invoke("files.gitDiff", { session: sessionId, path }).then((value) => { if (!cancelled) setGitChange(value); })
@@ -81,6 +82,12 @@ export default function FilePreview({ sessionId, project, path, change, version,
       }
     }
   }, [file, line, column, tab]);
+  if (referenceError) return <section className="file-preview" role="region" aria-label={t("文件预览")}>
+    <header><h2 title={path}>{path}</h2><button aria-label={t("关闭文件预览")} className="icon-button" onClick={close}><X size={19} /></button></header>
+    <p role="alert">{tServer(referenceError)}</p>
+    {onAuthorize && <button onClick={() => void onAuthorize().catch(reason => setError(String(reason)))}>{t("授权只读预览")}</button>}
+    {error && <p role="alert">{tServer(error)}</p>}
+  </section>;
   if (directory) return <section className="file-preview" role="region" aria-label={t("文件夹预览")}>
     <header><h2 title={path}>{relativeFile(path, project) || path}</h2><button aria-label={t("关闭文件预览")} className="icon-button" onClick={close}><X size={19} /></button></header>
     <WorkspaceTree sessionId={sessionId} project={path} rootPath={path} onOpen={onOpen} />

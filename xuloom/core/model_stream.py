@@ -319,6 +319,7 @@ class ModelStream(EngineState):
             elif thinking_config is not None and self._thinking_config_explicit and self._is_native_anthropic():
                 stream_kwargs["thinking"] = thinking_config
 
+            anthropic_progress = False
             try:
                 async with self.client.messages.stream(**stream_kwargs) as stream:
                     self.active_stream = stream
@@ -346,6 +347,8 @@ class ModelStream(EngineState):
                             break
 
                         event_type = getattr(event, "type", "")
+                        if event_type in {"content_block_start", "content_block_delta", "content_block_stop"}:
+                            anthropic_progress = True
                         if event_type == "message_start":
                             await self._emit_stream_event(event_callback, {
                                 "type": "message_start",
@@ -436,6 +439,17 @@ class ModelStream(EngineState):
             except Exception as stream_err:
                 if self._is_context_overflow_error(stream_err):
                     raise
+                from xuloom.core.network import model_error_diagnostic
+                diagnostic = model_error_diagnostic(stream_err)
+                from xuloom.core.run_result import PersistenceError
+                if isinstance(stream_err, (PersistenceError, ToolProtocolError, StreamInterrupted)):
+                    raise
+                if anthropic_progress and diagnostic.get("http_status") is None and diagnostic["category"] != "network":
+                    raise
+                if anthropic_progress:
+                    raise StreamInterrupted("模型流传输中断，已收到的内容保留。不会自动重发此请求或重放工具。") from stream_err
+                if diagnostic.get("http_status") is not None and not diagnostic["retryable"]:
+                    raise
                 await self._cancel_streaming_tool_tasks(tool_entries)
                 tool_entries.clear()
                 previous_batch_gate = None
@@ -445,7 +459,8 @@ class ModelStream(EngineState):
                 disable_fallback = os.environ.get(
                     "XULOOM_DISABLE_NONSTREAMING_FALLBACK", ""
                 )
-                if disable_fallback or self.network_mode == "auto":
+                pre_output_transient = diagnostic["stream_error"] and diagnostic["category"] in {"service", "rate_limit"}
+                if disable_fallback or self.network_mode == "auto" and not pre_output_transient:
                     raise
 
                 sys_print_callback(
@@ -453,6 +468,10 @@ class ModelStream(EngineState):
                     "retrying as non-streaming request.[/dim yellow]"
                 )
                 await self._emit_stream_event(event_callback, {"type": "model_retry", "message": "流式请求失败，正在重试非流式请求。", "turn": turn_count})
+                if pre_output_transient:
+                    await asyncio.sleep(0.5)
+                    if self.abort_event.is_set():
+                        raise AbortRequestedError("Abort requested before model retry.")
                 create_kwargs = {
                     k: v for k, v in stream_kwargs.items()
                 }

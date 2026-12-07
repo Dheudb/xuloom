@@ -144,6 +144,8 @@ export function applyEvent(
     case "engine_exit":
       return {
         ...session,
+        disconnected: event.type === "engine_exit" || session.disconnected,
+        logs: event.type === "engine_exit" ? [...session.logs, event.message || "Engine exited"].slice(-100) : session.logs,
         commands: event.type === "engine_exit" ? Object.fromEntries(Object.entries(session.commands || {}).map(([id, command]) => [id, { ...command, status: command.status === "running" ? "interrupted" : command.status }])) : session.commands,
         workers: event.type === "engine_exit" ? session.workers.map(worker => ["running", "queued"].includes(worker.status) ? { ...worker, status: "interrupted" } : worker) : session.workers,
         busy: event.type !== "engine_exit" && !!session.stopping,
@@ -152,7 +154,7 @@ export function applyEvent(
         messages: finishTrace(session, event.type === "engine_exit" ? "interrupted" : "error").filter((message, index) =>
           index !== session.streamIndex || !!message.text.trim() || !!message.trace?.steps.length || !!message.trace && message.trace.id !== "pending"),
         error: (event.message || "引擎发生错误").replace(/\[\/?bold red\]/g, ""),
-        errorAction: event.help?.action === "settings" ? "settings" : "activity",
+        errorAction: event.type === "engine_exit" || session.disconnected ? "reconnect" : event.help?.action === "settings" ? "settings" : "activity",
         interactions: [],
         tools: settleTools(session, "interrupted", event.type === "engine_exit"),
       };

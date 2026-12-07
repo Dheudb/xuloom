@@ -46,6 +46,10 @@ function CompactStatus({ notice, turnStatus }: { notice: CompactionNotice; turnS
 function RetryStatus({ notice, turnStatus }: { notice: RetryNotice; turnStatus: string }) {
   const status = notice.status === "retrying" && turnStatus !== "running" ? turnStatus === "completed" ? "completed" : turnStatus === "cancelled" ? "cancelled" : "interrupted" : notice.status;
   const suffix = ({ retrying: t("正在重试"), completed: t("已重试"), error: t("未能恢复"), cancelled: t("已停止"), interrupted: t("已中断") } as Record<string, string>)[status];
+  if (notice.reason === "model_error") return <details className="turn-retry" data-retry-status="error">
+    <summary><RotateCw size={15} /><span>{t("模型服务错误")}</span><ChevronDown size={12} /></summary>
+    <div className="turn-retry-detail"><p>{tServer(notice.message)}</p>{notice.detail && <pre>{notice.detail}</pre>}</div>
+  </details>;
   if (notice.reason === "collaboration_decision") return <details className="turn-retry turn-decision">
     <summary><Workflow size={15} /><span>{notice.title}</span><ChevronDown size={12} /></summary>
     <div className="turn-retry-detail"><p>{tServer(notice.message)}</p>{notice.detail && <pre>{notice.detail}</pre>}</div>

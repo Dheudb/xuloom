@@ -2,6 +2,22 @@
 // placeholder filled with a value that is never translated. English may use plural forms:
 // "{count, plural, one {# file} other {# files}}". `npm run i18n:check` lists messages without an entry.
 export const english: Record<string, string> = {
+  "授权只读预览": "Authorize read-only preview",
+  "模型服务错误": "Model service error",
+  "模型服务请求失败": "Model service request failed",
+  "请查看活动诊断。已有结果保留。": "See Activity diagnostics. Saved results are retained.",
+  "流式响应报错：": "Streaming response error: ",
+  "模型服务暂时不可用，请稍后继续": "The model service is temporarily unavailable; try again later",
+  "模型服务限流，请稍后继续": "The model service is rate-limiting requests; try again later",
+  "模型服务额度不足，请检查余额或预算": "Model service quota is exhausted; check your balance or budget",
+  "模型服务认证或权限失败，请检查连接配置": "Model authentication or permission failed; check the connection settings",
+  "模型服务拒绝请求，请检查参数与输入大小": "The model service rejected the request; check parameters and input size",
+  "模型上下文超出限制，请检查上下文窗口与压缩设置": "The context limit was exceeded; check context window and compaction settings",
+  "模型服务返回未识别错误，请查看活动诊断": "The model service returned an unrecognized error; see activity diagnostics",
+  "查看活动中的模型服务诊断；已有结果保留，确认后再继续。": "Review model service diagnostics in Activity; saved results are retained. Check them before continuing.",
+  "会话引擎已断开。请重新连接；已有结果保留，不会自动重放任务。": "The session engine disconnected. Reconnect to load saved results; tasks will not be replayed automatically.",
+  "会话引擎已断开，请重新连接后再操作": "The session engine disconnected. Reconnect before continuing.",
+  "重新连接": "Reconnect",
   "计划尚未完成，已停止自动重试。请查看已有内容后继续规划。": "The plan is incomplete. Automatic retries stopped; review the saved work and continue planning.",
   "结束检查仍未通过，已停止自动重试。已有结果保留，请检查 Hook 反馈后继续。": "Completion checks still failed. Automatic retries stopped; saved results remain. Review the hook feedback before continuing.",
   "计划尚未完成；查看已有内容后继续规划。": "The plan is incomplete; review the saved work and continue planning.",

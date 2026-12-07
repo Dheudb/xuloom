@@ -245,3 +245,18 @@ test("stop cleanup keeps the stop control available after turn completion and fa
   assert.equal(session.busy, false);
   assert.equal(session.stopping, false);
 });
+
+
+test("engine exit remains disconnected after another failed request and records diagnostic", async () => {
+  const {createSession, beginTurn, applyEvent} = await state;
+  let session = beginTurn(createSession(initial), "work");
+  session = {...session, draft:"unsent follow-up"};
+  session = applyEvent(session, {session:"one",type:"engine_exit",message:"Python exited (9)",exitCode:9});
+  assert.equal(session.disconnected, true);
+  assert.equal(session.errorAction, "reconnect");
+  assert.equal(session.draft, "unsent follow-up");
+  assert(session.logs.includes("Python exited (9)"));
+  session = applyEvent(session, {session:"one",type:"turn_error",message:"stale RPC"});
+  assert.equal(session.disconnected, true);
+  assert.equal(session.errorAction, "reconnect");
+});
