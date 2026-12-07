@@ -37,7 +37,8 @@ class ToolSearchTool(BaseAgenticTool):
         query_lower = (query or "").strip().lower()
         active_tools = self.context.get("engine_available_tools", {}) or {}
         from xuloom.agents.ultra_execution import NAMES
-        active_tools = {name:tool for name,tool in active_tools.items() if name not in NAMES}
+        hidden = NAMES if (self.context.get('collaboration') or {}).get('mode') != 'ultra' else {'ultra_answer'}
+        active_tools = {name: tool for name, tool in active_tools.items() if name not in hidden}
         latent_tools = self.context.get("latent_tools_registry", {}) or {}
         activate_tools = self.context.get("activate_tools")
         current_names = self.context.get("model_tool_names")
@@ -93,7 +94,7 @@ class ToolSearchTool(BaseAgenticTool):
 
         activated = []
         if activate and callable(activate_tools):
-            activated = activate_tools(activate)
+            activated = activate_tools([name for name in activate if name in catalog])
         for item in matches:
             if item['name'] in activated:
                 item['active'] = True

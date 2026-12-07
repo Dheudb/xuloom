@@ -108,7 +108,9 @@ def parser():
         item.add_argument("--sandbox", choices=("host", "workspace"), default=None,
                           help="OS execution isolation, separate from approvals; workspace fails closed if unavailable")
         item.add_argument("--collaboration", choices=profile()["collaborationModes"], default=None,
-                          help="Delegation policy, independent of reasoning and permissions; resume keeps the saved mode unless supplied")
+                          help="Solo: work alone; Auto: delegate when useful"
+                          + ("; Ultra: proactively parallelize" if "ultra" in profile()["collaborationModes"] else "")
+                          + ". Independent of reasoning/permissions; resume keeps saved mode")
         item.add_argument("--effort", choices=("default", *EFFORTS), help="Model reasoning effort, independent of collaboration")
         item.add_argument("--thinking", choices=("default", "enabled", "disabled"), help="Requires the model's declared Thinking parameter format")
         if name == "pipeline":

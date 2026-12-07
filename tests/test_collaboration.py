@@ -270,8 +270,6 @@ class ConversationPolicyTests(unittest.IsolatedAsyncioTestCase):
                 gate.set()
 
         self.fixture([
-            ('ultra_prepare',json.dumps({'task_type':'sequential','main_task':'Launch the requested checks using the existing batch surface',
-                'evidence':'provided','rationale':'The requested tool sequence is already determined'})),
             (launch_tool, json.dumps({"prompt": "Independently check the given evidence.", "count": 2})),
             ("record_tool", '{"value":"PARENT_EVIDENCE"}'),
             "PROVISIONAL",
@@ -287,7 +285,8 @@ class ConversationPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(row["status"] == "completed" for row in self.engine.subagent_registry))
         self.assertTrue(all(row["background"] for row in self.engine.subagent_registry))
         self.assertIn("WORKER_EVIDENCE", json.dumps(self.requests[-1]["messages"]))
-        self.assertEqual(len(self.requests), 5, "One assessment followed by native work; no worker relaunch")
+        self.assertEqual(len(self.requests), 4, "Direct delegation and main work; no classification request or worker relaunch")
+        self.assertIn('agent_tool', {tool['function']['name'] for tool in self.requests[1]['tools']})
 
     async def test_registered_role_enum_and_invalid_role_repair_precede_approval_or_execution(self):
         roles = self.root / ".xuloom/agents"
@@ -356,19 +355,21 @@ class ConversationPolicyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_proactive_policy_and_native_tools_reach_first_model_request(self):
         self.engine.set_collaboration_mode("ultra")
-        self.fixture([('ultra_answer','{"answer":"Hello."}')])
+        self.fixture(['Hello.'])
         result = await self.engine._run_loop("Say hello.", sys_print_callback=lambda _: None)
         self.assertTrue(result.ok)
         request = self.requests[0]
         system = "\n".join(message["content"] for message in request["messages"] if message["role"] == "system")
-        self.assertIn("use ultra_prepare for research", system)
+        self.assertIn("Proactive delegation is active throughout the task", system)
+        self.assertNotIn("use ultra_prepare", system)
         self.assertIn("continue the main work yourself", system)
         self.assertEqual(system.count("# Collaboration: ultra"), 1)
         self.assertGreater(system.index("# Collaboration: ultra"), system.index("# Tool-Specific Rules"))
         names = {tool['function']['name'] for tool in request['tools']}
-        self.assertEqual(names,{'ultra_prepare'})
+        self.assertTrue({'spawn_agent', 'web_search_tool', 'web_fetch_tool', 'file_read_tool'} <= names)
+        self.assertNotIn('ultra_prepare', names)
         self.assertNotIn('collaboration_decision', names)
-        self.assertEqual(request['tool_choice'],'auto')
+        self.assertEqual(request.get('tool_choice', 'auto'),'auto')
         self.assertNotIn('decision', self.engine.tool_context['collaboration_run'])
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(self.engine.subagent_registry, [])
@@ -392,7 +393,7 @@ class ConversationPolicyTests(unittest.IsolatedAsyncioTestCase):
         for mode in ("solo", "auto", "ultra"):
             self.engine.set_collaboration_mode(mode)
             self.requests = []
-            self.fixture([('ultra_answer','{"answer":"4"}')] if mode == 'ultra' else ['4'])
+            self.fixture(['4'])
             prior = copy.deepcopy(self.engine.tool_context["collaboration_run"])
             result = await self.engine._run_loop("2+2?", sys_print_callback=lambda _: None)
             self.assertEqual(result.reason, "completed")

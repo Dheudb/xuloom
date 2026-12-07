@@ -34,7 +34,7 @@ FULL_HELP_TEXT = (
     "  /coordinator      Toggle coordinator mode\n"
     "  /coordinator off  Disable coordinator mode\n\n"
     "[bold white]Inspect[/bold white]\n"
-    "  /mode (solo|auto|ultra|status)  Select collaboration mode\n"
+    "  /mode (solo|auto|ultra|status)  Solo: alone; Auto: selective; Ultra: proactive\n"
     "  /permissions (ask|full|status) Select permissions\n"
     "  /media            Media models, generation and jobs\n"
     "  /attach <paths>   Attach files (quote paths with spaces)\n"

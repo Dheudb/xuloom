@@ -150,7 +150,7 @@ class OfficialResponsesWireTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(stream.closed)
         self.assertIsNone(self.engine.active_stream)
 
-    async def test_ultra_simple_answer_uses_native_responses_tool_choice_in_one_request(self):
+    async def test_ultra_simple_answer_uses_native_responses_without_a_planning_request(self):
         await self.engine.client.close()
         self.engine.primary_model = self.engine.model = 'gpt-6.1-sol'
         self.engine.api_base_url = BASE
@@ -159,15 +159,18 @@ class OfficialResponsesWireTests(unittest.IsolatedAsyncioTestCase):
         def handler(request):
             self.assertEqual(str(request.url), BASE + '/responses')
             body = json.loads(request.content); requests.append(body)
-            self.assertEqual(body['tool_choice'],'auto')
+            self.assertNotIn('tool_choice',body)
+            self.assertNotIn('parallel_tool_calls',body)
             names = {tool['name'] for tool in body['tools']}
-            self.assertEqual(names,{'ultra_prepare'})
+            self.assertTrue({'spawn_agent', 'file_read_tool', 'web_search_tool'} <= names)
+            self.assertNotIn('ultra_prepare',names)
             self.assertNotIn('collaboration_decision',names)
-            item = {'type':'function_call','id':'simple_call','call_id':'simple_call','status':'completed',
-                'name':'ultra_answer','arguments':json.dumps({'answer':'NATIVE_ULTRA'})}
+            item = {'type':'message','id':'simple_message','role':'assistant','status':'completed',
+                'content':[{'type':'output_text','text':'NATIVE_ULTRA','annotations':[]}]}
             response = {'id': 'resp_decision', 'object': 'response', 'status': 'completed', 'model': body['model'],
                 'output': [item], 'usage': {'input_tokens': 10, 'output_tokens': 5, 'total_tokens': 15}}
-            data = 'event: response.completed\ndata: ' + json.dumps({'type': 'response.completed', 'response': response}) + '\n\n'
+            data = 'event: response.output_text.delta\ndata: ' + json.dumps({'type': 'response.output_text.delta', 'delta':'NATIVE_ULTRA'}) + '\n\n'
+            data += 'event: response.completed\ndata: ' + json.dumps({'type': 'response.completed', 'response': response}) + '\n\n'
             return httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=data)
         self.engine.client = AsyncOpenAI(api_key='owned-fixture', base_url=BASE,
             http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False))
@@ -179,6 +182,7 @@ class OfficialResponsesWireTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.subagent_registry, [])
 
     async def test_real_sdk_uses_responses_and_keeps_reasoning_tool_identity(self):
+        self.engine.set_collaboration_mode('ultra')
         await self.engine.client.close()
         self.engine.primary_model = self.engine.model = 'gpt-6.1-sol'
         self.engine.api_base_url = BASE

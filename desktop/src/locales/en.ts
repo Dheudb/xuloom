@@ -266,7 +266,7 @@ export const english: Record<string, string> = {
   "目标模式：输入目标并发送 · 点击取消": "Goal mode: type the goal and send · click to cancel",
   "目标": "Goal",
   "协作档位": "Collaboration level",
-  "Solo 独立完成；Auto 按需委派；Ultra 更积极寻找协作机会。两者不限制子代理数量，与模型思考强度、权限及宿主运行配置独立。": "Solo works alone; Auto delegates when useful; Ultra looks harder for parallel work. Neither limits the number of subagents, and both are independent of reasoning effort, permissions and host settings.",
+  "Solo 单代理完成；Auto 按需委派；Ultra 主动并行探索、实现与验证。简单任务直接回答，不强凑子代理数量；与推理强度、权限和宿主限制独立。": "Solo works alone; Auto delegates when useful; Ultra proactively parallelizes investigation, implementation and verification. Simple tasks get direct answers, without worker quotas. Independent of reasoning effort, permissions and host limits.",
   "Solo · 独立": "Solo",
   "Auto · 自动": "Auto",
   "Ultra · 增强": "Ultra",

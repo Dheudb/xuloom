@@ -30,8 +30,7 @@ class ModesMixin(EngineState):
         if self.tool_context.get("review_scope"):
             return ""
         from xuloom.agents.collaboration import instructions
-        from xuloom.agents.ultra_execution import required
-        return instructions(self.tool_context["collaboration"],assessment=required(self))
+        return instructions(self.tool_context["collaboration"])
 
     def _build_tool_prompt_summary(self) -> str:
         from xuloom.core.continuation import PROTOCOL

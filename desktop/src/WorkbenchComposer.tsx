@@ -344,7 +344,7 @@ export default function WorkbenchComposer({
               title={
                 CORE
                   ? t("Auto · 自动")
-                  : t("Solo 独立完成；Auto 按需委派；Ultra 更积极寻找协作机会。两者不限制子代理数量，与模型思考强度、权限及宿主运行配置独立。")
+                  : t("Solo 单代理完成；Auto 按需委派；Ultra 主动并行探索、实现与验证。简单任务直接回答，不强凑子代理数量；与推理强度、权限和宿主限制独立。")
               }
               disabled={opening || !active || collaborationChanging || active.busy || !!runningWorkers || !!runningCommands || !!active.controlledExecution}
               value={active?.collaborationMode || "auto"}

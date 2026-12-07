@@ -55,7 +55,7 @@ class OpenAIReasoningTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(e['type'] in {'tool_protocol_error', 'tool_start'} for e in self.events))
         self.assertTrue(all(e.get('channel') != 'commentary' for e in self.events if e['type'] == 'text_delta'))
 
-    async def test_ultra_thinking_uses_supported_auto_and_keeps_assessment_guard(self):
+    async def test_ultra_thinking_preserves_automatic_tools_without_assessment_gate(self):
         self.engine.set_collaboration_mode('ultra')
         self.engine.reasoning_profile = {'adapter': 'deepseek', 'thinking': 'enabled', 'efforts': [], 'canDisable': True}
         self.strict_service(['SIMPLE', 'SECOND'])
@@ -63,9 +63,10 @@ class OpenAIReasoningTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.ok, result.text)
         self.assertEqual(result.text, 'SIMPLE')
         self.assertEqual(len(self.requests), 1)
-        self.assertEqual(self.requests[0]['tool_choice'], 'auto')
+        self.assertEqual(self.requests[0].get('tool_choice', 'auto'), 'auto')
         self.assertEqual(self.requests[0]['thinking'], {'type': 'enabled'})
-        self.assertEqual({x['function']['name'] for x in self.requests[0]['tools']}, {'ultra_prepare'})
+        self.assertTrue({'spawn_agent', 'file_read_tool', 'web_search_tool'} <= {x['function']['name'] for x in self.requests[0]['tools']})
+        self.assertNotIn('parallel_tool_calls', self.requests[0])
         result = await self.run_task('Hello again')
         self.assertTrue(result.ok, result.text)
         self.assertEqual(result.text, 'SECOND')

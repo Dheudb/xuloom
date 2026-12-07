@@ -13,6 +13,7 @@ function reply(res, text, name, args) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const chunk = (delta, finish_reason = null) => res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n');
   if (name) {
+    if (text) chunk({content:text});
     const specs = Array.isArray(name) ? name : [{name,args}];
     chunk({ tool_calls: specs.map((spec,index)=>({index,id:'fixture_'+ ++sequence,type:'function',function:{name:spec.name,arguments:JSON.stringify(spec.args)}})) });
     chunk({}, 'tool_calls');
@@ -31,20 +32,22 @@ const server = http.createServer((req, res) => {
       const task = human.findLast(m => m.content.startsWith('ULTRA_'))?.content || '';
       if (task.startsWith('ULTRA_SIMPLE')) {
         simpleCalls++;
-        assert.equal(body.tool_choice,'auto');
+        assert.equal(body.tool_choice || 'auto','auto');
         const names = body.tools.map(t=>t.function.name);
         assert(!names.includes('collaboration_decision'));
-        assert.deepEqual([...names].sort(),['ultra_prepare']);
-        return reply(res, null, 'ultra_answer', {answer:'SIMPLE_PASS'});
+        assert(names.includes('spawn_agent') && names.includes('file_read_tool'));
+        assert(!names.includes('ultra_prepare'));
+        return reply(res, 'SIMPLE_PASS');
       }
       if (task.startsWith('ULTRA_COMPLEX')) {
         switch (++calls) {
           case 1:
-            assert.equal(body.tool_choice,'auto');
-            assert(body.tools.some(t=>t.function.name==='ultra_prepare'));
-            return reply(res, null, 'ultra_prepare', {task_type:'multi_path',main_task:'Organize the main note',evidence:'provided',rationale:'Independent supplied sources',workers:[
-              {description:'第一来源',prompt:'CHILD_FIRST: check source one'},
-              {description:'第二来源',prompt:'CHILD_SECOND: check source two'}]});
+            assert.equal(body.tool_choice || 'auto','auto');
+            assert(body.tools.some(t=>t.function.name==='spawn_agent'));
+            assert(!body.tools.some(t=>t.function.name==='ultra_prepare'));
+            return reply(res, 'Independent supplied sources', [
+              {name:'spawn_agent',args:{description:'第一来源',prompt:'CHILD_FIRST: check source one'}},
+              {name:'spawn_agent',args:{description:'第二来源',prompt:'CHILD_SECOND: check source two'}}]);
           case 2:
             assert(body.tools.some(t => t.function.name === 'spawn_agent'));
             return reply(res, null, 'file_write_tool', { file_path: 'main-evidence.txt', content: 'PARENT_WORK' });
@@ -111,8 +114,6 @@ async function cli() {
     assert.equal(await page.locator('.turn-retry:not(.turn-decision)').count(), 0, 'Simple conversation has no protocol retry');
     const originalId=await page.locator('.session-item.active').getAttribute('data-session-id');
     await send('ULTRA_COMPLEX: Compare two independent evidence sources, organize a main note, and synthesize.');
-    await page.locator('.turn-commentary').filter({hasText:'Independent supplied sources'}).waitFor();
-    assert.equal(await page.locator('.message-text').filter({hasText:'Independent supplied sources'}).count(),0,'Model-authored approach belongs in the process');
     await page.locator('.turn-commentary').filter({hasText:'PROVISIONAL_MUST_WAIT'}).waitFor();
     assert.equal(await page.locator('.message-text').filter({hasText:'PROVISIONAL_MUST_WAIT'}).count(),0,'Provisional output must stream inside process, never as the final answer');
     await page.getByText('等待 2 个子代理返回结果，全部结束后再汇总。', { exact: true }).waitFor();
@@ -158,10 +159,10 @@ async function cli() {
     assert((await page.locator('.turn-process').last().innerText()).includes('PROVISIONAL_MUST_WAIT'),'Draft remains in the saved process after restart');
     assert.equal(await page.locator('.turn-process').last().locator('.turn-commentary').filter({hasText:'Independent supplied sources'}).count(),1,'Accepted approach survives restart once');
     assert.equal(await page.locator('.message-text').filter({hasText:'PROVISIONAL_MUST_WAIT'}).count(),0);
-    assert.equal(await page.locator('.turn-process').last().locator('.turn-tool').count(),4);
+    assert.equal(await page.locator('.turn-process').last().locator('.turn-tool').count(),3);
     assert(!(await page.locator('.conversation').innerText()).includes('"decision"'));
     await capture(); await app.close(); app = null;
     await cli(); assert.equal(simpleCalls, 3); assert.deepEqual(failures, []);
-    console.log('PASS: desktop + CLI native Ultra assessment; simple conversation one request/zero workers; planned workers run alongside main work; wait-all synthesis and live history survive restart. Loopback models only.');
+    console.log('PASS: desktop + CLI direct Ultra execution; simple conversation one request/zero workers; direct workers run alongside main work; wait-all synthesis and live history survive restart. Loopback models only.');
   } finally { if (app) await app.close().catch(() => {}); server.closeAllConnections(); server.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

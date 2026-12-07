@@ -4,6 +4,14 @@
 
 ## [未发布]
 
+## [0.2.22] - 2026-12-07
+
+### 协作档位
+- Solo 保留普通工具和搜索并禁止委派；Auto 按收益选择委派；Ultra 全程主动寻找独立调查、实现和验证，主代理继续主线，简单任务直接回答。
+- 移除 Ultra 首轮只开放 ultra_prepare 及拒绝普通工具的关卡，Chat / Responses / Anthropic 共用普通请求路径，不强制计划往返或关闭并行工具调用。已有子代理时直接开放管理入口。
+- ultra_prepare 保留为按需发现的批量计划工具，旧 ultra_answer 和计划回执继续兼容；等待结果、权限、取消、恢复和宿主限制不变。
+- 同步 CLI 帮助与桌面中英文说明。替换并缩短现有档位指引，无新依赖、持久状态、默认模型调用或推理强度覆盖。
+
 ## [0.2.21] - 2026-12-07
 
 ### 模型错误与文件预览
@@ -391,3 +399,5 @@
 [0.1.46]: https://github.com/Dheudb/xuloom/compare/v0.1.45...v0.1.46
 
 [0.2.21]: https://github.com/Dheudb/xuloom/compare/v0.2.20...v0.2.21
+
+[0.2.22]: https://github.com/Dheudb/xuloom/compare/v0.2.21...v0.2.22

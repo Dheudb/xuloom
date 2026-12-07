@@ -267,8 +267,9 @@ class CliTests(unittest.TestCase):
         first, _, result = self.cli("exec", "Hello", "--collaboration", "ultra")
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertEqual(len(self.requests), 1)
-        self.assertEqual({'ultra_prepare'},{t['function']['name'] for t in self.requests[0]['tools']})
-        self.assertEqual(self.requests[0]['tool_choice'],'auto')
+        self.assertTrue({'spawn_agent', 'web_search_tool', 'file_read_tool'} <= {t['function']['name'] for t in self.requests[0]['tools']})
+        self.assertNotIn('ultra_prepare', {t['function']['name'] for t in self.requests[0]['tools']})
+        self.assertEqual(self.requests[0].get('tool_choice', 'auto'),'auto')
         self.assertEqual(result["text"], "CLI_RESULT_你好")
         self.assertIn("# Collaboration: ultra", json.dumps(self.requests[-1]))
         sid = result["session_id"]

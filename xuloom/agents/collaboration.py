@@ -59,19 +59,16 @@ def require_delegation(context):
         raise ValueError("Solo 独立模式禁止委派。请用户切换到 Auto 或 Ultra；完全访问不会解除此限制。")
 
 
-def instructions(profile, *, assessment=False):
+def instructions(profile):
     mode = profile["mode"]
     principle = {
-        "solo": "Complete work yourself. Do not spawn or resume subagents. If the user explicitly requests parallel workers, explain Solo is selected and ask them to switch the collaboration menu; do not switch it yourself.",
+        "solo": "Complete work yourself using tools; do not delegate or resume subagents. If workers are requested, ask the user to switch mode; never switch it yourself.",
         "auto": "Delegate clearly independent work when benefits exceed coordination cost; answer simple tasks directly.",
-        "ultra": "Proactive Multi-agent delegation is active. "
-            "Familiarity with a subject is not external evidence. Request search when evidence/current facts are needed; "
-            "give workers distinct independent tasks and continue the main work yourself. "
-            "Use sequential only for dependent work; never invent workers to meet a quota. Collect results before synthesis.",
+        "ultra": "Proactive delegation is active throughout the task. "
+            "When independent investigation, implementation or verification can improve quality or save time, "
+            "delegate it early and continue the main work yourself. "
+            "Answer simple tasks directly; do dependent work sequentially. Never invent workers to meet a quota.",
     }[mode]
-    if mode == 'ultra' and assessment:
-        principle += (' Answer simple, self-contained tasks directly; '
-            'use ultra_prepare for research, substantial comparisons and multiple substantive ideas or approaches.')
     return (f"# Collaboration: {mode}\n{principle}\n"
-            "Give self-contained assignments and avoid duplicate work. "
-            "Runtime queues workers FIFO; no manual concurrency batching. Auto/Ultra change initiative, not quantities or permissions.")
+            "Search for needed evidence. Give distinct, self-contained assignments; collect results before synthesis. "
+            "Runtime queues workers FIFO; mode changes neither limits nor permissions.")

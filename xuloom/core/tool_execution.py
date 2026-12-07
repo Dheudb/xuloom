@@ -203,9 +203,6 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
     else:
         effective_tools = {}
         try:
-            from xuloom.agents.ultra_execution import required, NAMES
-            if user_turn_id and required(self) and tool_name not in NAMES:
-                raise ValueError('Use ultra_prepare before starting substantive work in Ultra. This call was not executed.')
             effective_tools = self._get_effective_tools()
             if tool_name not in effective_tools:
                 raise KeyError(f"Tool '{tool_name}' is not available in current mode.")

@@ -38,7 +38,8 @@ class LeanCatalogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ultra_plan_and_custom_tools_remain_visible(self):
         self.engine.set_collaboration_mode('ultra', persist=False)
-        self.assertEqual(self.names(),{'ultra_prepare'})
+        self.assertTrue({'spawn_agent', 'web_search_tool', 'web_fetch_tool', 'file_read_tool'} <= self.names())
+        self.assertNotIn('ultra_prepare', self.names())
         self.assertIn('ultra_answer', self.engine.available_tools, 'Saved legacy calls remain executable, but are not advertised for greetings')
         self.engine.tool_context['collaboration_run']['assessment']={'kind':'work'}
         self.assertIn('spawn_agent', self.names())

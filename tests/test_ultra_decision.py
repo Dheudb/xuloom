@@ -32,9 +32,10 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.text, '4'); self.assertTrue(result.ok)
         self.assertEqual(len(self.requests), 1)
         request = self.requests[0]
-        self.assertEqual(request['tool_choice'],'auto')
+        self.assertEqual(request.get('tool_choice', 'auto'),'auto')
         names = {t['function']['name'] for t in request['tools']}
-        self.assertEqual(names,{'ultra_prepare'})
+        self.assertTrue({'spawn_agent', 'web_search_tool', 'file_read_tool'} <= names)
+        self.assertNotIn('ultra_prepare', names)
         self.assertNotIn('collaboration_decision', names)
         self.assertNotIn('Ultra collaboration decision', json.dumps(request['messages']))
         self.assertNotIn('decision', self.engine.tool_context['collaboration_run'])
@@ -55,7 +56,8 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests),2)
         self.assertIn('Inspected evidence',json.dumps(self.requests[-1]['messages']))
         system = '\n'.join(m['content'] for m in self.requests[0]['messages'] if m['role']=='system')
-        self.assertIn('use ultra_prepare for research',system)
+        self.assertIn('Proactive delegation is active throughout the task',system)
+        self.assertNotIn('use ultra_prepare',system)
         self.assertNotIn('Scientific/technical ideation',system)
         commentary = [e for e in self.events if e.get('source')=='ultra_prepare']
         self.assertEqual(len(commentary),1)
@@ -133,12 +135,13 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests),1)
         self.assertFalse(any(e['type']=='tool_protocol_error' for e in self.events))
 
-    async def test_undeclared_initial_work_cannot_bypass_assessment_or_create_side_effects(self):
-        self.fixture([('record_tool','{"value":"MUST_NOT_EXECUTE"}'),('ultra_answer','{"answer":"A simple reply"}')])
-        result=await self.run_task('Hello')
+    async def test_initial_work_needs_no_assessment_and_preserves_its_receipt(self):
+        self.fixture([('record_tool','{"value":"WORK"}'),'Done'])
+        result=await self.run_task('Record work')
         self.assertTrue(result.ok,result)
-        self.assertEqual(self.tool.calls,[])
-        self.assertIn('not executed',json.dumps(self.requests[-1]['messages']))
+        self.assertEqual(self.tool.calls,['WORK'])
+        self.assertEqual(len(self.requests),2)
+        self.assertNotIn('assessment',self.engine.tool_context['collaboration_run'])
 
     async def test_anthropic_assessment_keeps_thinking_and_uses_supported_auto_tool_choice(self):
         import importlib
@@ -166,7 +169,7 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.text,'ANTHROPIC_SIMPLE')
         self.assertEqual(len(requests),1)
         self.assertEqual(requests[0]['thinking'],{'type':'enabled','budget_tokens':2048})
-        self.assertEqual(requests[0]['tool_choice']['type'],'auto')
+        self.assertNotIn('tool_choice',requests[0])
 
     async def test_invalid_research_plan_repairs_before_actions_and_dispatches_one_distinct_worker(self):
         from xuloom.tools.web_tool import WebSearchTool

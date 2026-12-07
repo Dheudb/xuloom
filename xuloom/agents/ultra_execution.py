@@ -1,4 +1,4 @@
-"""One native Ultra assessment; work uses existing tools, receipts and worker lifecycle."""
+"""Optional Ultra batch planning and compatibility with saved assessment receipts."""
 import hashlib
 import json
 from typing import Literal
@@ -10,7 +10,8 @@ from xuloom.core.run_result import PersistenceError
 NAMES = frozenset({'ultra_answer', 'ultra_prepare'})
 
 
-def required(engine):
+def available(engine):
+    """Whether the optional batch planner is eligible, never a gate on ordinary work."""
     return (getattr(engine,'collaboration_mode','auto') == 'ultra' and getattr(engine,'agent_depth',0) == 0
         and NAMES <= getattr(engine,'available_tools',{}).keys()
         and not engine.tool_context.get('external_backend') and not engine.tool_context.get('review_scope')
@@ -50,7 +51,7 @@ class PrepareInput(BaseModel):
 
 class UltraAnswerTool(BaseAgenticTool):
     name = 'ultra_answer'
-    description = 'Answer a simple greeting, bounded fact or small self-contained task. Research, comparisons and multiple substantive ideas require ultra_prepare.'
+    description = 'Legacy simple-answer receipt; normal replies need no tool call.'
     input_schema = AnswerInput
     is_read_only = True
     async def execute(self, **kwargs):
@@ -59,7 +60,7 @@ class UltraAnswerTool(BaseAgenticTool):
 
 class UltraPrepareTool(BaseAgenticTool):
     name = 'ultra_prepare'
-    description = 'Prepare complex work: request needed external evidence and distinct parallel assignments. Use multi_path for multiple approaches; sequential only for dependencies.'
+    description = 'Optional batch plan for searches and independent assignments. Direct tools and spawn_agent need no prior plan.'
     input_schema = PrepareInput
     is_read_only = True
     def get_tool_definition(self):
@@ -82,7 +83,7 @@ async def execute(engine, tool_name, values, *, turn, event_callback, sys_print_
     run = engine.tool_context['collaboration_run']
     if run.get('assessment'):
         return 'Assessment already recorded; inspect existing tool/worker receipts. No operations were replayed.'
-    if not required(engine):
+    if not available(engine):
         raise ValueError('Ultra assessment is not active for this task')
     if tool_name == 'ultra_answer':
         answer = AnswerInput.model_validate(values).answer.strip()
