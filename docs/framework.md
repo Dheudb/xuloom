@@ -177,6 +177,8 @@ Anthropic 模型声明相应能力后通过 `output_config.effort` 传递；不�
 
 ## 命令会话
 
+宿主显式设置 `XULOOM_MAX_TURNS=unlimited` 时不限制模型/工具内部循环轮数；默认仍为 1000，显式数字上限仍有效。它不取消用户停止、配置的预算、模型流空闲超时或工具自身明确设置的期限。
+
 新增 `command_tool`，保留已有 `bash_tool` 和后台任务接口。
 
 - `start`：优先使用 `argv`（程序和参数数组），也可使用 `command` 执行 shell；默认工作目录为当前会话目录。

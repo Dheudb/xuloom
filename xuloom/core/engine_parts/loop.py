@@ -128,7 +128,7 @@ class TurnLoopMixin(EngineState):
 
     def _build_loop_state(self) -> dict:
         env_max = os.environ.get("XULOOM_MAX_TURNS", "")
-        max_turns = int(env_max) if env_max.isdigit() else 1000
+        max_turns = None if env_max.strip().lower() == "unlimited" else (int(env_max) if env_max.isdigit() else 1000)
         if hasattr(self, "_max_turns_override") and self._max_turns_override:
             max_turns = self._max_turns_override
         output_budget = getattr(self, "_output_budget_override", None) or None
@@ -222,7 +222,7 @@ class TurnLoopMixin(EngineState):
         loop_state = self._build_loop_state()
         counters = {"protocol_failures": 0, "input_failures": 0}
 
-        while loop_state["turn_count"] < loop_state["max_turns"]:
+        while loop_state["max_turns"] is None or loop_state["turn_count"] < loop_state["max_turns"]:
             from xuloom.core.steering import consume
             try:
                 await consume(self, event_callback)

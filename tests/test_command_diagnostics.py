@@ -144,6 +144,20 @@ from xuloom.models import ToolCall, model_response
 
 
 class CommandEngineFeedbackTests(AdapterFixture):
+    async def test_explicit_unlimited_turns_preserves_real_completion(self):
+        self.adapter.script = [model_response(tool_calls=[ToolCall("inspect", "command_tool", {"action":"capabilities"})]),
+                               model_response(text="completed")]
+        with patch.dict(os.environ, {"XULOOM_MAX_TURNS":"unlimited"}):
+            async with self.engine() as engine:
+                self.assertIsNone(engine._build_loop_state()["max_turns"])
+                events = [e async for e in engine.submit_message("Inspect the local runtime",sys_print_callback=lambda _:None)]
+                self.assertTrue(events[-1]["result"]["ok"])
+                self.assertEqual(len(self.adapter.requests),2)
+                with patch.dict(os.environ, {"XULOOM_MAX_TURNS":"3"}):
+                    self.assertEqual(engine._build_loop_state()["max_turns"],3)
+                with patch.dict(os.environ, {"XULOOM_MAX_TURNS":""}):
+                    self.assertEqual(engine._build_loop_state()["max_turns"],1000)
+
     async def test_engine_receives_the_error_without_another_tool_call(self):
         self.adapter.script = [model_response(tool_calls=[ToolCall("failed-command", "command_tool", {
             "argv": [sys.executable,"-c","import sys;print('ORIGINAL_ERROR',file=sys.stderr);sys.exit(2)"], "wait_ms":20000})]),
