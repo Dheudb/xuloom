@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { X, KeyRound, Check, FolderOpen, Archive, Puzzle, Bot, Plug, Link2, Server, ImagePlus, Plus, Trash2, ChevronDown, Coins } from "lucide-react";
+import { X, KeyRound, Check, FolderOpen, Archive, Puzzle, Bot, Plug, Link2, Server, ImagePlus, Plus, Trash2, ChevronDown, Coins, Search } from "lucide-react";
 import type { EngineEvent, ModelConfig, SessionCatalog } from "./types";
 import Markdown from "./Markdown";
 import ArchivePanel from "./ArchivePanel";
@@ -12,6 +12,7 @@ import { ReasoningSettings } from "./ReasoningControls";
 import { ContextSettings } from "./ContextSettings";
 import TaskReadiness from './TaskReadiness';
 import CostSettings from "./CostSettings";
+import SearchSettings from "./SearchSettings";
 import MaintenanceSettings from "./MaintenanceSettings";
 import { displayName, getLanguage, setLanguage, t, tServer, tx, untranslated, type Language } from "./i18n";
 import BuildDetails from './BuildDetails';
@@ -68,6 +69,7 @@ export function SettingsDialog({
   initialTab?: string;
 }) {
   const [tab, setTab] = useState(CORE && ["readiness", "media", "maintenance", "remote"].includes(initialTab || "") ? "model" : initialTab || "model");
+  const extensionView = ["skills", "agents", "mcp"].includes(initialTab || "");
   const dialogRef = useRef<HTMLElement>(null);
   // Pages backed by plugins appear only while their plugin is loaded (e.g. media → 生成模型).
   const [pluginMethods, setPluginMethods] = useState<string[]>([]);
@@ -99,7 +101,9 @@ export function SettingsDialog({
   const [deleteId, setDeleteId] = useState("");
   const savedConnection = config?.connections?.find((item) => item.connectionId === form.connectionId);
   const [error, setError] = useState("");
+  const [searchOptionsOpen, setSearchOptionsOpen] = useState(false);
   useEffect(() => {
+    if (extensionView) return;
     let active = true;
     loadModel().then((value) => {
       if (!active) return;
@@ -160,7 +164,7 @@ export function SettingsDialog({
         <header>
           <div>
             <span className="eyebrow">WORKBENCH SETTINGS</span>
-            <h2>{tx("设置{value}", { value: targetLabel ? " · " + targetLabel : "" })}</h2>
+            <h2>{extensionView ? t("扩展") : t("设置与模型")}{targetLabel ? " · " + targetLabel : ""}</h2>
           </div>
           <div className="settings-header-actions">
             <label className="settings-language">
@@ -183,11 +187,20 @@ export function SettingsDialog({
               const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
               buttons[event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowUp" ? -1 : 1) + buttons.length) % buttons.length]?.click();
             }}>
-            {[{ id: "readiness", label: t("任务准备"), icon: Check }, { id: "model", label: t("模型连接"), icon: KeyRound }, { id: "media", label: t("生成模型"), icon: ImagePlus }, { id: "cost", label: t("费用"), icon: Coins }, { id: "maintenance", label: t("备份与维护"), icon: Archive }, { id: "skills", label: "Skills", icon: Puzzle }, { id: "agents", label: "Subagents", icon: Bot }, { id: "mcp", label: t("MCP 服务"), icon: Plug }, { id: "remote", label: t("SSH 远程"), icon: Server }, { id: "workspace", label: t("工作区"), icon: FolderOpen }, { id: "archives", label: t("已归档会话"), icon: Archive }].filter(({ id }) => (!CORE || !["readiness", "media", "maintenance", "remote"].includes(id)) && (id !== "media" || mediaAvailable)).map(({ id, label, icon: Icon }) =>
-              <button key={id} role="tab" id={"settings-tab-" + id} aria-selected={tab === id} aria-controls={"settings-panel-" + id} tabIndex={tab === id ? 0 : -1}
+            {(extensionView ? [
+              { heading: t("扩展"), items: [{ id: "skills", label: "Skills", icon: Puzzle }, { id: "agents", label: "Subagents", icon: Bot }, { id: "mcp", label: t("MCP 服务"), icon: Plug }] },
+            ] : [
+              { heading: t("日常使用"), items: [{ id: "model", label: t("模型连接"), icon: KeyRound }, { id: "search", label: t("网页搜索"), icon: Search }, { id: "media", label: t("生成模型"), icon: ImagePlus }, { id: "cost", label: t("费用"), icon: Coins }] },
+              { heading: t("工作区与数据"), items: [{ id: "workspace", label: t("工作区"), icon: FolderOpen }, { id: "archives", label: t("已归档会话"), icon: Archive }, { id: "maintenance", label: t("备份与维护"), icon: Archive }] },
+              { heading: t("高级"), items: [{ id: "readiness", label: t("任务准备"), icon: Check }, { id: "remote", label: t("SSH 远程"), icon: Server }] },
+            ]).map(group => ({ ...group, items: group.items.filter(({ id }) => (!CORE || !["readiness", "media", "maintenance", "remote"].includes(id)) && (id !== "media" || mediaAvailable)) })).filter(group => group.items.length).map(group => <div className="settings-nav-group" key={group.heading}>
+              <span className="settings-nav-heading">{group.heading}</span>
+              {group.items.map(({ id, label, icon: Icon }) => <button key={id} role="tab" id={"settings-tab-" + id} aria-selected={tab === id} aria-controls={"settings-panel-" + id} tabIndex={tab === id ? 0 : -1}
                 onClick={(event) => { setTab(id); setError(""); event.currentTarget.focus(); }}><Icon size={16} />{label}</button>)}
+            </div>)}
           </nav>
           <div className={"settings-content" + (tab === "model" ? " model-settings-content" : "")}>
+        {tab === "search" && <div role="tabpanel" id="settings-panel-search" aria-labelledby="settings-tab-search"><SearchSettings connection={config} editConnection={() => { setSearchOptionsOpen(true); setTab("model"); requestAnimationFrame(() => dialogRef.current?.querySelector(".connection-search-settings")?.scrollIntoView({ block: "center" })); }} /></div>}
         {tab === 'readiness' && <div role="tabpanel" id="settings-panel-readiness" aria-labelledby="settings-tab-readiness"><TaskReadiness invoke={extensions?.invoke || ((method,params)=>window.xuloom.invoke(method,params))} /></div>}
         {tab === "media" && mediaAvailable && <div role="tabpanel" id="settings-panel-media" aria-labelledby="settings-tab-media"><MediaSettings invoke={extensions?.invoke || ((method, params) => window.xuloom.invoke(method, params))} busy={extensions?.busy} hasSession={!!extensions} control={mediaControl} /></div>}
         {tab === "maintenance" && <div role="tabpanel" id="settings-panel-maintenance" aria-labelledby="settings-tab-maintenance"><MaintenanceSettings /></div>}
@@ -313,7 +326,7 @@ export function SettingsDialog({
 </div>}
           {discoveryStatus && !managingModels && <p role="status" className="model-status">{discoveryStatus}</p>}
           </div>
-          <details className="model-options"><summary><span>{t("更多设置")}</span><small>{t("思考、上下文、搜索与代理")}</small><ChevronDown size={15} /></summary><div className="model-options-body">
+          <details className="model-options" open={searchOptionsOpen} onToggle={event => setSearchOptionsOpen(event.currentTarget.open)}><summary><span>{t("更多设置")}</span><small>{t("思考、上下文与连接")}</small><ChevronDown size={15} /></summary><div className="model-options-body">
             <ContextSettings provider={form.provider} value={form.modelContext[form.model]} spec={savedConnection?.baseUrl === form.baseUrl && savedConnection?.provider === form.provider ? savedConnection.modelSpecs?.[form.model] : undefined} change={value => setForm({ ...form, modelContext: { ...form.modelContext, [form.model]: value } })} />
             <section className="model-option-section"><h4>{t("连接选项")}</h4><div className="model-options-grid">          <label>{t("连接名称")}<input aria-label={t("连接名称")} value={form.connectionName} onChange={(event) => setForm({ ...form, connectionName: event.target.value })} /></label>
           <label>{t("连接方式")}<select aria-label={t("连接方式")} value={form.networkMode}
@@ -341,8 +354,9 @@ export function SettingsDialog({
             setForm({ ...form, modelReasoning });
           }} />}
 </section>
-            <section className="model-option-section"><h4>{t("搜索")}</h4>          <label>{t("联网搜索")}<select aria-label={t("联网搜索")} value={form.nativeSearch.backend} onChange={event => setForm({ ...form, nativeSearch: { ...form.nativeSearch, backend: event.target.value } })}>
-              <option value="builtin">{t("内置搜索")}</option>
+            <section className="model-option-section connection-search-settings"><h4>{t("此连接的搜索")}</h4>          <label>{t("联网搜索")}<select aria-label={t("联网搜索")} value={form.nativeSearch.backend} onChange={event => setForm({ ...form, nativeSearch: { ...form.nativeSearch, backend: event.target.value } })}>
+              <option value="builtin">{t("通用搜索")}</option>
+              <option value="service">{t("通用搜索（需配置）")}</option>
               <option value="openai">OpenAI（Responses）</option>
               <option value="openai-chat">{t("OpenAI（搜索模型）")}</option>
               <option value="anthropic">Anthropic</option>
@@ -350,8 +364,9 @@ export function SettingsDialog({
               <option value="qwen">{t("通义千问（Responses）")}</option>
             </select>
           </label>
-          {form.nativeSearch.backend !== 'builtin' && <>
-            <p className="fine-print">{t("共用此连接的 Key。接口需支持原生搜索，调用可能计费。")}</p>
+          <p className="fine-print">{['builtin', 'service'].includes(form.nativeSearch.backend) ? t("使用通用搜索页中选择的服务。") : t("使用此连接的 Key，搜索可能计费。")}</p>
+          <button className="text-button" onClick={() => setTab("search")}>{t("管理通用搜索")}<Search size={14} /></button>
+          {!['builtin', 'service'].includes(form.nativeSearch.backend) && <>
             {form.nativeSearch.backend !== 'deepseek' && <label>{t("搜索模型（可选）")}<input aria-label={t("搜索模型")} placeholder={t("留空使用当前模型")} value={form.nativeSearch.model} onChange={event => setForm({ ...form, nativeSearch: { ...form.nativeSearch, model: event.target.value } })} />
             </label>}
             <details><summary>{t("搜索接口地址")}</summary><label>{t("搜索 API 根地址（可选）")}<input aria-label={t("搜索 API 根地址")} placeholder={t("留空复用上面的 API 地址")} value={form.nativeSearch.baseUrl} onChange={event => setForm({ ...form, nativeSearch: { ...form.nativeSearch, baseUrl: event.target.value } })} />

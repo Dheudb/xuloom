@@ -361,6 +361,9 @@ class ConversationPolicyTests(unittest.IsolatedAsyncioTestCase):
         request = self.requests[0]
         system = "\n".join(message["content"] for message in request["messages"] if message["role"] == "system")
         self.assertIn("Proactive delegation is active throughout the task", system)
+        self.assertIn("complex research or multi-part tasks", system)
+        self.assertIn("use spawn_agent early", system)
+        self.assertIn("Choose useful assignments, not a headcount", system)
         self.assertNotIn("use ultra_prepare", system)
         self.assertIn("continue the main work yourself", system)
         self.assertEqual(system.count("# Collaboration: ultra"), 1)

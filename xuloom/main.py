@@ -64,10 +64,12 @@ async def _use_saved_model(engine, connection_id, model):
         console.print("[yellow]Wait for background agents or stop them before switching.[/yellow]")
         return False
     from xuloom.core.config import update_config
-    from xuloom.core.model_catalog import model_selection
+    from xuloom.core.model_catalog import model_selection, session_config
     import copy
     try:
         cfg = await asyncio.to_thread(update_config, lambda latest: select_model(latest, connection_id, model))
+        cfg = session_config(cfg, {"connectionId": connection_id, "model": model,
+            "reasoning": (getattr(engine, "model_selection", None) or {}).get("reasoning", {})}, required=True)
         selected = active_connection(cfg)
         apply_connection_env(selected)
         previous_client, previous_compactor = engine.client, engine.compactor

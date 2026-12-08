@@ -104,6 +104,10 @@ async function collect(screen) {
     }
     await page.locator('#settings-tab-model').click();
     await shot('i18n-settings.png');
+    await page.getByRole('button', { name: 'Close settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Extensions', exact: true }).click();
+    for (const tab of await page.locator('[id^="settings-tab-"]').all()) { await tab.click(); await collect('extensions: ' + (await tab.innerText()).trim()); }
+
     // Switching back restores Chinese.
     await Promise.all([page.waitForEvent('load'), page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('zh')]);
     await page.getByRole('button', { name: '新建会话' }).first().waitFor();

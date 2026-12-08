@@ -49,7 +49,7 @@ const ready=new Promise((resolve,reject)=>{
   assert.equal(worker.backend,'codex');assert.equal(worker.status,'completed');assert.equal(worker.turn,2);assert.equal(worker.model,'owned-codex-model');
   fs.mkdirSync(path.join(root,'test-results'),{recursive:true});
   await capture(path.join(root,'test-results/codex-workbench.png'));
-  await page.getByRole('button',{name:'设置与模型',exact:true}).click();
+  await page.getByRole('button',{name:'扩展',exact:true}).click();
   await page.getByRole('tab',{name:'Subagents',exact:true}).click();
   await page.getByRole('button',{name:'新建 Subagent',exact:true}).click();
   await page.getByLabel('代理后端',{exact:true}).selectOption('codex');

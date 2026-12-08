@@ -29,7 +29,7 @@ async function inspectInstructions(name, text) {
  page=await app.firstWindow();page.setDefaultTimeout(30000);page.on('pageerror',e=>errors.push(e.message));
  await page.waitForFunction(()=>document.querySelector('.new-task')?.disabled===false);
  await page.locator('.new-task').click();await page.locator('.session-item.active').waitFor();
- await page.getByRole('button',{name:'设置与模型',exact:true}).click();
+ await page.getByRole('button',{name:'扩展',exact:true}).click();
  await page.getByRole('tab',{name:'Skills',exact:true}).click();
  await page.getByRole('button',{name:'新建 Skill',exact:true}).click();
  await page.getByLabel('扩展名称',{exact:true}).fill('evidence-check');
@@ -91,7 +91,7 @@ async function inspectInstructions(name, text) {
  const input=page.getByRole('textbox',{name:'任务输入'});await input.fill('$evidence');await input.focus();
  await page.getByRole('option').filter({hasText:'evidence-check'}).click();
  assert.equal(await input.inputValue(),'');
- await page.getByRole('button',{name:'设置与模型',exact:true}).click();await page.getByRole('tab',{name:'MCP 服务',exact:true}).click();
+ await page.getByRole('button',{name:'扩展',exact:true}).click();await page.getByRole('tab',{name:'MCP 服务',exact:true}).click();
  await page.getByRole('button',{name:'打开 MCP 管理',exact:true}).click();await page.getByRole('dialog',{name:'MCP 市场',exact:true}).waitFor();
  await page.getByRole('button',{name:'关闭 MCP 市场',exact:true}).click();
  await app.close();app=await electron.launch({executablePath:process.env.XULOOM_TEST_EXECUTABLE,args:process.env.XULOOM_TEST_EXECUTABLE?[]:[root],env});page=await app.firstWindow();page.setDefaultTimeout(30000);page.on('pageerror',e=>errors.push(e.message));await page.locator('.session-item.active').waitFor();

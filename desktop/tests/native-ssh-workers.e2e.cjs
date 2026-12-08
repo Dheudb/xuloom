@@ -19,7 +19,7 @@ let app, page;
  await page.locator('.new-task').click();
  await page.locator('.session-item.active').waitFor();
  const parentId=await page.locator('.session-item.active').getAttribute('data-session-id');
- await page.getByRole('button',{name:'设置与模型',exact:true}).click();
+ await page.getByRole('button',{name:'扩展',exact:true}).click();
  await page.getByRole('tab',{name:'Subagents',exact:true}).click();
  await page.getByRole('button',{name:'新建 Subagent',exact:true}).click();
  await page.getByLabel('扩展名称',{exact:true}).fill('remote-auditor');

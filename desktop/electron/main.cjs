@@ -101,6 +101,7 @@ const engineMethods = new Set([
   "agents.pipeline",
   "config.save",
   "config.get",
+  "config.webSearch",
   "config.select",
   "config.reasoning",
   "config.delete",
@@ -551,6 +552,7 @@ async function invoke(method, params) {
     }
     return true;
   }
+  if (method === "config.webSearch") return globalConfig().request(method, params);
   if (method === "config.get" && !params.session) return globalConfig().request("config.get");
   // Browsing is read-only and does not require a conversation or model setup.
   // Installation, testing and OAuth still require their actual owning session.

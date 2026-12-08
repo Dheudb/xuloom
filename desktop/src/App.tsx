@@ -584,7 +584,7 @@ export default function App() {
     finally { setCollaborationChanging(false); }
   }
   function openSettings(tab?: string) {
-    setSettingsTab(tab);
+    setSettingsTab(tab || "model");
     setSettingsOpen(true);
   }
   const title = catalog.projects.flatMap((project) => project.sessions).find((row) => row.id === activeId)?.title ||
@@ -642,11 +642,12 @@ export default function App() {
             onClick={() => void openSettings(active ? "skills" : "mcp")}
           >
             <Blocks size={16} />{t("扩展")}</button>
+
+          <button className="sidebar-action" onClick={() => void openSettings()}>
+            <Settings2 size={16} />{t("设置与模型")}</button>
           <div className="local-status">
             <span />{t("本地工作区")}<span className="version" title={buildId ? t("构建 {buildId}", { buildId }) : t("开发版本")}>{appVersion ? "v" + appVersion : t("开发版")}{buildId ? " · " + buildId.slice(-4) : ""}</span>
           </div>
-          <button className="sidebar-action" onClick={() => void openSettings()}>
-            <Settings2 size={16} />{t("设置与模型")}</button>
         </div>
       </aside>
       <main className="main-panel">

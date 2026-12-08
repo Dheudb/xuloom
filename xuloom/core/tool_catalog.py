@@ -12,7 +12,7 @@ BRIEFS = {
     "grep_tool": "Search file contents with ripgrep regex; prefer this to shell grep/rg.",
     "glob_tool": "Find files by glob, newest first; omit pattern for a directory tree.",
     "ask_user_question_tool": "Ask the user for missing information or choices. Wait for their answer; never invent it.",
-    "web_search_tool": "Search the web; returns summaries and source URLs.",
+    "web_search_tool": "Search web; cite source URLs using [title](url).",
     "web_fetch_tool": "Read a web page; optionally focus extraction with prompt.",
     "spawn_agent": "Start a background subagent for an independent task; continue your work. Returns worker IDs.",
     "skill_tool": "Find and read enabled Skills or their text resources.",

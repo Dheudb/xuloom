@@ -187,7 +187,7 @@ export default function WorkbenchDialogs({
       )}
       {settingsOpen && (
         <SettingsDialog
-          key={activeId}
+          key={`${activeId}:${settingsTab || "model"}`}
           loadModel={() => invoke("config.get")}
           onModelLoaded={applyModel}
           targetLabel={active?.remote ? "SSH · " + active.remote.host : undefined}

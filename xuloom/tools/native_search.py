@@ -5,7 +5,7 @@ import httpx
 
 from xuloom.context.tool_results import build_tool_result
 
-BACKENDS = {"builtin", "openai", "openai-chat", "anthropic", "deepseek", "qwen"}
+BACKENDS = {"builtin", "openai", "openai-chat", "anthropic", "deepseek", "qwen", "service"}
 
 
 def normalize(value):
@@ -178,7 +178,9 @@ async def execute(context, query, limit, *, url=None):
     metadata = {"backend": backend, "query": query, "usage": usages, "search_model": model,
         "sources_in_content": True, "requested_results": limit}
     if url:
+        from xuloom.tools.web_content import blocked_page, restricted
         text = body.get("content")
+        if blocked_page(body.get("title"), text): return restricted(metadata)
         if not isinstance(text, str) or not text:
             return build_tool_result(ok=False, is_error=True, content="Native fetch returned no page content.", metadata={**metadata, "code": "no_results"})
         return build_tool_result(ok=True, content=text, metadata={**metadata, "sources": [source(url, body.get("title"))]})

@@ -65,9 +65,9 @@ def instructions(profile):
         "solo": "Complete work yourself using tools; do not delegate or resume subagents. If workers are requested, ask the user to switch mode; never switch it yourself.",
         "auto": "Delegate clearly independent work when benefits exceed coordination cost; answer simple tasks directly.",
         "ultra": "Proactive delegation is active throughout the task. "
-            "When independent investigation, implementation or verification can improve quality or save time, "
-            "delegate it early and continue the main work yourself. "
-            "Answer simple tasks directly; do dependent work sequentially. Never invent workers to meet a quota.",
+            "For complex research or multi-part tasks, use spawn_agent early for independent investigation or verification; "
+            "continue the main work yourself. Choose useful assignments, not a headcount. "
+            "Simple tasks and dependent steps may run alone.",
     }[mode]
     return (f"# Collaboration: {mode}\n{principle}\n"
             "Search for needed evidence. Give distinct, self-contained assignments; collect results before synthesis. "

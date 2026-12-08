@@ -54,7 +54,9 @@ const server = http.createServer((req, res) => {
     await page.getByRole('button', { name: '设置与模型' }).click();
     const tabs = await page.getByRole('tab').allTextContents();
     for (const label of ['生成模型', 'SSH 远程', '维护', '运行准备']) assert(!tabs.includes(label), tabs.join(','));
-    assert(tabs.includes('模型连接') && tabs.includes('Skills') && tabs.includes('MCP 服务'), tabs.join(','));
+    assert(tabs.includes('模型连接') && !tabs.includes('Skills') && !tabs.includes('MCP 服务'), tabs.join(','));
+    await page.getByRole('button', { name: '关闭设置', exact: true }).click();
+    await page.getByRole('button', { name: '扩展', exact: true }).click();
     await page.getByRole('tab', { name: 'Subagents', exact: true }).click();
     assert.equal(await page.getByText('执行位置', { exact: true }).count(), 0);
     await page.getByRole('button', { name: '关闭设置' }).click();

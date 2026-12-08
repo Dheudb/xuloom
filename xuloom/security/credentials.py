@@ -147,7 +147,7 @@ def transform(document, filename, *, protect=False, mcp=False):
             where = location + [key]
             server = mcp and len(location) == 2 and location[0] == "mcpServers"
             credential = not mcp and (not location and (name in SECRET_NAMES or name.endswith("_api_key")) or
-                len(location) == 2 and location[0] in {"model_connections", "media_connections"} and name == "api_key")
+                len(location) == 2 and location[0] in {"model_connections", "media_connections", "web_services"} and name == "api_key")
             if server and name in {"env", "headers"} and isinstance(item, dict):
                 result[key] = {field: secret(content, where + [field]) for field, content in item.items()}
             elif server and name=="auth" and isinstance(item,dict):

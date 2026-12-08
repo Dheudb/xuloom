@@ -63,7 +63,11 @@ def network_error(error, metadata, secrets=()):
         code = "invalid_http_status"
     elif status is not None:
         code = "http_error"
-    elif re.search(r"certificate|cert_verify|unknown issuer|tls handshake|ssl verification", lower):
+    elif re.search(r"certificate|cert_verify|unknown issuer|ssl verification", lower):
+        code = "tls_error"
+    elif re.search(r"tls handshake.*(?:eof|reset|closed|timeout)|unexpected eof", lower):
+        code = "connection_error"
+    elif "tls handshake" in lower:
         code = "tls_error"
     elif any(isinstance(e, (TimeoutError, httpx.TimeoutException, SearchTimeout)) for e in chain) or re.search(r"timed? ?out|timeoutexception", lower):
         code = "timeout"

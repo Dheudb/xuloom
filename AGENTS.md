@@ -18,7 +18,7 @@ The stable public API is what `xuloom/__init__.py` exports; everything else, inc
 - Python 3.10+ for the library and CLI. Keep the existing line endings of each file.
 - New capabilities should be reachable through the public extension points (`EngineConfig`, `PluginAPI`, hooks, `ModelAdapter`) rather than special cases in the engine.
 - Every bug fix comes with a regression test that fails before the fix. Tests use local fake model servers or `ScriptedAdapter` (`tests/test_model_adapters.py`); never real API keys.
-- Before handing off: `ruff check .`, `mypy`, and `python -m unittest discover -s tests`. Behaviour-preserving refactors should also compare `xuloom exec --json` request bodies against the previous version using a fake OpenAI-compatible server.
+- Before handing off: `ruff check .`, `mypy`, and focused Python tests for the affected behavior. Do not routinely run the full Python suite; reserve `python -m unittest discover -s tests` for broad changes or an explicit request. Behaviour-preserving refactors should also compare `xuloom exec --json` request bodies against the previous version using a fake OpenAI-compatible server.
 - Update the matching document in `docs/` and the "未发布" section of `CHANGELOG.md`. Dated validation reports belong in `docs/history/`.
 - Do not commit credentials, sessions, virtual environments or build output.
 

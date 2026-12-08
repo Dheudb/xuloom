@@ -149,6 +149,12 @@ IMPORTANT - Use the correct year in search queries:
             if callable(options):
                 settings = options()
                 backend = settings['profile']['backend']
+                from xuloom.tools.search_services import resolve, execute as service_execute
+                service = resolve(settings)
+                if service:
+                    return await service_execute(service, query, limit)
+                if backend == 'service':
+                    raise ValueError('Choose a general search service in search settings')
                 if backend != 'builtin':
                     from xuloom.tools.native_search import execute
                     return await execute(self.context, query, limit)
@@ -216,6 +222,10 @@ Usage notes:
                 return build_tool_result(ok=False, is_error=True, content="Use an HTTP(S) URL without embedded credentials.", metadata={"code": "invalid_url", "retryable": False})
             options = self.context.get('native_search_options')
             settings = options() if callable(options) else {}
+            from xuloom.tools.search_services import resolve, execute as service_execute
+            service = resolve(settings)
+            if service and service['reader_url']:
+                return await service_execute(service, prompt, 1, url=str(target))
             if settings.get('profile', {}).get('backend') == 'deepseek':
                 from xuloom.tools.native_search import execute
                 return await execute(self.context, prompt, 1, url=url)
@@ -227,6 +237,8 @@ Usage notes:
                     metadata={**info, "code": "response_too_large" if oversized else "unsupported_media_type", "media_type": media_type, "retryable": False})
             source = body.decode(encoding or "utf-8", errors="replace")
             text, title = await asyncio.to_thread(extract_page, source, media_type in {"text/html", "application/xhtml+xml"}, final_url)
+            from xuloom.tools.web_content import blocked_page, restricted
+            if blocked_page(title, text): return restricted(info)
             if not text.strip():
                 return build_tool_result(ok=False, is_error=True, content="Static fetch returned no readable text. The page may require JavaScript or login; browser_tool can inspect it with normal permissions.",
                     metadata={**info, "code": "no_readable_content", "retryable": False})

@@ -73,6 +73,12 @@ async def dispatch_protocol_rpc(bridge, method: str, params: dict):
                 await client.aclose()
         raise ValueError("Unknown SSH configuration operation")
 
+    if method == "config.webSearch":
+        from xuloom.tools.search_services import public, save
+        from xuloom.core.config import load_config, update_config
+        cfg = await asyncio.to_thread(update_config, lambda value: save(value, params)) if params else await asyncio.to_thread(load_config, decrypt_secrets=False)
+        return True, public(cfg)
+
     if method == "config.get":
         return True, bridge.config()
     if method == "config.models":

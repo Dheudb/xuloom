@@ -43,7 +43,7 @@ const ready=new Promise((resolve,reject)=>{
   assert.equal(worker.backend,backend);
   if(backend==='dsh'){
     await page.locator('.worker-model').filter({hasText:'DSH'}).waitFor();
-    await page.getByRole('button',{name:'设置与模型',exact:true}).click();
+    await page.getByRole('button',{name:'扩展',exact:true}).click();
     await page.getByRole('tab',{name:'Subagents',exact:true}).click();
     await page.getByRole('button',{name:'新建 Subagent',exact:true}).click();
     await page.getByLabel('代理后端',{exact:true}).selectOption('dsh');

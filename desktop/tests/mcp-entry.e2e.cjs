@@ -34,7 +34,7 @@ async function main(){try{
  const invalidSession=await page.evaluate(async()=>{try{await window.xuloom.invoke('mcp.market',{session:'not-a-session',source:'builtin'});return false;}catch{return true;}});
  assert.equal(invalidSession,true,'An invalid nonempty session must not silently fall back to global browsing');
  await dialog.getByRole('button',{name:'关闭 MCP 市场',exact:true}).click();
- await page.getByRole('button',{name:'设置与模型',exact:true}).click();await page.getByRole('tab',{name:'MCP 服务',exact:true}).click();
+ await page.getByRole('button',{name:'扩展',exact:true}).click();await page.getByRole('tab',{name:'MCP 服务',exact:true}).click();
  await page.getByRole('button',{name:'打开 MCP 管理',exact:true}).click();dialog=page.getByRole('dialog',{name:'MCP 市场',exact:true});
  await dialog.getByText('Exa Search',{exact:true}).waitFor();
  await dialog.getByRole('button',{name:'新建会话并配置',exact:true}).click();

@@ -90,7 +90,8 @@ async function run() {
       await openExtensions();
       await settings.getByRole('button', { name: '导入目录', exact: true }).waitFor();
       assert.equal(await settings.getByText(/FIXTURE_MODEL_CONFIG_UNAVAILABLE/).isVisible(), false);
-      await settings.getByRole('tab', { name: '模型连接', exact: true }).click();
+      await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
+      await page.getByRole('button', { name: '设置与模型', exact: true }).click();
       await settings.getByRole('alert').filter({ hasText: 'FIXTURE_MODEL_CONFIG_UNAVAILABLE' }).waitFor();
       assert.equal(await settings.getByRole('button', { name: '保存配置', exact: true }).count(), 0);
       await settings.getByRole('tab', { name: '工作区', exact: true }).click();

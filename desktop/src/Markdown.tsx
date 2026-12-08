@@ -5,12 +5,13 @@ import type { Root, RootContent } from "mdast";
 import type { VFile } from "vfile";
 import MathFormula from "./MathFormula";
 import MarkdownImage, { MarkdownImageContext } from "./MarkdownImage";
-import { createContext, useContext, useEffect, useRef, useState, type MouseEvent } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState, type MouseEvent } from "react";
 import { Check, Copy } from "lucide-react";
 import { fileReference, webReference } from "./references";
 import ReferenceIcon from "./ReferenceIcon";
 import { ReferenceNavigation } from "./ReferenceNavigation";
 import remarkReferenceList from "./remark-reference-list";
+import remarkCitations from "./remark-citations";
 import { t, tServer } from "./i18n";
 
 const ReferenceLabel = createContext(false);
@@ -62,6 +63,8 @@ function chatURL(value?: string) {
 
 export default function Markdown({ text, onOpenFile, sessionId, basePath, remoteUrl, allowImages = true }: { text: string; onOpenFile?: (path: string) => void; sessionId?: string; basePath?: string; remoteUrl?: string; allowImages?: boolean }) {
   const [linkError, setLinkError] = useState("");
+  const footnotePrefix = "citation-" + useId().replace(/[^a-zA-Z0-9]/g, "") + "-";
+  const localFootnote = (url: string) => url.startsWith("#" + footnotePrefix + "fn-") || url.startsWith("#" + footnotePrefix + "fnref-");
   const navigate = useContext(ReferenceNavigation);
   const canOpen = !!navigate || !!onOpenFile;
   function openFile(target: NonNullable<ReturnType<typeof fileReference>>) {
@@ -78,8 +81,9 @@ export default function Markdown({ text, onOpenFile, sessionId, basePath, remote
     <>
     <MarkdownImageContext.Provider value={{ sessionId, basePath }}>
     <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkMath, remarkDisplayMath, remarkReferenceList]}
-      urlTransform={(url, key) => key === "src" ? url : webReference(url) || chatURL(url) || (canOpen && fileReference(url) ? url : "")}
+      remarkPlugins={[remarkGfm, remarkMath, remarkDisplayMath, remarkReferenceList, remarkCitations]}
+      remarkRehypeOptions={{ clobberPrefix: footnotePrefix, footnoteLabel: t("参考来源"), footnoteBackLabel: t("返回引用") }}
+      urlTransform={(url, key) => key === "src" ? url : localFootnote(url) || /^#unresolved-citation-\d{1,4}$/.test(url) ? url : webReference(url) || chatURL(url) || (canOpen && fileReference(url) ? url : "")}
       components={{
         pre: ({ children, node }) => {
           const code = node?.children[0];
@@ -104,7 +108,9 @@ export default function Markdown({ text, onOpenFile, sessionId, basePath, remote
             ? <button className="inline-file-link" title={t("查看 {path}", { path })} onClick={() => openFile(file)}><ReferenceIcon path={file.path} /><code>{children}</code></button>
             : <code className={className}>{children}</code>;
         },
-        a: ({ children, href }) => {
+        a: ({ children, href, id }) => {
+          if (href?.startsWith("#unresolved-citation-")) return <sup className="citation-unresolved" title={t("引用 {id} 未关联来源", { id: href.slice(21) })}>[{children}?]</sup>;
+          if (href && localFootnote(href)) return <a id={id} href={href} className="citation-footnote" onClick={event => { event.preventDefault(); const target = document.getElementById(decodeURIComponent(href.slice(1))); target?.scrollIntoView({ block: "nearest" }); target?.focus(); }}>{children}</a>;
           const url = webReference(href || "") || chatURL(href);
           const file = href ? fileReference(href) : undefined;
           return <ReferenceLabel.Provider value={true}>{url ? <a href={url} title={url} className="markdown-link" target="_blank" rel="noopener noreferrer"
