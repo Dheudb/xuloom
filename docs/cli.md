@@ -105,11 +105,19 @@ Skills、子代理和 MCP 与桌面端共用引擎实现。CLI 在启动时读�
 | `/model` | 从已保存的连接和模型列表选择，不需要重新输入 Key |
 | `/thinking` | 选择思考开关，只显示当前模型已声明的能力 |
 | `/effort` | 选择模型支持的推理强度；也可直接输入 `/effort high` |
-| `/search` | 选择连接原生搜索，或 Jina、Brave、Tavily、DDGS |
+| `/search` | 选择模型自带搜索、Jina、Brave、Tavily、免费搜索或自定义 |
 | `/thinking status`、`/search status` | 查看当前推理设置和实际搜索服务 |
 
 这些菜单也在 `/palette` 中，选择和保存不调用模型或搜索服务。思考和强度保存在当前会话中，切换模型再切回会保留各模型的选择；恢复会话也会读取这些设置。OpenAI 模型只有声明支持 `none` 强度时才能通过该档关闭思考；不会为未知模型猜测开关或强度。
 
-搜索复用桌面的连接配置和通用服务凭据。`/search deepseek` 为当前保存的连接选择 DeepSeek 原生搜索；`/search jina` 把此连接设为跟随通用服务，并将通用默认服务设为 Jina。其他跟随通用设置的连接也会使用这一默认服务。`/search follow` 仅让当前连接跟随已有默认服务；原生搜索选择不会覆盖通用默认服务。服务首次使用时隐藏输入 Key；留空取消，不修改设置。高级地址与网络方式仍可使用 `xuloom search-config --help` 中的参数配置。
+搜索复用桌面的配置和服务凭据。`/search` 先选“默认搜索（全局）”或已保存连接，再选择服务；不会切换当前对话模型。连接默认“自动”：已识别且支持的官方原生搜索优先，否则使用全局默认；未配置默认时用内置 DDGS。手动为连接指定的服务优先于自动判断，设置全局默认不会覆盖它。
+
+- `/search default brave`：设置全局默认；其他自动连接随之继承，首次输入 Key 为隐藏输入。
+- `/search auto`：当前连接恢复自动；`/search follow` 保留为此命令的兼容别名。
+- `/search connection my-api jina`：给指定连接单独选 Jina，当前对话模型保持不变。
+- `/search custom`：为当前连接配置自定义地址、接口格式和可选 Key；已有服务凭据保留。
+- `/search status`：显示全局默认和当前实际搜索服务。
+
+非交互方式：`xuloom search-config --default --service brave --key-env BRAVE_API_KEY`；`--connection my-api --service jina` 单独指定；`--connection my-api --backend auto` 恢复自动；`--default --json` 查看默认配置。旧的 `search-config --service ...` 继续设置全局默认。设置过程不发起搜索或模型请求。
 
 Core 与完整版共享这些配置菜单；配置搜索不会向 Core 自动增加未安装的搜索工具。运行中的任务、子代理或命令必须先停止或结束，再切换。

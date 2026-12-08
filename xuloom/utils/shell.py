@@ -3,8 +3,58 @@ import asyncio
 import codecs
 import locale
 import os
+import re
+import shlex
 import signal
 import subprocess
+
+
+def reject_global_process_kill(command=None, argv=None):
+    """Reject common name/filter-wide cleanup commands, not a shell sandbox.
+
+    Internal cancellation uses an owned process handle/PID and bypasses this
+    agent-command check. Explicit PID commands remain ordinary tool calls.
+    """
+    def broad(tokens, depth=0):
+        if not tokens or depth > 8:
+            return False
+        executable = tokens[0].strip("\"'").replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+        arguments = " ".join(tokens[1:])
+        if executable in {"killall", "pkill"}:
+            return True
+        if executable == "taskkill":
+            return bool(re.search(r"(?i)/(?:im|fi)\b", arguments))
+        if executable == "stop-process":
+            return bool(re.search(r"(?i)-name\b", arguments)) or not re.search(r"(?i)-id\b", arguments)
+        if executable in {"cmd", "powershell", "pwsh", "sh", "bash"}:
+            for index, token in enumerate(tokens[1:], 1):
+                if token.lower() in {"/c", "/k", "-command", "-c"}:
+                    script = " ".join(tokens[index + 1:])
+                    if len(script) > 1 and script[0] == script[-1] and script[0] in "\"'":
+                        script = script[1:-1]
+                    return scan(script, depth + 1)
+        return False
+
+    def scan(text, depth=0):
+        try:
+            lexer = shlex.shlex(text, posix=False, punctuation_chars=";&|\n")
+            lexer.whitespace_split = True
+            lexer.commenters = ""
+            group = []
+            for token in lexer:
+                if token and all(char in ";&|\n" for char in token):
+                    if broad(group, depth):
+                        return True
+                    group = []
+                else:
+                    group.append(token)
+            return broad(group, depth)
+        except ValueError:
+            return False  # Invalid shell quoting is handled by the real shell.
+
+    if broad(list(argv)) if argv else scan(str(command or "")):
+        raise PermissionError("Name/filter-wide process termination can stop other conversations or the host. "
+            "Nothing was started. Stop your own job with command_tool action=cancel and its command_id.")
 
 
 def shell_guidance():

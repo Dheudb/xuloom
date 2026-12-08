@@ -116,3 +116,151 @@ class SearchServicesTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["ok"])
         self.assertTrue(result["search"]["services"]["jina"]["hasKey"])
         self.assertNotIn("fixture-key", json.dumps(result))
+
+    async def test_custom_json_service_has_its_own_key_endpoint_and_protocol(self):
+        cfg = services.save(self.config(), {'selected': 'custom', 'provider': 'custom', 'protocol': 'json',
+            'baseUrl': 'https://search.example/api', 'apiKey': 'custom-fixture'})
+        self.assertEqual(cfg['web_services']['jina']['api_key'], 'search-fixture-key')
+        with patch('xuloom.core.config.load_config', return_value=cfg):
+            settings = services.resolve({'profile': {'backend': 'builtin'}})
+        seen = []
+        def handler(request):
+            seen.append(request)
+            return httpx.Response(200, json={'results': [{'title': 'Paper', 'url': 'https://example.org/paper', 'snippet': 'Evidence'}]})
+        with patch('xuloom.core.network.model_http_client', side_effect=lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(handler))):
+            result = await services.execute(settings, 'test query', 3)
+        self.assertTrue(result['ok'])
+        self.assertEqual(seen[0].url.host, 'search.example')
+        self.assertEqual(seen[0].url.params['q'], 'test query')
+        self.assertEqual(seen[0].headers['authorization'], 'Bearer custom-fixture')
+        self.assertEqual(result['metadata']['backend'], 'custom')
+        self.assertNotIn('custom-fixture', json.dumps(services.public(cfg)))
+
+    def test_explicit_service_choice_wins_over_the_general_default(self):
+        cfg = services.save(self.config(), {'provider': 'brave', 'apiKey': 'brave-fixture'})
+        with patch('xuloom.core.config.load_config', return_value=cfg):
+            selected = services.resolve({'profile': {'backend': 'service', 'service': 'brave'}})
+            self.assertEqual(selected['provider'], 'brave')
+            self.assertIsNone(services.resolve({'profile': {'backend': 'builtin', 'service': 'builtin'}}))
+
+    def test_selecting_search_changes_only_the_chosen_connection(self):
+        cfg = {**self.config(), 'model_connections': [
+            {'id': 'a', 'provider': 'openai', 'model': 'm', 'models': ['m'], 'api_key': 'fixture', 'native_search': {'backend': 'deepseek'}},
+            {'id': 'b', 'provider': 'openai', 'model': 'm', 'models': ['m'], 'api_key': 'fixture', 'native_search': {'backend': 'openai'}}]}
+        changed = services.choose(cfg, 'custom', connection_id='a', settings={'provider': 'custom', 'protocol': 'jina', 'baseUrl': 'https://proxy.example/search', 'apiKey': 'fixture-custom'})
+        self.assertEqual(changed['web_search_default'], 'jina')
+        self.assertEqual(changed['model_connections'][0]['native_search']['service'], 'custom')
+        self.assertEqual(changed['model_connections'][1]['native_search']['backend'], 'openai')
+        self.assertEqual(services.public(changed, 'a')['choice'], 'custom')
+
+    def test_custom_protocol_and_url_validation_do_not_replace_a_previous_service(self):
+        cfg = self.config()
+        for settings in ({'protocol': 'unknown', 'baseUrl': 'https://example.org'}, {'protocol': 'json', 'baseUrl': ''}):
+            with self.assertRaises(ValueError): services.save(cfg, {'provider': 'custom', **settings})
+        self.assertNotIn('custom', cfg['web_services'])
+
+    async def test_desktop_read_is_readonly_and_choice_saves_atomically(self):
+        from types import SimpleNamespace as NS
+        from unittest.mock import Mock
+        from xuloom.desktop.bridge_protocol_rpc import dispatch_protocol_rpc
+        cfg = {**self.config(), 'model_connections': [{'id': 'a', 'provider': 'openai', 'model': 'm', 'models': ['m'], 'api_key': 'fixture', 'native_search': {'backend': 'deepseek'}}]}
+        bridge = NS(require_idle=Mock(), engine=None, resume_id=None)
+        with patch('xuloom.core.config.load_config', return_value=cfg), patch('xuloom.core.config.update_config', side_effect=lambda fn: fn(cfg)) as update:
+            _, result = await dispatch_protocol_rpc(bridge, 'config.webSearch', {'connectionId': 'a', 'session': 'fixture'})
+            update.assert_not_called()
+            self.assertEqual(result['choice'], 'deepseek')
+            _, result = await dispatch_protocol_rpc(bridge, 'config.webSearch', {'connectionId': 'a', 'choice': 'jina'})
+            self.assertEqual(update.call_count, 1)
+            self.assertEqual(result['choice'], 'jina')
+
+    async def test_custom_json_can_use_a_public_endpoint_without_a_key(self):
+        cfg = services.save({}, {'selected': 'custom', 'provider': 'custom', 'protocol': 'json', 'baseUrl': 'https://search.example/api'})
+        with patch('xuloom.core.config.load_config', return_value=cfg):
+            settings = services.resolve({'profile': {'backend': 'builtin'}})
+        seen = []
+        def handler(request):
+            seen.append(request)
+            return httpx.Response(200, json={'results': []})
+        with patch('xuloom.core.network.model_http_client', side_effect=lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(handler))):
+            result = await services.execute(settings, 'test', 3)
+        self.assertTrue(result['ok'])
+        self.assertNotIn('authorization', seen[0].headers)
+
+    def test_unconfigured_legacy_search_does_not_create_a_model_connection(self):
+        public = services.public({'model_provider': 'openai'}, 'legacy-openai')
+        self.assertIsNone(public['connectionId'])
+        self.assertEqual(public['nativeSearch']['backend'], 'builtin')
+        cfg = services.choose({}, 'builtin', connection_id=public['connectionId'])
+        self.assertNotIn('model_connections', cfg)
+
+    def test_switching_services_preserves_native_overrides(self):
+        cfg = {'model_connections': [{'id': 'a', 'provider': 'openai', 'model': 'm', 'models': ['m'],
+            'native_search': {'backend': 'deepseek', 'model': 'search-m', 'baseUrl': 'https://search.example'}}]}
+        changed = services.choose(cfg, 'jina', connection_id='a')
+        restored = services.choose(changed, 'deepseek', connection_id='a')
+        self.assertEqual(restored['model_connections'][0]['native_search'], cfg['model_connections'][0]['native_search'])
+
+    async def test_custom_compatible_formats_keep_their_request_contracts(self):
+        for protocol, body in [('jina', {'data': [{'title': 'A', 'url': 'https://example.org', 'content': 'body'}]}),
+                               ('brave', {'web': {'results': [{'title': 'A', 'url': 'https://example.org', 'description': 'body'}]}}),
+                               ('tavily', {'results': [{'title': 'A', 'url': 'https://example.org', 'content': 'body'}]})]:
+            seen = []
+            def handler(request):
+                seen.append(request)
+                return httpx.Response(200, json=body)
+            settings = {'provider': 'custom', 'protocol': protocol, 'api_key': 'fixture',
+                        'base_url': 'https://custom.example/search', 'reader_url': '', 'network_mode': 'direct'}
+            with patch('xuloom.core.network.model_http_client', side_effect=lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(handler))):
+                result = await services.execute(settings, 'query', 3)
+            self.assertTrue(result['ok'])
+            self.assertEqual(result['metadata']['backend'], 'custom')
+            self.assertEqual(len(result['metadata']['sources']), 1)
+            if protocol == 'tavily':
+                self.assertEqual(seen[0].method, 'POST')
+                self.assertEqual(json.loads(seen[0].content)['query'], 'query')
+            else:
+                self.assertEqual(seen[0].url.params['q'], 'query')
+            if protocol == 'brave':
+                self.assertEqual(seen[0].headers['X-Subscription-Token'], 'fixture')
+                self.assertNotIn('authorization', seen[0].headers)
+
+    async def test_desktop_search_save_refreshes_runtime_and_checks_idle(self):
+        from types import SimpleNamespace as NS
+        from unittest.mock import Mock
+        from xuloom.desktop.bridge_protocol_rpc import dispatch_protocol_rpc
+        cfg = {**self.config(), 'model_connections': [{'id': 'a', 'provider': 'openai', 'model': 'm', 'models': ['m']}]}
+        engine = NS(tool_context={}, _model_contract=None, _sync_model_runtime_context=Mock())
+        bridge = NS(require_idle=Mock(), engine=engine, resume_id='chat', config=lambda: {'connectionId': 'a'})
+        with patch('xuloom.core.config.update_config', side_effect=lambda fn: fn(cfg)) as update:
+            await dispatch_protocol_rpc(bridge, 'config.webSearch', {'connectionId': 'a', 'choice': 'jina'})
+            engine._sync_model_runtime_context.assert_called_once()
+            bridge.require_idle.assert_called_once()
+            bridge.require_idle.side_effect = ValueError('running')
+            with self.assertRaisesRegex(ValueError, 'running'):
+                await dispatch_protocol_rpc(bridge, 'config.webSearch', {'connectionId': 'a', 'choice': 'builtin'})
+            self.assertEqual(update.call_count, 1)
+
+    async def test_desktop_can_edit_other_connection_without_switching_session_model(self):
+        from types import SimpleNamespace as NS
+        from unittest.mock import Mock
+        from xuloom.desktop.bridge_protocol_rpc import dispatch_protocol_rpc
+        cfg = {**self.config(), 'active_model_connection': 'a', 'model_connections': [
+            {'id': 'a', 'provider': 'openai', 'model': 'm', 'models': ['m'], 'native_search': {'backend': 'service', 'service': 'jina'}},
+            {'id': 'b', 'provider': 'openai', 'model': 'n', 'models': ['n'], 'native_search': {'backend': 'builtin'}}]}
+        bridge = NS(require_idle=Mock(), engine=None, resume_id='session-a', config=lambda: {'connectionId': 'a'})
+        with patch('xuloom.core.config.update_config', side_effect=lambda fn: fn(cfg)) as update:
+            _, result = await dispatch_protocol_rpc(bridge, 'config.webSearch', {'connectionId': 'b', 'choice': 'builtin'})
+        self.assertEqual(result['connectionId'], 'b')
+        self.assertEqual(result['choice'], 'builtin')
+        saved = update.call_args.args[0](cfg)
+        self.assertEqual(saved['active_model_connection'], 'a')
+        self.assertEqual(saved['model_connections'][0], cfg['model_connections'][0])
+        self.assertEqual(saved['model_connections'][1]['native_search']['service'], 'builtin')
+
+    def test_removed_search_target_never_becomes_the_global_default(self):
+        cfg = {'model_connections': [], 'web_search_default': 'jina'}
+        with self.assertRaisesRegex(ValueError, '已移除'):
+            services.public(cfg, 'removed')
+        with self.assertRaises(ValueError):
+            services.choose(cfg, 'builtin', connection_id='removed')
+        self.assertEqual(cfg['web_search_default'], 'jina')

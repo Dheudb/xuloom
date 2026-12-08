@@ -253,7 +253,8 @@ class DesktopBridge:
         provider = config["provider"]
         key = active_connection(cfg).get("api_key", "")
         signature = (config["connectionId"], provider, config["model"], config["baseUrl"], key, config["networkMode"],
-            json.dumps(config.get("modelReasoning", {}).get(config["model"]), sort_keys=True))
+            json.dumps(config.get("modelReasoning", {}).get(config["model"]), sort_keys=True),
+            json.dumps(config.get("nativeSearch"), sort_keys=True))
         if not force and signature == self.model_signature:
             return
         if not config["connections"]:

@@ -2,7 +2,7 @@ import asyncio
 import os
 import time
 import uuid
-from xuloom.utils.shell import decode_output, process_options, terminate_process_tree
+from xuloom.utils.shell import decode_output, process_options, terminate_process_tree, reject_global_process_kill
 from typing import Optional
 
 
@@ -16,6 +16,7 @@ class ShellTaskManager:
         self.tasks = {}
 
     async def start_task(self, command: str, cwd: Optional[str] = None, owner: Optional[str] = None) -> dict:
+        reject_global_process_kill(command=command)
         os.makedirs(self.log_dir, exist_ok=True)
         task_id = f"task-{uuid.uuid4().hex[:12]}"
         log_path = os.path.abspath(os.path.join(self.log_dir, f"{task_id}.log"))

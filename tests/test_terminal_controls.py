@@ -74,7 +74,7 @@ class TerminalControlTests(unittest.IsolatedAsyncioTestCase):
         from xuloom.terminal_model_controls import search_command
         self.setup_controls()
         await search_command(self.engine, '/search jina', self.tui, self.console)
-        self.assertEqual(self.engine.tool_context['native_search_options']()['profile']['backend'], 'builtin')
+        self.assertEqual(self.engine.tool_context['native_search_options']()['profile']['service'], 'jina')
         self.assertEqual(load_config()['web_search_default'], 'jina')
         await search_command(self.engine, '/search deepseek', self.tui, self.console)
         self.assertEqual(self.engine.tool_context['native_search_options']()['profile']['backend'], 'deepseek')
@@ -109,6 +109,41 @@ class TerminalControlTests(unittest.IsolatedAsyncioTestCase):
         await thinking_command(self.engine, '/thinking', self.tui, self.console)
         self.tui.choose_menu.assert_not_called()
         self.assertIn('未声明', self.output.getvalue())
+
+    async def test_custom_search_menu_pins_the_connection_without_changing_other_defaults(self):
+        from xuloom.terminal_model_controls import search_command
+        self.setup_controls()
+        self.console.input = Mock(side_effect=['https://custom.example/search', ''])
+        self.tui.choose_menu.return_value = 'json'
+        await search_command(self.engine, '/search custom', self.tui, self.console)
+        cfg = load_config()
+        self.assertEqual(cfg['web_search_default'], 'jina')
+        self.assertEqual(cfg['web_services']['custom']['protocol'], 'json')
+        self.assertEqual(self.engine.tool_context['native_search_options']()['profile']['service'], 'custom')
+        self.assertTrue(self.console.input.call_args.kwargs['password'])
+
+    async def test_search_global_default_and_connection_auto_share_the_live_route(self):
+        from xuloom.terminal_model_controls import search_command
+        self.setup_controls()
+        await search_command(self.engine, '/search auto', self.tui, self.console)
+        self.assertEqual(self.engine.tool_context['native_search_options']()['profile']['service'], 'jina')
+        self.console.input = Mock(return_value='brave-fixture')
+        await search_command(self.engine, '/search default brave', self.tui, self.console)
+        self.assertEqual(self.engine.tool_context['native_search_options']()['profile']['service'], 'brave')
+        self.assertEqual(load_config()['model_connections'][0]['native_search']['backend'], 'auto')
+        await search_command(self.engine, '/search builtin', self.tui, self.console)
+        await search_command(self.engine, '/search default jina', self.tui, self.console)
+        self.assertEqual(self.engine.tool_context['native_search_options']()['profile']['service'], 'builtin')
+        self.assertEqual(load_config()['active_model_connection'], 'a')
+
+    async def test_search_menu_can_edit_global_defaults_and_cancel_without_changes(self):
+        from xuloom.terminal_model_controls import search_command
+        self.setup_controls()
+        self.tui.choose_menu.side_effect = ['default', 'builtin']
+        await search_command(self.engine, '/search', self.tui, self.console)
+        self.assertEqual(load_config()['web_search_default'], 'builtin')
+        self.assertEqual(self.engine.tool_context['native_search_options']()['profile']['backend'], 'deepseek')
+        self.assertEqual(self.tui.choose_menu.call_args_list[1].kwargs['default_value'], 'jina')
 
     async def test_actual_terminal_switches_models_thinking_effort_and_search_without_requests(self):
         import asyncio

@@ -631,9 +631,15 @@ class QueryEngine(
         self.tool_context["model_input_contract"] = self._input_contract
         from xuloom.tools.native_search import configured, normalize
         search = (self._model_contract or {}).get('search') if self._model_contract is not None else configured(
-            self.model_provider, self.primary_model, self.api_base_url, self._api_key)
+            self.model_provider, self.primary_model, self.api_base_url, self._api_key, connection_id=self.config.model_connection_id)
+        def search_profile():
+            if self._model_contract is not None:
+                return normalize(search)  # Frozen workers never acquire a new automatic route.
+            from xuloom.core.config import load_config
+            from xuloom.tools.search_routing import resolve_profile
+            return resolve_profile(load_config(decrypt_secrets=False), search, self.model_provider, self.primary_model, self.api_base_url)
         self.tool_context['native_search_options'] = lambda: {
-            'profile': normalize(search), 'model': self.primary_model, 'base_url': self.api_base_url or str(getattr(self.client, 'base_url', '')),
+            'profile': search_profile(), 'model': self.primary_model, 'base_url': self.api_base_url or str(getattr(self.client, 'base_url', '')),
             'api_key': self._api_key, 'network_mode': self.network_mode, 'owner': self._request_owner}
 
     def _resolve_model_provider(self, provider: Optional[str] = None, model: Optional[str] = None) -> str:

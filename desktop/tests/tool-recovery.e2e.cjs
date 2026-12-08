@@ -5,7 +5,7 @@ const root = path.resolve(__dirname, ".."), fixture = fs.mkdtempSync(path.join(o
 const data = path.join(fixture, "data"), config = path.join(fixture, "config"), home = path.join(fixture, "home");
 for (const dir of [data, config, home]) fs.mkdirSync(dir);
 atomicJSON(path.join(data, "workbench.json"), { projects: [] });
-let app, page, sequence = 0, mainCalls = 0, exhaustedCalls = 0, childCalls = 0, workflowCalls = 0;
+let app, page, sequence = 0, mainCalls = 0, longRepairCalls = 0, childCalls = 0, workflowCalls = 0;
 let releaseRepair, repairReady;
 const repairPending = new Promise(resolve => repairReady = resolve);
 const python = process.env.XULOOM_PYTHON || path.join(root, "build", "python", "python.exe");
@@ -30,11 +30,11 @@ const server = http.createServer((req, res) => {
       const child = body.messages.some(m => m.role === "user" && typeof m.content === "string" && m.content.startsWith("CHILD_TEST"));
       if (child) {
         childCalls++;
-        if (childCalls === 1) return reply(res, bad);
-        if (childCalls === 2) { assert(text.includes("Unknown parameter unknown")); return reply(res, null, "command_tool", { action: "capabilities" }); }
+        if (childCalls <= 8) return reply(res, bad);
+        if (childCalls === 9) { assert(text.includes("Unknown parameter unknown")); return reply(res, null, "command_tool", { action: "capabilities" }); }
         return reply(res, "CHILD_PASS");
       }
-      const task = [...body.messages].reverse().find((m) => m.role === "user" && typeof m.content === "string" && /^(RECOVER|EXHAUST|CONTINUE|CHILD_RECOVER|WORKFLOW)(?:$|\n|\[)/.test(m.content));
+      const task = [...body.messages].reverse().find((m) => m.role === "user" && typeof m.content === "string" && /^(RECOVER|LONG_REPAIR|CONTINUE|CHILD_RECOVER|WORKFLOW)(?:$|\n|\[)/.test(m.content));
       const taskName = task?.content.match(/^\w+/)?.[0];
       if (taskName === "RECOVER") {
         switch (++mainCalls) {
@@ -53,7 +53,10 @@ const server = http.createServer((req, res) => {
           default: throw new Error("Unbounded main repair");
         }
       }
-      if (taskName === "EXHAUST") { assert(++exhaustedCalls <= 3); return reply(res, bad); }
+      if (taskName === "LONG_REPAIR") {
+        if (++longRepairCalls <= 8) return reply(res, bad);
+        assert.equal(longRepairCalls, 9); return reply(res, "LONG_REPAIR_PASS");
+      }
       if (taskName === "CONTINUE") return reply(res, "CONTINUATION_PASS");
       if (taskName === "WORKFLOW") {
         switch (++workflowCalls) {
@@ -99,7 +102,8 @@ async function send(text) {
     await Promise.race([repairPending, new Promise((_, reject) => setTimeout(() => reject(new Error("Repair request did not arrive")), 60000).unref())]);
     await page.locator('.turn-process > summary').filter({ hasText: "模型正在重试" }).waitFor();
     const liveRetry = page.locator('.turn-retry[data-retry-status="retrying"]').first();
-    assert((await liveRetry.locator('summary').innerText()).includes("Retry 1/2"));
+    assert((await liveRetry.locator('summary').innerText()).includes("Retry 1"));
+    assert(!(await liveRetry.locator('summary').innerText()).includes("/2"));
     assert(!(await liveRetry.locator('.turn-retry-detail').isVisible()));
     await page.screenshot({ path: path.join(root, 'build', 'retry-status-live.png') });
     assert(!(await page.locator('.turn-commentary').allTextContents()).join('').includes("正在请求模型修正"));
@@ -111,10 +115,10 @@ async function send(text) {
     await trace.locator('.turn-retry > summary').first().click(); assert((await trace.locator('.turn-retry-detail').first().innerText()).includes("正在请求模型修正"));
     const workspace = JSON.parse(fs.readFileSync(path.join(data, "workbench.json"), "utf8")).activeConversation.project;
     assert.equal(fs.readFileSync(path.join(workspace, "before.txt"), "utf8"), "SAVED_BEFORE"); assert.equal(fs.readFileSync(path.join(workspace, "after.txt"), "utf8"), "SAVED_AFTER");
-    await send("EXHAUST"); await page.locator('.session-error').filter({ hasText: "工具调用格式多次修正失败" }).waitFor(); assert.equal(exhaustedCalls, 3);
-    assert.equal(await page.locator('.turn-process[data-turn-status="error"]').count(), 1);
+    await send("LONG_REPAIR"); await page.getByText("LONG_REPAIR_PASS", { exact: true }).waitFor(); assert.equal(longRepairCalls, 9);
+    assert.equal(await page.locator('.turn-process[data-turn-status="error"]').count(), 0);
     await send("CONTINUE"); await page.getByText("CONTINUATION_PASS", { exact: true }).waitFor();
-    await send("CHILD_RECOVER"); await page.getByText("CHILD_PARENT_PASS", { exact: true }).waitFor(); assert.equal(childCalls, 3);
+    await send("CHILD_RECOVER"); await page.getByText("CHILD_PARENT_PASS", { exact: true }).waitFor(); assert.equal(childCalls, 10);
     const task = page.getByRole("textbox", { name: "任务输入" });
     await task.fill("$fixture-workflow"); await task.focus();
     await page.locator("#skill-options").getByRole("option", { name: /fixture-workflow/ }).click();
@@ -124,8 +128,8 @@ async function send(text) {
     await app.close(); app = null; await launch(); await page.getByText("RECOVERY_PASS", { exact: true }).waitFor();
     trace = page.locator(".turn-process").first(); await trace.locator(":scope > summary").click();
     assert.equal(await trace.locator(".turn-retry").count(), 2); await trace.locator('.turn-retry > summary').first().click(); assert((await trace.innerText()).includes("正在请求模型修正"));
-    assert.equal(await page.locator('.turn-process[data-turn-status="error"]').count(), 1); assert.deepEqual(failures, []);
+    assert.equal(await page.locator('.turn-process[data-turn-status="error"]').count(), 0); assert.deepEqual(failures, []);
     await page.getByText("WORKFLOW_PASS", { exact: true }).waitFor();
-    console.log("PASS: DSML/native repair, prior files retained, bounded failure, continuation, child recovery, unfinished skill continuation and restart trace.");
+    console.log("PASS: DSML/native repair, prior files retained, repeated-error recovery without a count limit, continuation, child recovery, unfinished skill continuation and restart trace.");
   } finally { if (app) await app.close().catch(() => {}); server.closeAllConnections(); server.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

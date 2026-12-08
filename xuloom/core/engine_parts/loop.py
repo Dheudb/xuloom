@@ -220,7 +220,7 @@ class TurnLoopMixin(EngineState):
             return early
 
         loop_state = self._build_loop_state()
-        counters = {"protocol_failures": 0, "protocol_retries": 0, "input_failures": 0}
+        counters = {"protocol_failures": 0, "input_failures": 0}
 
         while loop_state["turn_count"] < loop_state["max_turns"]:
             from xuloom.core.steering import consume
@@ -653,24 +653,14 @@ class TurnLoopMixin(EngineState):
         if any(item.get("_input_error") for item in tool_results):
             counters["input_failures"] += 1
             input_failures = counters["input_failures"]
-            retrying = input_failures <= 2 and counters["protocol_retries"] < 6
-            message = (f"工具参数校验失败，正在请求模型修正（{input_failures}/2）。已完成的操作保留。" if retrying else
-                       "工具参数多次修正失败，任务已中断。已完成的操作和文件保留，可继续当前会话。")
-            await self._record_loop_transition("tool_input_repair" if retrying else "tool_input_exhausted",
-                turn=turn_count, event_callback=event_callback, attempt=input_failures, retrying=retrying)
+            message = "工具参数校验失败，正在请求模型修正。已完成的操作保留。"
+            await self._record_loop_transition("tool_input_repair",
+                turn=turn_count, event_callback=event_callback, attempt=input_failures, retrying=True)
             await self._emit_stream_event(event_callback, {"type": "tool_protocol_error", "message": message,
-                "retrying": retrying, "attempt": input_failures, "limit": 2,
+                "retrying": True, "attempt": input_failures,
                 "detail": "Invalid tool input; see the rejected call's tool result."})
             sys_print_callback(message)
             self.persist_session_state()
-            if not retrying:
-                halted = create_assistant_message(message, model=loop_state["active_model"], stop_reason="tool_input_error")
-                halted["_is_meta"] = True
-                self.messages.append(halted)
-                self._sync_message_context()
-                self.persist_session_state()
-                return finish_run(self, ("[bold red]API Loop Exception:[/bold red] " + message), 'tool_input_error')
-            counters["protocol_retries"] += 1
         else:
             counters["input_failures"] = 0
 

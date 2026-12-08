@@ -27,7 +27,7 @@ def stream_limits():
         except (ValueError, TypeError):
             return default
     return (limit("stream_first_response_timeout_sec", 480),
-            limit("stream_idle_timeout_sec", 60), limit("stream_end_grace_sec", 1))
+            limit("stream_idle_timeout_sec", 600), limit("stream_end_grace_sec", 1))
 
 
 class StreamWatch:

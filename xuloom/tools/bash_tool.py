@@ -1,5 +1,5 @@
 import os
-from xuloom.utils.shell import decode_output, process_options, shell_guidance, terminate_process_tree
+from xuloom.utils.shell import decode_output, process_options, shell_guidance, terminate_process_tree, reject_global_process_kill
 import asyncio
 import re
 from pydantic import BaseModel, Field
@@ -194,6 +194,7 @@ When the user asks you to create a new git commit:
         description: str = None,
         run_in_background: bool = False,
     ) -> dict:
+        reject_global_process_kill(command=command)
         task_manager = self.context.get("shell_task_manager")
         cwd = self.context.get("session_cwd")
         sandbox = self.context.get("sandbox_manager")

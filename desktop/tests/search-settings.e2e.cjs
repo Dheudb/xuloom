@@ -25,7 +25,7 @@ fs.writeFileSync(path.join(data, "workbench.json"), JSON.stringify({ projects: [
   assert.equal(await page.getByRole("tab", { name: "Skills", exact: true }).count(), 0);
   await page.getByRole("tab", { name: "模型连接", exact: true, selected: true }).waitFor();
   await page.getByRole("tab", { name: "网页搜索", exact: true }).click();
-  await page.getByLabel("通用搜索", { exact: true }).selectOption("jina");
+  await page.getByLabel("搜索服务", { exact: true }).selectOption("jina");
   await page.getByLabel("搜索 API Key", { exact: true }).fill("search-fixture-key");
   const spacing = await page.locator(".search-service-settings > fieldset").evaluate(el => parseFloat(getComputedStyle(el).rowGap));
   assert(spacing >= 20, "Search field groups need consistent vertical spacing");
@@ -39,7 +39,7 @@ fs.writeFileSync(path.join(data, "workbench.json"), JSON.stringify({ projects: [
   assert.equal(value.services.jina.baseUrl, "https://fixture.invalid/search");
   assert(value.services.jina.hasKey);
   assert(!JSON.stringify(value).includes("search-fixture-key"));
-  await page.getByLabel("通用搜索", { exact: true }).selectOption("brave");
+  await page.getByLabel("搜索服务", { exact: true }).selectOption("brave");
   assert.equal(await page.getByLabel("搜索 API Key", { exact: true }).inputValue(), "");
   await page.locator(".search-service-settings").scrollIntoViewIfNeeded();
   fs.mkdirSync(path.join(root, "test-results"), { recursive: true });

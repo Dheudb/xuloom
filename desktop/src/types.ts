@@ -49,7 +49,7 @@ export type ModelConfig = {
   adapters?: string[];
   modelSpecs?: Record<string, { window: number; maxOutput: number; transport: string; efforts: string[] }>;
   modelContext?: Record<string, { window: number; reserve: number; keepRecent: number; backend: "summary" | "openai-responses" }>;
-  nativeSearch?: { backend: string; model: string; baseUrl: string };
+  nativeSearch?: { backend: string; model: string; baseUrl: string; service?: string };
   connectionId?: string;
   connectionName?: string;
   provider: string;

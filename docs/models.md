@@ -89,7 +89,7 @@ CLI 启动时，已设置的环境变量优先于从配置文件注入的值。�
 收到 `finish_reason` 后，最多额外等 1 秒接收统计信息；网关不关闭连接也会结束本次接收。
 未收到结束标记便断开，或持续无有效数据，则显示中断并保存部分回答，不自动重放请求或工具操作。
 默认最多等 8 分钟接收首个有效数据。等待 30 秒后会显示慢响应提示，继续等待同一个请求。
-已有数据后连续 60 秒没有新文本、推理数据或工具参数就中断。
+已有数据后连续 600 秒（10 分钟）没有新文本、推理数据或工具参数就中断。
 空包、SSE 心跳不能延长这个时间；持续收到推理数据不会被当成卡住。此规则适用于 OpenAI 兼容 Chat 和 Responses 接口。
 可在本机配置文件覆盖 `stream_first_response_timeout_sec`、`stream_idle_timeout_sec`、`stream_end_grace_sec`，
 或设置对应的 `XULOOM_STREAM_FIRST_RESPONSE_TIMEOUT_SEC`、`XULOOM_STREAM_IDLE_TIMEOUT_SEC`、`XULOOM_STREAM_END_GRACE_SEC`；

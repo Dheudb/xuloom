@@ -5,13 +5,13 @@ import httpx
 
 from xuloom.context.tool_results import build_tool_result
 
-BACKENDS = {"builtin", "openai", "openai-chat", "anthropic", "deepseek", "qwen", "service"}
+BACKENDS = {"auto", "builtin", "openai", "openai-chat", "anthropic", "deepseek", "qwen", "service"}
 
 
 def normalize(value):
     value = {} if value is None else value
-    if not isinstance(value, dict) or value.keys() - {"backend", "model", "baseUrl"}:
-        raise ValueError("搜索配置只接受 backend、model、baseUrl")
+    if not isinstance(value, dict) or value.keys() - {"backend", "model", "baseUrl", "service"}:
+        raise ValueError("搜索配置只接受 backend、model、baseUrl、service")
     backend = value.get("backend", "builtin")
     model, base = value.get("model", ""), value.get("baseUrl", "")
     if backend not in BACKENDS or not isinstance(model, str) or len(model) > 256 or not isinstance(base, str):
@@ -20,10 +20,13 @@ def normalize(value):
         parsed = urlsplit(base)
         if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError("搜索 API 地址必须为无凭据及查询参数的 HTTP(S) 根地址")
-    return {"backend": backend, "model": model.strip(), "baseUrl": base.rstrip("/")}
+    service = value.get("service")
+    if service is not None and (backend not in {"builtin", "service"} or service not in {"builtin", "jina", "brave", "tavily", "custom"}):
+        raise ValueError("无效的搜索服务选择")
+    return {"backend": backend, "model": model.strip(), "baseUrl": base.rstrip("/"), **({"service": service} if service is not None else {})}
 
 
-def configured(provider, model, base, key):
+def configured(provider, model, base, key, *, connection_id=None):
     from xuloom.core.config import load_config, normalize_api_base_url
     from xuloom.core.model_catalog import active_connection, connections
     cfg = load_config()
@@ -31,8 +34,9 @@ def configured(provider, model, base, key):
         and normalize_api_base_url(provider, row.get("base_url", "")) == normalize_api_base_url(provider, base or "")
         and row.get("api_key", "") == key]
     active = active_connection(cfg)
-    selected = next((row for row in candidates if row["id"] == active["id"]), None)
-    selected = selected or (candidates[0] if len(candidates) == 1 else None)
+    selected = next((row for row in candidates if row["id"] == (connection_id or active["id"])), None)
+    if connection_id is None:
+        selected = selected or (candidates[0] if len(candidates) == 1 else None)
     return normalize((selected or {}).get("native_search"))
 
 

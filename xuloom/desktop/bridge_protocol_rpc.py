@@ -74,10 +74,23 @@ async def dispatch_protocol_rpc(bridge, method: str, params: dict):
         raise ValueError("Unknown SSH configuration operation")
 
     if method == "config.webSearch":
-        from xuloom.tools.search_services import public, save
+        from xuloom.tools.search_services import public, save, choose
         from xuloom.core.config import load_config, update_config
-        cfg = await asyncio.to_thread(update_config, lambda value: save(value, params)) if params else await asyncio.to_thread(load_config, decrypt_secrets=False)
-        return True, public(cfg)
+        identity = params.get("connectionId")
+        fields = {key: params[key] for key in ("provider", "protocol", "baseUrl", "readerUrl", "networkMode", "apiKey", "clearKey") if key in params}
+        writing = "choice" in params or "selected" in params or bool(fields)
+        if writing:
+            bridge.require_idle()
+            if bridge.engine and (bridge.engine.tool_context.get("delegation", {}).get("authority_required") or bridge.engine._model_contract is not None):
+                raise ValueError("请通过原主代理修改受控任务的搜索设置")
+            def change(value):
+                return choose(value, params["choice"], connection_id=identity, settings=fields, native_profile=params.get("nativeSearch")) if "choice" in params else save(value, params)
+            cfg = await asyncio.to_thread(update_config, change)
+            if bridge.engine:
+                bridge.engine._sync_model_runtime_context()
+        else:
+            cfg = await asyncio.to_thread(load_config, decrypt_secrets=False)
+        return True, public(cfg, identity)
 
     if method == "config.get":
         return True, bridge.config()

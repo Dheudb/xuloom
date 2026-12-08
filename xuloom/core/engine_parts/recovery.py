@@ -189,12 +189,11 @@ class TurnRecoveryMixin(EngineState):
 
     async def _repair_tool_protocol(self, e, request, tools_schema, loop_state, counters, turn_count,
                                     sys_print_callback, event_callback):
-        """Feed a malformed tool call back to the model (bounded), never replaying earlier side effects."""
+        """Return a rejected call to the model for correction without replaying prior side effects."""
         # DSML is decoded atomically before dispatch. Earlier successful
         # turns and their side effects must never be rolled back/replayed.
         counters["protocol_failures"] += 1
         protocol_failures = counters["protocol_failures"]
-        retrying = protocol_failures <= 2 and counters["protocol_retries"] < 6
         diagnostic = ""
         try:
             directory = artifact_directory(self.session_cwd) / self.session_id / "protocol-errors"
@@ -209,14 +208,12 @@ class TurnRecoveryMixin(EngineState):
             self._record_token_usage(SimpleNamespace(usage=e.usage, content=[self._make_text_block(e.raw_text)]), loop_state, turn_count,
                 system_prompt=request["system_prompt"], api_messages=request["api_messages"], tools_schema=tools_schema,
                 thinking_config=request["thinking_config"])
-        subject = "工具调用格式"
-        message = (f"{subject}错误，正在请求模型修正（{protocol_failures}/2）。已完成的操作保留。" if retrying else
-                   f"{subject}多次修正失败，任务已中断。已完成的操作和文件保留，可继续当前会话。")
-        await self._record_loop_transition("tool_protocol_repair" if retrying else "tool_protocol_exhausted",
+        message = "工具调用格式错误，正在请求模型修正。已完成的操作保留。"
+        await self._record_loop_transition("tool_protocol_repair",
             turn=turn_count, event_callback=event_callback, code=e.code, detail=str(e),
-            retrying=retrying, attempt=protocol_failures, diagnostic=diagnostic)
+            retrying=True, attempt=protocol_failures, diagnostic=diagnostic)
         await self._emit_stream_event(event_callback, {"type": "tool_protocol_error", "message": message,
-            "retrying": retrying, "attempt": protocol_failures, "limit": 2,
+            "retrying": True, "attempt": protocol_failures,
             "detail": str(e), "diagnostic": diagnostic})
         sys_print_callback(message)
         if e.visible_text.strip():
@@ -232,15 +229,7 @@ class TurnRecoveryMixin(EngineState):
         self.messages.append(create_user_message(repair_feedback, is_meta=True, origin="tool_protocol"))
         self._sync_message_context()
         self.persist_session_state()
-        if retrying:
-            counters["protocol_retries"] += 1
-            return _CONTINUE
-        halted = create_assistant_message(message, model=loop_state["active_model"], stop_reason="tool_protocol_error")
-        halted["_is_meta"] = True
-        self.messages.append(halted)
-        self._sync_message_context()
-        self.persist_session_state()
-        return finish_run(self, ("[bold red]API Loop Exception:[/bold red] " + message), 'tool_protocol_error')
+        return _CONTINUE
 
     async def _recover_context_overflow(self, loop_state, turn_count, sys_print_callback, event_callback) -> bool:
         """Withhold-then-recover a context overflow; True means retry the turn.

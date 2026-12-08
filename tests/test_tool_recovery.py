@@ -174,15 +174,15 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await bridge.dispatch("media.read", {"id": media["id"]})
 
-    async def test_malformed_batch_is_atomic_and_repair_budget_stops(self):
+    async def test_malformed_batch_is_atomic_and_repeated_failures_can_recover(self):
         bad = dsml().replace('</｜DSML｜tool_calls>', dsml("unknown").replace('<｜DSML｜tool_calls>', ''))
-        self.fixture([bad, bad, bad])
-        result = await self.run_task()
-        self.assertIn("多次修正失败", result)
-        self.assertNotIn("尚未执行任何操作", result)
-        self.assertEqual(self.tool.calls, [])
-        self.assertEqual(len(self.requests), 3)
-        self.assertEqual([e["retrying"] for e in self.events if e["type"] == "tool_protocol_error"], [True, True, False])
+        self.fixture([bad] * 8 + [dsml(value="corrected"), "DONE"])
+        self.assertEqual(await self.run_task(), "DONE")
+        self.assertEqual(self.tool.calls, ["corrected"])
+        self.assertEqual(len(self.requests), 10)
+        repairs = [e for e in self.events if e["type"] == "tool_protocol_error"]
+        self.assertEqual([e["retrying"] for e in repairs], [True] * 8)
+        self.assertTrue(all(e.get("limit") is None for e in repairs))
         saved = self.engine.session_manager.load_session_state(self.engine.session_id)
         self.assertTrue(any(m.get("_origin") == "tool_protocol" for m in saved["messages"]))
 
@@ -198,14 +198,44 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.engine._execute_tool_wrapper(block, lambda _: None)
         self.assertEqual(self.tool.calls, ["corrected"])
 
-    async def test_native_schema_errors_have_a_bounded_repair_budget(self):
+    async def test_native_schema_errors_can_recover_after_twenty_five_attempts(self):
         bad = ("record_tool", '{"value":123}')
-        self.fixture([bad, bad, bad])
-        self.assertIn("多次修正失败", await self.run_task())
-        self.assertEqual(len(self.requests), 3)
-        self.assertEqual(self.tool.calls, [])
+        self.fixture([bad] * 25 + [("record_tool", '{"value":"corrected"}'), "DONE"])
+        self.assertEqual(await self.run_task(), "DONE")
+        self.assertEqual(len(self.requests), 27)
+        self.assertEqual(self.tool.calls, ["corrected"])
         self.assertIn("string_type", json.dumps(self.requests[1]["messages"]))
-        self.assertEqual([e["retrying"] for e in self.events if e["type"] == "tool_protocol_error"], [True, True, False])
+        repairs = [e for e in self.events if e["type"] == "tool_protocol_error"]
+        self.assertEqual([e["retrying"] for e in repairs], [True] * 25)
+        self.assertTrue(all(e.get("limit") is None for e in repairs))
+        notices = [s['notice'] for s in self.recorder.record['steps'] if s.get('notice', {}).get('reason') == 'tool_protocol_error']
+        self.assertEqual(len(notices), 25)
+        self.assertTrue(all(n.get('limit') is None for n in notices))
+
+    async def test_scattered_mixed_errors_do_not_exhaust_a_task_budget_or_replay_work(self):
+        script = []
+        for n in range(25):
+            bad = ('record_tool', '{"value":123}') if n % 2 == 0 else dsml("unknown")
+            script.extend([bad, ('record_tool', json.dumps({'value': f'step-{n}'}))])
+        self.fixture(script + ['DONE'])
+        self.assertEqual(await self.run_task(), 'DONE')
+        self.assertEqual(self.tool.calls, [f'step-{n}' for n in range(25)])
+        self.assertEqual(len(self.requests), 51)
+        self.assertEqual(len([e for e in self.events if e['type'] == 'tool_protocol_error']), 25)
+        self.assertFalse(any(e.get('reason') in {'tool_input_exhausted', 'tool_protocol_exhausted'} for e in self.events))
+
+    async def test_native_repeated_invalid_calls_remain_cancellable(self):
+        self.fixture([('record_tool', '{"value":123}')] * 8)
+        seen = []
+        async def emit(event):
+            if event['type'] == 'tool_protocol_error':
+                seen.append(event)
+                if len(seen) == 8:
+                    self.engine.abort_event.set()
+        result = await self.engine._run_loop('fixture', sys_print_callback=lambda _: None, event_callback=emit)
+        self.assertEqual(result.reason, 'cancelled')
+        self.assertEqual(len(self.requests), 8)
+        self.assertEqual(self.tool.calls, [])
 
     async def test_abort_during_repair_does_not_issue_another_request(self):
         self.fixture([dsml("unknown")])

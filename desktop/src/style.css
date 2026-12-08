@@ -2218,13 +2218,7 @@ body.panel-resizing iframe { pointer-events: none; }
 .settings-page-heading { display: grid; gap: 8px; margin-bottom: 24px; }
 .settings-page-heading h3 { font-size: 19px; font-weight: 600; letter-spacing: -.3px; }
 .settings-page-heading p { color: var(--text-secondary); font-size: 13px; }
-.search-current-route { display: flex; align-items: center; gap: 12px; padding: 16px 0 22px; border-bottom: 1px solid var(--line); margin-bottom: 24px; }
-.search-current-route > svg { color: var(--text-muted); flex-shrink: 0; }
-.search-current-route > div { display: grid; gap: 5px; min-width: 0; flex: 1; }
-.search-current-route small { color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
-.search-current-route strong { font-size: 14px; font-weight: 500; }
 .text-button { border: 0; background: transparent; padding: 6px 0; font-size: 12px; color: var(--link); }
-.search-current-route .text-button { flex-shrink: 0; }
 .settings-content .search-service-settings { display: grid; gap: 12px; }
 .search-service-settings h4 { margin: 0; font-size: 14px; color: var(--text); font-weight: 600; }
 .search-service-description { color: var(--text-muted); font-size: 12px; line-height: 1.7; }
@@ -2245,10 +2239,11 @@ body.panel-resizing iframe { pointer-events: none; }
 .settings-nav-group + .settings-nav-group { margin-top: 18px; }
 .settings-nav { overflow-y: auto; }
 @media (max-width: 700px) {
-  .search-current-route { flex-wrap: wrap; }
-  .search-current-route .text-button { margin-left: 30px; }
   .settings-nav { flex-basis: 150px; padding: 12px 7px; }
 }
 
 .citation-unresolved { color: var(--text-secondary); text-decoration: underline dotted; cursor: help; font-size: .75em; margin: 0 2px; }
 .citation-footnote { color: var(--action); cursor: pointer; }
+
+.search-api-example { color: var(--text-secondary); font-size: 12px; line-height: 1.7; }
+.search-api-example pre { padding: 12px; background: var(--surface-soft); border-radius: 8px; font-size: 11px; overflow-wrap: anywhere; }

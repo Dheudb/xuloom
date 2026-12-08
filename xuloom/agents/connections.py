@@ -11,7 +11,8 @@ def resolve_connection(identity, model=None, *, frozen=None):
     """Return a public frozen binding and private SDK options, never change env."""
     if not isinstance(identity, str) or not identity.strip() or len(identity) > 256:
         raise ValueError("A valid model connection ID is required")
-    matches = [item for item in connections(load_config()) if item["id"] == identity]
+    cfg = load_config()
+    matches = [item for item in connections(cfg) if item["id"] == identity]
     if len(matches) != 1:
         raise ValueError("Model connection is missing or ambiguous: " + identity)
     item = matches[0]
@@ -37,7 +38,12 @@ def resolve_connection(identity, model=None, *, frozen=None):
         binding["contract"]["context"] = normalize(item.get("model_context", {}).get(model), provider)
     from xuloom.tools.native_search import normalize as normalize_search
     search = normalize_search(item.get('native_search'))
-    if search['backend'] != 'builtin' or frozen is not None and 'search' in frozen.get('contract', {}):
+    frozen_search = frozen.get('contract', {}).get('search') if frozen is not None else None
+    legacy = frozen is not None and (frozen_search is None or frozen_search.get('backend') in {'builtin', 'service'} and 'service' not in frozen_search)
+    if not legacy:
+        from xuloom.tools.search_routing import resolve_profile
+        search = resolve_profile(cfg, search, provider, model, binding['api_base_url'])
+    if search['backend'] != 'builtin' or 'service' in search or frozen is not None and 'search' in frozen.get('contract', {}):
         binding['contract']['search'] = search
     if frozen is not None and binding != frozen:
         raise ValueError("Worker model connection changed; restore its original settings or start a new worker")

@@ -8,7 +8,7 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
-from xuloom.utils.shell import output_encoding
+from xuloom.utils.shell import output_encoding, reject_global_process_kill
 
 
 class CommandSessions:
@@ -32,6 +32,7 @@ class CommandSessions:
             raise ValueError("Provide either argv or command")
         if argv and (not isinstance(argv, (list, tuple)) or not all(isinstance(v, str) and "\x00" not in v for v in argv)):
             raise ValueError("argv must contain strings without NUL")
+        reject_global_process_kill(command=command, argv=argv)
         self.root.mkdir(parents=True, exist_ok=True)
         identity = "cmd-" + uuid.uuid4().hex
         options = {"cwd": cwd, "stdin": asyncio.subprocess.PIPE, "stdout": asyncio.subprocess.PIPE,

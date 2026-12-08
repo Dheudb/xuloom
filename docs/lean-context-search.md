@@ -6,15 +6,17 @@
 
 Ultra 使用原生 `spawn_agent`：复杂调查、多部分任务应尽早委派独立调查或核验，主线程保留综合工作。当前仍由模型选择任务与数量，未派发不等于启动失败。检查真实回执中的 `submitted`、子代理记录和工具调用，而非根据模式名称推定已发生协作。本地模拟验证可确认指引、工具和执行链路，不能代替模型实际自主委派效果的验证。
 
-侧栏“设置与模型”固定进入模型连接；“扩展”进入独立的 Skills/Subagents/MCP 管理视图。通用搜索的常用字段按组排列，“接口地址与自建服务”展开后可编辑自定义端点，窄窗口使用单列布局。
+侧栏“设置与模型”固定进入模型连接；“扩展”进入独立的 Skills/Subagents/MCP 管理视图。网页搜索有独立页面，一个选择器直接配置当前连接的搜索服务，窄窗口使用单列布局。
 
-设置 → 模型连接 → 更多设置 → 通用搜索服务，可配置 Jina、Brave、Tavily。各服务独立保存 Key、搜索地址、正文地址和网络方式；Key 留空保留原值。自建端点必须实现所选服务协议。Jina 使用 Search + Reader，Tavily 使用 Search + Extract；Brave 只搜索，正文沿用本机 HTTP。
+设置 → 网页搜索，可选择模型自带搜索、Jina、Brave、Tavily、免费网页搜索或自定义。各服务独立保存 Key、搜索地址、正文地址和网络方式；Key 留空保留原值。Jina 使用 Search + Reader，Tavily 使用 Search + Extract；Brave 只搜索，正文沿用本机 HTTP。
 
-明确选择 OpenAI、DeepSeek 等原生搜索的连接优先使用原配置。选择“内置搜索”或“通用搜索服务”的连接使用这里选定的服务；通用设置选“沿用连接设置”或 DDGS 时，内置搜索仍使用 DDGS。“通用搜索服务”没有选定提供商时要求配置，不会发送对话 Key。选择主服务不修改其他连接的原生搜索选项。
+页面的“配置对象”可选默认搜索（全局）或具体连接。连接的自动模式按“已识别且支持的官方原生搜索 → 全局默认 → 内置 DDGS”选择，页面显示当前生效服务。单独指定的服务优先于自动模式；手动选择免费搜索会明确使用 DDGS。旧的未指定服务的 builtin/service 配置按自动处理；已指定的原生搜索和 service 选择保留。搜索服务使用独立 Key，模型自带搜索复用模型连接 Key。
 
-CLI 同样支持，无需创建模型连接：先在进程环境设置 `JINA_API_TOKEN`，再运行 `xuloom search-config --service jina --key-env JINA_API_TOKEN --network-mode auto`。`--base-url` 和 `--reader-url` 可设置兼容端点，`--service follow` 恢复原连接选择。配置过程不会发起请求。`config.webSearch` RPC 共用同一实现，公开响应不含 Key。
+原生自动识别使用受控的官方 HTTPS 地址、路径、协议及模型范围；不扫描端口、不发送生成探测、不把相似域名或第三方网关当官方。支持 OpenAI、DeepSeek、Anthropic 及 Qwen 的已识别组合，未知组合使用全局默认，仍可手动指定。能力与账号权限可能不同，真实调用的权限错误不会被伪装成成功，也不会静默转发给另一供应商。
 
-Core 与完整版共用代码，各自保留配置目录。本机服务配置不会复制到 SSH；远端需要配置自己的服务。设置页的通用服务配置针对本机。
+CLI 同样支持，无需创建模型连接：先在进程环境设置 `JINA_API_TOKEN`，再运行 `xuloom search-config --service jina --key-env JINA_API_TOKEN --network-mode auto`。`--base-url` 和 `--reader-url` 可设置兼容端点，`--default --service builtin` 将全局默认恢复为内置搜索，`--connection my-api --backend auto` 让指定连接恢复自动。配置过程不会发起请求。`config.webSearch` RPC 共用同一实现，公开响应不含 Key。
+
+Core 与完整版共用代码，各自保留配置目录。本机服务配置不会复制到 SSH；远端需要配置自己的服务。设置页随当前会话定位执行主机，服务配置保存在该主机。
 
 每个事件循环最多两个请求，普通本机子代理共享；尚无跨进程、多机额度协调。总时限 60 秒，响应上限 5 MB。429/502/503/504 最多重试一次，等待不超过 3 秒；长 Retry-After 明确报错。没有自动切换到其他供应商，没有跨进程冷却。服务 usage 留在回执，不混入模型 Token 或估算未返回的费用。
 
@@ -49,7 +51,7 @@ v0.1.32 早前的精简检查采用一致的路径归一化口径（工作目录
 
 ## 使用原生搜索
 
-App：**设置 → 模型连接 → 更多设置 → 联网搜索**，保存到当前连接。只选供应商接口；搜索模型与搜索 API 根地址按需填写，留空复用当前模型／连接地址，Key 始终复用该连接。没有预填供应商地址，也没有自动主机探测。不要将某供应商的 Key 配给不可信地址。
+App：**设置 → 网页搜索 → 模型自带搜索**，保存到当前连接；已识别的官方连接会显示供应商名称。搜索模型与搜索 API 根地址在“高级设置”按需填写，留空复用当前模型／连接地址，Key 始终复用该连接。不要将某供应商的 Key 配给不可信地址。
 
 CLI 共用配置，不调用模型即可修改：
 
@@ -60,7 +62,7 @@ xuloom search-config --backend openai --model your-search-capable-model
 xuloom search-config --backend builtin
 ```
 
-`--connection` 省略时操作当前连接；`--model ""`、`--base-url ""` 清除对应覆盖。CLI 与 App 保存配置均经过原有配置写入锁和凭据存储。对话中的查询仍走原有授权入口；不要直接调用底层适配函数绕过授权。
+`--backend auto` 恢复连接自动选择；`--backend builtin` 明确使用内置搜索。`--connection` 省略时操作当前连接；`--model ""`、`--base-url ""` 清除对应覆盖。CLI 与 App 保存配置均经过原有配置写入锁和凭据存储。对话中的查询仍走原有授权入口；不要直接调用底层适配函数绕过授权。
 
 | 选项 | 调用方式 | 注意 |
 | --- | --- | --- |
@@ -99,6 +101,10 @@ DDGS 使用当前执行连接的网络模式：直连明确绕过环境和系统
 
 ## 桌面搜索设置入口
 
-在“设置与模型 → 网页搜索”查看当前连接实际使用的搜索服务。连接若单独指定 DeepSeek、OpenAI 等原生搜索，其优先级高于通用搜索；页面会直接显示该服务。通用搜索只有一个服务选择器，Key 随所选服务显示，代理、搜索和正文读取地址在“高级设置”中。保存通用服务不修改连接原生搜索；修改连接搜索会跳到模型连接的对应选项，随“保存配置”保存。
+在“设置与模型 → 网页搜索”先选择要配置的模型连接，再选择搜索服务并保存，无需切换当前聊天模型或跳转模型页面。默认选中当前连接；“默认搜索（全局）”可设置所有自动连接共用的服务。连接可恢复自动，也可单独指定；服务 Key 按服务共用。切换配置对象时会提示未保存更改。选“自定义”立即显示地址、接口格式和可选 Key。代理、可选正文读取地址和协议示例放在“高级设置”。
 
-此轮只调整前端呈现和导航，搜索路由、凭据存储与 CLI 配置结构保持一致；没有新增依赖、持久状态或默认模型调用。
+自定义可选兼容 Jina、Brave、Tavily，或者通用 JSON：搜索端点接受 GET 参数 `q`、`max_results`，返回 `{"results":[{"title":"标题","url":"https://example.com","snippet":"摘要"}]}`；可选 reader 接受 GET 参数 `url`，返回 `{"title":"标题","content":"正文"}`。没有 reader 时沿用本机网页读取。端点必须实现所选格式，不会自动适配任意 API。
+
+全局默认和连接覆盖由同一后端路由实现，CLI、桌面、普通子代理共用；已冻结的任务保留搜索契约，不在中途重新选择。沿用现有凭据保护与配置锁，没有新增依赖、后台探测或默认模型调用。
+
+自动识别参考：[OpenAI Web search](https://developers.openai.com/api/docs/guides/tools-web-search)、[DeepSeek Search](https://api-docs.deepseek.com/api/search/)、[Qwen 支持表](https://help.aliyun.com/en/model-studio/web-search)、[Anthropic Web search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)。能力范围为保守白名单，不表示账号权限或未知别名已验收。

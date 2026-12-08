@@ -35,14 +35,16 @@ def parser():
     context.add_argument("--focus", default="", help="Optional summary focus; does not authorize tool execution")
     context.add_argument("--permission", choices=("ask", "full"), default="ask")
     context.add_argument("--json", action="store_true")
-    search = sub.add_parser('search-config', help='Configure the active connection search backend; no model request')
+    search = sub.add_parser('search-config', help='Configure global search defaults or a connection policy; no model request')
     search.add_argument('--connection', help='Existing connection ID; defaults to the active connection')
-    search.add_argument('--backend', choices=('builtin', 'openai', 'openai-chat', 'anthropic', 'deepseek', 'qwen', 'service'))
+    search.add_argument('--default', action='store_true', help='Inspect or set the global default search')
+    search.add_argument('--backend', choices=('auto', 'builtin', 'openai', 'openai-chat', 'anthropic', 'deepseek', 'qwen', 'service'))
     search.add_argument('--model', help='Optional search model; empty inherits the current model')
     search.add_argument('--base-url', help='Optional search API root; empty reuses the connection address and key')
-    search.add_argument('--service', choices=('follow', 'builtin', 'jina', 'brave', 'tavily'), help='Configure general search independently of chat credentials')
+    search.add_argument('--service', choices=('follow', 'builtin', 'jina', 'brave', 'tavily', 'custom'), help='Configure general search independently of chat credentials')
     search.add_argument('--key-env', help='Environment variable containing the search service key')
     search.add_argument('--reader-url', help='Compatible reader endpoint')
+    search.add_argument('--format', choices=('json', 'jina', 'brave', 'tavily'), help='Request/response format for a custom search endpoint')
     search.add_argument('--network-mode', choices=('auto', 'direct', 'system'))
     search.add_argument('--json', action='store_true')
     credentials = sub.add_parser("credentials", help="Inspect/migrate OS-protected credentials or replace one model key; no model request")
@@ -336,23 +338,35 @@ async def dispatch(args, emit):
             return {"ok": True, "reason": "completed", "context": status(engine), "session_id": engine.session_id}
         finally: await engine.aclose()
     if args.command == 'search-config':
+        from xuloom.core.config import load_config, update_config
+        from xuloom.core import model_catalog
+        from xuloom.tools.native_search import normalize
+        from xuloom.tools.search_services import public, save, choose
+        if args.default and args.connection:
+            raise ValueError('--default and --connection cannot be combined')
+        if args.service is not None and args.backend is not None:
+            raise ValueError('Choose --service or --backend, not both')
+        if args.default and any(value is not None for value in (args.backend, args.model)):
+            raise ValueError('Global search uses --service, without --backend or --model')
         if args.service is not None:
-            from xuloom.tools.search_services import public, save
-            from xuloom.core.config import update_config
-            params = {'selected': args.service}
-            if args.service not in {'follow', 'builtin'}:
-                params['provider'] = args.service
+            params = {}
+            choice = args.service
+            if choice not in {'follow', 'builtin'}:
+                params['provider'] = choice
+                if args.format is not None: params['protocol'] = args.format
                 for field, value in [('baseUrl', args.base_url), ('readerUrl', args.reader_url), ('networkMode', args.network_mode)]:
                     if value is not None: params[field] = value
                 if args.key_env:
                     key = os.environ.get(args.key_env, '')
                     if not key: raise ValueError('Search key environment variable is empty')
                     params['apiKey'] = key
-            cfg = update_config(lambda value: save(value, params))
-            return {'ok': True, 'search': public(cfg)}
-        from xuloom.core.config import load_config, update_config
-        from xuloom.core import model_catalog
-        from xuloom.tools.native_search import normalize
+            if args.connection:
+                cfg = update_config(lambda value: choose(value, 'auto' if choice == 'follow' else choice, connection_id=args.connection, settings=params))
+            else:
+                cfg = update_config(lambda value: save(value, {'selected': choice, **params}))
+            return {'ok': True, 'search': public(cfg, args.connection)}
+        if args.default:
+            return {'ok': True, 'search': public(load_config(decrypt_secrets=False))}
         def select(cfg):
             identity = args.connection or model_catalog.active_connection(cfg)['id']
             item = next((row for row in model_catalog.connections(cfg) if row['id'] == identity), None)
@@ -362,7 +376,12 @@ async def dispatch(args, emit):
             def change(cfg):
                 item = select(cfg)
                 profile = normalize(item.get('native_search'))
-                for name, value in [('backend', args.backend), ('model', args.model), ('baseUrl', args.base_url)]:
+                if args.backend is not None:
+                    profile = {**profile, 'backend': args.backend}
+                    profile.pop('service', None)
+                    if args.backend == 'builtin': profile['service'] = 'builtin'
+                    if args.backend == 'auto': profile = {'backend': 'auto'}
+                for name, value in [('model', args.model), ('baseUrl', args.base_url)]:
                     if value is not None: profile[name] = value
                 item['native_search'] = normalize(profile)
                 cfg['model_connections'] = [item if row['id'] == item['id'] else row for row in model_catalog.connections(cfg)]
@@ -371,8 +390,9 @@ async def dispatch(args, emit):
         else:
             cfg = load_config(decrypt_secrets=False)
         item = select(cfg)
-        await emit({'type': 'search_config', 'connection_id': item['id'], 'search': normalize(item.get('native_search'))})
-        return {'ok': True, 'reason': 'completed', 'connection_id': item['id'], 'search': normalize(item.get('native_search'))}
+        result = {'connection_id': item['id'], 'search': normalize(item.get('native_search')), 'effective': public(cfg, item['id'])['effective']}
+        await emit({'type': 'search_config', **result})
+        return {'ok': True, 'reason': 'completed', **result}
     if args.command == "mcp":
         from xuloom.branding import configuration_file
         from xuloom.protocols.mcp_config import MCPConfigStore, validate_server

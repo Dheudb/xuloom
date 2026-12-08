@@ -133,7 +133,8 @@ export function SettingsDialog({
     setError("");
     try {
       const models = [...new Set([...modelsText.split(/[\n,，]/).map((name) => name.trim()).filter(Boolean), form.model.trim()])];
-      await save({ ...form, models, modelInputs: Object.fromEntries(Object.entries(form.modelInputs).filter(([name]) => models.includes(name))),
+      const { nativeSearch: _search, ...modelFields } = form;
+      await save({ ...modelFields, models, modelInputs: Object.fromEntries(Object.entries(form.modelInputs).filter(([name]) => models.includes(name))),
         modelReasoning: Object.fromEntries(Object.entries(form.modelReasoning).filter(([name]) => models.includes(name))),
         modelContext: Object.fromEntries(Object.entries(form.modelContext).filter(([name]) => models.includes(name))) });
       close();
@@ -200,7 +201,7 @@ export function SettingsDialog({
             </div>)}
           </nav>
           <div className={"settings-content" + (tab === "model" ? " model-settings-content" : "")}>
-        {tab === "search" && <div role="tabpanel" id="settings-panel-search" aria-labelledby="settings-tab-search"><SearchSettings connection={config} editConnection={() => { setSearchOptionsOpen(true); setTab("model"); requestAnimationFrame(() => dialogRef.current?.querySelector(".connection-search-settings")?.scrollIntoView({ block: "center" })); }} /></div>}
+        {tab === "search" && <div role="tabpanel" id="settings-panel-search" aria-labelledby="settings-tab-search"><SearchSettings connection={config} invoke={extensions?.invoke || ((method, params) => window.xuloom.invoke(method, params))} onSaved={async () => { const value = await loadModel(); setConfig(value); onModelLoaded(value);  }} /></div>}
         {tab === 'readiness' && <div role="tabpanel" id="settings-panel-readiness" aria-labelledby="settings-tab-readiness"><TaskReadiness invoke={extensions?.invoke || ((method,params)=>window.xuloom.invoke(method,params))} /></div>}
         {tab === "media" && mediaAvailable && <div role="tabpanel" id="settings-panel-media" aria-labelledby="settings-tab-media"><MediaSettings invoke={extensions?.invoke || ((method, params) => window.xuloom.invoke(method, params))} busy={extensions?.busy} hasSession={!!extensions} control={mediaControl} /></div>}
         {tab === "maintenance" && <div role="tabpanel" id="settings-panel-maintenance" aria-labelledby="settings-tab-maintenance"><MaintenanceSettings /></div>}
@@ -354,25 +355,7 @@ export function SettingsDialog({
             setForm({ ...form, modelReasoning });
           }} />}
 </section>
-            <section className="model-option-section connection-search-settings"><h4>{t("此连接的搜索")}</h4>          <label>{t("联网搜索")}<select aria-label={t("联网搜索")} value={form.nativeSearch.backend} onChange={event => setForm({ ...form, nativeSearch: { ...form.nativeSearch, backend: event.target.value } })}>
-              <option value="builtin">{t("通用搜索")}</option>
-              <option value="service">{t("通用搜索（需配置）")}</option>
-              <option value="openai">OpenAI（Responses）</option>
-              <option value="openai-chat">{t("OpenAI（搜索模型）")}</option>
-              <option value="anthropic">Anthropic</option>
-              <option value="deepseek">DeepSeek</option>
-              <option value="qwen">{t("通义千问（Responses）")}</option>
-            </select>
-          </label>
-          <p className="fine-print">{['builtin', 'service'].includes(form.nativeSearch.backend) ? t("使用通用搜索页中选择的服务。") : t("使用此连接的 Key，搜索可能计费。")}</p>
-          <button className="text-button" onClick={() => setTab("search")}>{t("管理通用搜索")}<Search size={14} /></button>
-          {!['builtin', 'service'].includes(form.nativeSearch.backend) && <>
-            {form.nativeSearch.backend !== 'deepseek' && <label>{t("搜索模型（可选）")}<input aria-label={t("搜索模型")} placeholder={t("留空使用当前模型")} value={form.nativeSearch.model} onChange={event => setForm({ ...form, nativeSearch: { ...form.nativeSearch, model: event.target.value } })} />
-            </label>}
-            <details><summary>{t("搜索接口地址")}</summary><label>{t("搜索 API 根地址（可选）")}<input aria-label={t("搜索 API 根地址")} placeholder={t("留空复用上面的 API 地址")} value={form.nativeSearch.baseUrl} onChange={event => setForm({ ...form, nativeSearch: { ...form.nativeSearch, baseUrl: event.target.value } })} />
-            </label></details>
-          </>}
-</section>
+
           </div></details>
           </div>
           <footer className="model-form-footer">

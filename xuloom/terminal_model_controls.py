@@ -4,7 +4,7 @@ import copy
 from xuloom.terminal_actions import require_idle
 
 NAMES = {'deepseek': 'DeepSeek', 'openai': 'OpenAI Responses', 'openai-chat': 'OpenAI Chat',
-         'anthropic': 'Anthropic', 'qwen': 'Qwen', 'jina': 'Jina', 'brave': 'Brave', 'tavily': 'Tavily', 'builtin': 'DDGS'}
+         'anthropic': 'Anthropic', 'qwen': 'Qwen', 'jina': 'Jina', 'brave': 'Brave', 'tavily': 'Tavily', 'builtin': 'Free web search / 免费网页搜索', 'custom': 'Custom / 自定义'}
 LEVELS = {'none': '关闭思考', 'minimal': '最低', 'low': '低', 'medium': '中', 'high': '高', 'xhigh': '极高', 'max': '最高', 'default': '默认'}
 
 
@@ -72,70 +72,83 @@ async def thinking_command(engine, text, tui, console):
 
 
 def search_status(engine, cfg, console):
-    from xuloom.tools.native_search import normalize
+    from xuloom.tools.search_services import effective_choice
+    from xuloom.tools.search_routing import default_choice
     options = engine.tool_context['native_search_options']()
-    backend = normalize(options.get('profile'))['backend']
-    general = cfg.get('web_search_default', 'follow')
-    effective = backend if backend not in {'builtin', 'service'} else general
-    display = NAMES.get(effective, '尚未选择 / Not selected' if backend == 'service' else 'DDGS')
-    console.print('当前搜索 / Current search: ' + display + (' · 原生 / native' if backend not in {'builtin', 'service'} else ' · 通用 / general'), markup=False)
+    effective = effective_choice(cfg, options.get('profile'))
+    console.print('默认搜索 / Default search: ' + NAMES.get(default_choice(cfg), default_choice(cfg)), markup=False)
+    console.print('当前搜索 / Current search: ' + NAMES.get(effective, effective), markup=False)
 
 
 async def search_command(engine, text, tui, console):
     from xuloom.core.config import load_config, update_config
     from xuloom.core.model_catalog import connections
-    from xuloom.tools.native_search import normalize, BACKENDS
-    from xuloom.tools.search_services import DEFAULTS, save
+    from xuloom.tools.native_search import BACKENDS
+    from xuloom.tools.search_services import DEFAULTS, SERVICES, choose, public
     cfg = load_config()
     parts = text.split()[1:]
     if parts == ['status']:
         search_status(engine, cfg, console)
         return
-    if len(parts) > 1:
-        raise ValueError('Use /search or /search jina|brave|tavily|deepseek|openai|follow|builtin')
-    picked = parts[0] if parts else ''
+    identity = engine.config.model_connection_id or (getattr(engine, 'model_selection', None) or {}).get('connectionId')
+    rows = connections(cfg)
     if not parts:
         search_status(engine, cfg, console)
-        picked = tui.choose_menu(title='Web search / 网页搜索',
-            body_lines=['选择即保存；不发起搜索请求 / Saves locally without a search request'], options=[
-                {'value': 'native', 'label': '连接原生搜索 / Native provider search'},
-                {'value': 'follow', 'label': '跟随通用设置 / Follow general settings'},
-                *[{'value': n, 'label': NAMES[n] + ' · 通用服务 / general service'} for n in DEFAULTS],
-                {'value': 'builtin', 'label': 'DDGS · 无需 Key / no key required'}, {'value': '', 'label': '取消 / Cancel'}],
-            prompt_label='Search', default_value='')
-        if picked == 'native':
-            picked = tui.choose_menu(title='Native search / 原生搜索', body_lines=['复用当前连接的 Key；接口需支持该协议。 / Uses this connection; API support is required.'],
-                options=[{'value': n, 'label': NAMES[n]} for n in ('deepseek', 'openai', 'openai-chat', 'anthropic', 'qwen')] + [{'value': '', 'label': '取消 / Cancel'}],
-                prompt_label='Provider', default_value='')
+        scope = tui.choose_menu(title='Configure search / 配置搜索', body_lines=[], options=[
+            {'value': 'default', 'label': 'Default search (global) / 默认搜索（全局）'},
+            *[{'value': 'connection:' + r['id'], 'label': r.get('name') or r.get('model') or r['id']} for r in rows],
+            {'value': '', 'label': '取消 / Cancel'}], prompt_label='Scope', default_value='connection:' + identity if identity else 'default')
+        if not scope: return
+        identity = None if scope == 'default' else scope.removeprefix('connection:')
+        picked = ''
+    elif parts[0] == 'default' and len(parts) <= 2:
+        identity, picked = None, parts[1] if len(parts) == 2 else ''
+    elif parts[0] == 'connection' and 2 <= len(parts) <= 3:
+        identity, picked = parts[1], parts[2] if len(parts) == 3 else ''
+    elif len(parts) == 1:
+        picked = parts[0]
+    else:
+        raise ValueError('Use /search [default|connection <id>] [auto|jina|brave|tavily|custom|builtin|deepseek|openai]')
+    if identity and not any(row['id'] == identity for row in rows):
+        raise ValueError('请先用 /model 选择已保存的连接 / Select a saved connection with /model first')
+    if not identity and parts and parts[0] not in {'default'}:
+        raise ValueError('请选择已保存的连接，或使用 /search default / Select a connection or use /search default')
+    current = public(cfg, identity)
     if not picked:
-        return
-    if picked not in (BACKENDS - {'service'}) | set(DEFAULTS) | {'follow'}:
+        native = current.get('detectedNative')
+        if current['choice'] in BACKENDS - {'builtin', 'service', 'auto'}: native = current['choice']
+        picked = tui.choose_menu(title='Web search / 网页搜索', body_lines=[], options=[
+            *([{'value': 'auto', 'label': 'Automatic (native, then default) / 自动（原生优先，否则默认）'}] if identity else []),
+            *([{'value': native, 'label': NAMES[native] + ' · 模型自带 / native'}] if native and identity else []),
+            *[{'value': n, 'label': NAMES[n]} for n in DEFAULTS],
+            {'value': 'builtin', 'label': NAMES['builtin']}, {'value': 'custom', 'label': NAMES['custom']},
+            {'value': '', 'label': '取消 / Cancel'}], prompt_label='Search', default_value=current['choice'])
+    if not picked: return
+    if picked == 'follow': picked = 'auto' if identity else 'builtin'
+    if picked not in (BACKENDS - {'service'}) | set(SERVICES):
         raise ValueError('Unknown search service / 未知搜索服务')
     require_idle(engine)
     if engine.tool_context.get('delegation', {}).get('authority_required') or engine._model_contract is not None:
         raise ValueError('请通过原主代理修改受控任务 / Change owned task settings through its controller')
-    identity = engine.config.model_connection_id or (getattr(engine, 'model_selection', None) or {}).get('connectionId')
-    if not any(row['id'] == identity for row in connections(cfg)):
-        raise ValueError('请先用 /model 选择已保存的连接 / Select a saved connection with /model first')
-    supplied_key = ''
-    if picked in DEFAULTS and not cfg.get('web_services', {}).get(picked, {}).get('api_key'):
+    fields = {}
+    if picked == 'custom':
+        row = cfg.get('web_services', {}).get('custom', {})
+        with tui.suspend_streaming():
+            endpoint = console.input('Search API address / 搜索 API 地址 [' + row.get('base_url', '') + ']: ').strip() or row.get('base_url', '')
+            from xuloom.tools.search_services import address
+            address(endpoint)
+            protocol = tui.choose_menu(title='API format / 接口格式', body_lines=[], options=[
+                {'value': n, 'label': 'Generic JSON / 通用 JSON' if n == 'json' else n + ' compatible / 兼容格式'} for n in ('json', *DEFAULTS)] + [{'value': '', 'label': '取消 / Cancel'}], prompt_label='Format', default_value=row.get('protocol', 'json'))
+            if not protocol: return
+            supplied_key = console.input('API Key (optional; leave blank to keep) / 可选，留空保留: ', password=True).strip()
+        fields = {'provider': 'custom', 'protocol': protocol, 'baseUrl': endpoint, 'apiKey': supplied_key}
+    elif picked in DEFAULTS and not cfg.get('web_services', {}).get(picked, {}).get('api_key'):
         with tui.suspend_streaming():
             supplied_key = console.input(NAMES[picked] + ' API Key: ', password=True).strip()
         if not supplied_key:
             raise ValueError('API Key 未填写；设置未修改 / No API key; settings unchanged')
-    def change(latest):
-        rows = connections(latest)
-        row = next((r for r in rows if r['id'] == identity), None)
-        if not row:
-            raise ValueError('连接已删除 / Connection was removed')
-        native = picked if picked in BACKENDS - {'builtin', 'service'} else 'builtin'
-        previous = normalize(row.get('native_search'))
-        row['native_search'] = previous if previous['backend'] == native else normalize({'backend': native})
-        result = {**latest, 'model_connections': [row if r['id'] == identity else r for r in rows]}
-        if picked in DEFAULTS or picked == 'builtin':
-            result = save(result, {'selected': picked, **({'provider': picked, 'apiKey': supplied_key} if picked in DEFAULTS else {})})
-        return result
-    cfg = update_config(change)
+        fields = {'provider': picked, 'apiKey': supplied_key}
+    cfg = update_config(lambda latest: choose(latest, picked, connection_id=identity, settings=fields))
     engine._sync_model_runtime_context()
     search_status(engine, cfg, console)
     console.print('已保存，下次搜索生效 / Saved for the next search.', markup=False)

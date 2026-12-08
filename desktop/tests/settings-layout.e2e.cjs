@@ -56,7 +56,7 @@ async function layout() {
     await page.getByRole('dialog', { name: '工作台设置' }).waitFor();
     await page.getByLabel('API 地址', { exact: true }).waitFor();
     for (const label of ['API 地址', 'API Key', '模型 ID']) assert(await page.getByLabel(label, { exact: true }).isVisible(), label + ' should be visible');
-    for (const label of ['连接名称', '模型输入能力', '联网搜索']) assert(!(await page.getByLabel(label, { exact: true }).isVisible()), 'Advanced fields start collapsed');
+    for (const label of ['连接名称', '模型输入能力']) assert(!(await page.getByLabel(label, { exact: true }).isVisible()), 'Advanced fields start collapsed');
     assert.equal(await page.getByLabel('可选模型列表').count(), 0, 'No redundant model list on the basic screen');
     await layout(); await capture('model-settings-simple');
     await page.getByLabel('模型 ID', { exact: true }).fill('new-model');
@@ -65,7 +65,7 @@ async function layout() {
     await page.getByRole('button', { name: '管理模型', exact: true }).click();
     assert.equal(await page.getByLabel('模型 ID', { exact: true }).inputValue(), 'new-model');
     await page.locator('.model-options > summary').click();
-    assert.equal(await page.getByLabel('联网搜索', { exact: true }).inputValue(), 'deepseek');
+    assert.equal((await page.evaluate(() => window.xuloom.invoke('config.get'))).nativeSearch.backend, 'deepseek');
     await page.getByLabel('连接名称', { exact: true }).fill('研究连接');
     await page.locator('.model-form-body').evaluate(element => element.scrollTop = element.scrollHeight);
     await layout(); await capture('model-settings-advanced');
