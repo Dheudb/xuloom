@@ -316,8 +316,26 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
                 from xuloom.context.tool_results import native_tool_content
                 native_content = native_tool_content(raw_result, errors=native_errors,
                     artifact_dir=str(artifact_directory(self.session_cwd) / self.session_id), spill_recorder=spill_recorder)
+                command_failed = None
+                serialized_result = raw_result
+                if tool_name == "command_tool" and isinstance(raw_result, str):
+                    command_receipt = json.loads(raw_result)
+                    if isinstance(command_receipt, dict):
+                        command_failed = command_receipt.get("status") in {
+                            "error", "failed", "cancelled", "interrupted", "timed_out", "output_limit", "storage_error", "output_incomplete"}
+                        if len(raw_result) > 5000:
+                            # The full control receipt stays in the normal archive;
+                            # its error must not disappear behind the head preview.
+                            metadata = {key: command_receipt[key] for key in ("id", "status", "exit_code", "executed") if key in command_receipt}
+                            diagnostic = (command_receipt.get("stderr") or {}).get("text") or (command_receipt.get("error") or {}).get("message") or command_receipt.get("output_error")
+                            if not diagnostic and command_failed:
+                                diagnostic = (command_receipt.get("output") or {}).get("text")
+                            if diagnostic:
+                                metadata["diagnostic_tail"] = str(diagnostic)[-600:]
+                            serialized_result = build_tool_result(ok=not command_failed, is_error=command_failed,
+                                content=raw_result, metadata=metadata)
                 res_text = serialize_tool_result(
-                    "\n".join(part["text"] for part in native_content if part.get("type") == "text") + "\n[Media blocks retained in tool receipt.]" if native_content is not None else raw_result,
+                    "\n".join(part["text"] for part in native_content if part.get("type") == "text") + "\n[Media blocks retained in tool receipt.]" if native_content is not None else serialized_result,
                     spill_threshold_chars=tool_inputs.get("max_chars", 100000) if tool_name == "skill_tool" else 5000,
                     artifact_dir=str(artifact_directory(self.session_cwd) / self.session_id),
                     spill_recorder=spill_recorder,
@@ -330,10 +348,8 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
                         "Sub-agent spawn denied:", "Status: error", "Tool Exception Caught"))
                     if isinstance(raw_result, list):
                         failed = any(isinstance(block, dict) and block.get("type") == "text" and block.get("text", "").startswith("Error:") for block in raw_result)
-                if tool_name == "command_tool" and isinstance(raw_result, str):
-                    command_receipt = json.loads(raw_result)
-                    failed = isinstance(command_receipt, dict) and command_receipt.get("status") in {
-                        "failed", "cancelled", "interrupted", "timed_out", "output_limit", "storage_error", "output_incomplete"}
+                if command_failed is not None:
+                    failed = command_failed or res_text.startswith("Status: error")
                 status = "error" if failed or native_errors else "ok"
         except asyncio.CancelledError:
             if handler_invoked:

@@ -4,6 +4,12 @@
 
 ## [未发布]
 
+## [0.2.29] - 2026-12-09
+
+### 大回执仍保留失败诊断
+- 修复命令回执超过 5000 字符落盘后，正文错误显示 `Status: ok` 且 stderr 被开头预览遮住的问题。完整 JSON 继续原样归档，行内保留真实状态、command_id、退出码及最多 600 字符的诊断尾部。
+- 程序未启动及 stdin 交付失败的 `status=error` 现在也正确标记为工具失败，避免模型把没有执行的命令当作成功。没有新增依赖、默认 Prompt、默认模型调用或持久状态；正在执行的任务不重启或重放。
+
 ## [0.2.28] - 2026-12-09
 
 ### 长任务命令错误与平台反馈
@@ -439,7 +445,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.28...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.29...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -485,3 +491,5 @@
 [0.2.27]: https://github.com/Dheudb/xuloom/compare/v0.2.26...v0.2.27
 
 [0.2.28]: https://github.com/Dheudb/xuloom/compare/v0.2.27...v0.2.28
+
+[0.2.29]: https://github.com/Dheudb/xuloom/compare/v0.2.28...v0.2.29

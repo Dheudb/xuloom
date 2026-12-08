@@ -191,6 +191,8 @@ Anthropic 模型声明相应能力后通过 `output_config.effort` 传递；不�
 
 默认回执保留所选输出页，并在 `streams` 标明两个流的字节数；有错误输出时另带有界的 `stderr` 尾部（最多接近 `max_bytes`，UTF-16 对齐可多一个字节）。无需另调工具就能看到末尾异常，完整输出仍按字节分页读取。stdout 中的控制 JSON 不会混入 stderr。带 BOM 的 UTF-8、UTF-16 和 Windows 本地输出按实际编码解码。
 
+回执超过 5000 字符时，仍走既有工具结果落盘路径，完整 JSON 不变；行内摘要保留实际状态、command_id、退出码和最多 600 字符的诊断尾部，失败不会因归档显示成成功。原始 `status=error`（例如程序未启动）同样属于失败，完整日志可按引用路径继续读取。
+
 `argv` 是字面程序参数；明确的 JSON 字符串数组可以规范化，普通 shell 字符串不会被猜成 argv。参数冲突、缺少 command_id 和未知字段在执行前拒绝；无法启动的程序返回 `executed=false` 与具体原因。如果进程已经启动但 stdin 交付失败，则返回 `executed=true`、原 command_id 和已保存输出，继续前需核对已有操作。`capabilities` 还提供当前平台、shell 与 Python 路径。Windows shell 使用 cmd.exe，Linux/macOS 使用 /bin/sh；本轮 macOS 仅验证共享 POSIX 分支，未做 Mac 实机验收。
 
 标准输出和错误输出分开保存到集中存储中的会话工具资源目录。分页不会静默删除中间内容，

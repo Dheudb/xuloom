@@ -144,6 +144,37 @@ from xuloom.models import ToolCall, model_response
 
 
 class CommandEngineFeedbackTests(AdapterFixture):
+    async def test_spilled_command_keeps_failure_and_diagnostic_inline(self):
+        self.adapter.script = [model_response(tool_calls=[ToolCall("long-failure", "command_tool", {
+            "argv":[sys.executable,"-c","import sys;print('O'*3500);sys.stderr.write('trace '*650+'FINAL_DIAGNOSTIC');sys.exit(2)"],
+            "wait_ms":20000})]),model_response(text="The error is visible.")]
+        async with self.engine() as engine:
+            _ = [e async for e in engine.submit_message("Run the local diagnostic fixture",sys_print_callback=lambda _:None)]
+        results = [b for m in self.adapter.requests[1].messages for b in m.get("content",[])
+                   if isinstance(b,dict) and b.get("type")=="tool_result"]
+        self.assertTrue(results[0]["is_error"])
+        text = results[0]["content"]
+        self.assertTrue(text.startswith("Status: error"),text[:200])
+        self.assertIn("content_spilled: True",text)
+        self.assertIn("FINAL_DIAGNOSTIC",text)
+        self.assertLess(len(text),3000)
+        archives = list((self.root/"data").rglob("tool-result-*.txt"))
+        self.assertEqual(len(archives),1)
+        complete = json.loads(archives[0].read_text(encoding="utf8"))
+        self.assertEqual(complete["exit_code"],2)
+        self.assertIn("O"*3500,complete["output"]["text"])
+        self.assertIn("FINAL_DIAGNOSTIC",complete["stderr"]["text"])
+
+    async def test_launch_error_reaches_model_as_failure(self):
+        self.adapter.script = [model_response(tool_calls=[ToolCall("not-started", "command_tool", {
+            "argv":[str(self.root/"missing-command")],"wait_ms":20000})]),model_response(text="Nothing started.")]
+        async with self.engine() as engine:
+            _ = [e async for e in engine.submit_message("Run the unavailable local fixture",sys_print_callback=lambda _:None)]
+        results = [b for m in self.adapter.requests[1].messages for b in m.get("content",[])
+                   if isinstance(b,dict) and b.get("type")=="tool_result"]
+        self.assertTrue(results[0]["is_error"])
+        self.assertIn("executable_not_found",results[0]["content"])
+
     async def test_explicit_unlimited_turns_preserves_real_completion(self):
         self.adapter.script = [model_response(tool_calls=[ToolCall("inspect", "command_tool", {"action":"capabilities"})]),
                                model_response(text="completed")]
