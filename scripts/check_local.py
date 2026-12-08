@@ -59,7 +59,7 @@ def main():
             directory=temporary/str(index);directory.mkdir()
             report=output.with_name(output.stem+f'-part{index}.json');log=output.with_name(output.stem+f'-part{index}.log')
             spec=directory/'spec.json';spec.write_text(json.dumps({'modules':sorted(modules),'report':str(report)}))
-            env={k:v for k,v in os.environ.items() if not k.startswith(('XULOOM_','OPENAI_','ANTHROPIC_'))}
+            env={k:v for k,v in os.environ.items() if not k.startswith(('XULOOM_','OPENAI_','ANTHROPIC_','GIT_'))}
             env.update(XULOOM_CONFIG_DIR=str(directory/'config'),XULOOM_DATA_DIR=str(directory/'data'),HOME=str(directory/'home'),USERPROFILE=str(directory/'home'),
                 PYTHONPATH=str(ROOT),PYTHONIOENCODING='utf-8',XULOOM_NETWORK_MODE='direct')
             with log.open('w',encoding='utf-8') as stream:
