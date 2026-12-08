@@ -4,6 +4,8 @@
 
 ## [未发布]
 
+## [0.2.24] - 2026-12-08
+
 ### 默认工具说明精简
 - Core 与完整版共用更短、完整的常用工具说明，删除重复的参数类型、默认值和字段含义；修正 grep 输出模式、提问选项规则被展示层截断的问题。
 - 保留全部参数、类型、必填项、默认值、别名、枚举和校验约束；原始工具定义、权限、执行和工具发现的详细帮助不变。无新增默认 Prompt、依赖或模型调用。
@@ -380,7 +382,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.15...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.24...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -416,3 +418,5 @@
 [0.2.22]: https://github.com/Dheudb/xuloom/compare/v0.2.21...v0.2.22
 
 [0.2.23]: https://github.com/Dheudb/xuloom/compare/v0.2.22...v0.2.23
+
+[0.2.24]: https://github.com/Dheudb/xuloom/compare/v0.2.23...v0.2.24
