@@ -5,10 +5,58 @@ CORE_TOOLS = frozenset({"command_tool", "file_read_tool", "file_edit_tool", "fil
 DEFAULT_TOOLS = CORE_TOOLS | {"ask_user_question_tool", "grep_tool", "glob_tool"}
 BRIEFS = {
     "command_tool": "Start/poll workspace commands. Prefer argv/stdin; page stdout/stderr to eof and require completed + exit_code=0. Never parse partial JSON.",
-    "file_read_tool": "Read files/images. Text defaults to 2000 lines; follow next offset. force re-reads; pdf_mode=image reads figures/scans. Discover by exact tool name for usage.",
+    "file_read_tool": "Read files/images/PDFs. Text defaults to 2000 lines; follow returned pagination cursors.",
     "file_edit_tool": "Replace unique text in an already-read file.",
     "file_write_tool": "Create or overwrite a file; preserve existing work.",
     "tool_search_tool": "Find and activate tools for web search, skills, agents, plans, media or other tasks.",
+    "grep_tool": "Search file contents with ripgrep regex; prefer this to shell grep/rg.",
+    "glob_tool": "Find files by glob, newest first; omit pattern for a directory tree.",
+    "ask_user_question_tool": "Ask the user for missing information or choices. Wait for their answer; never invent it.",
+    "web_search_tool": "Search the web; returns summaries and source URLs.",
+    "web_fetch_tool": "Read a web page; optionally focus extraction with prompt.",
+    "spawn_agent": "Start a background subagent for an independent task; continue your work. Returns worker IDs.",
+    "skill_tool": "Find and read enabled Skills or their text resources.",
+}
+
+
+# Short, complete descriptions for known built-in fields. None removes wording
+# already conveyed by the name/schema. Keep native contracts and custom tools intact.
+FIELD_BRIEFS = {
+    "grep_tool": {
+        "pattern": "Ripgrep regular expression.",
+        "path": "File/directory; defaults to cwd.",
+        "glob": "File glob, e.g. '*.{py,ts}'.",
+        "output_mode": "content: lines (default); files_with_matches: paths; count: matches per file.",
+        "-B": "Context lines before matches.", "-A": "Context lines after matches.",
+        "-C": "Context lines on both sides; overrides -A/-B.",
+        "-i": "Ignore case (default false).",
+        "type": "Ripgrep file type, e.g. py, js, rust.",
+        "head_limit": "Max output items (default 500).", "offset": "Skip N output items for pagination.",
+        "multiline": "Match across lines; dot also matches newlines.",
+    },
+    "glob_tool": {"path": "Directory; defaults to cwd.", "pattern": "Glob, e.g. '**/*.py'; omit for tree."},
+    "ask_user_question_tool": {
+        "questions": "One object per question; put its answer choices in options.",
+        "question": "Full question text; unique within this request.",
+        "options": "Answer choices. Custom text is built in; omit an Other option.",
+        "label": "Short answer label; unique within this question.",
+        "description": None, "multiSelect": "Allow multiple answers.",
+    },
+    "web_search_tool": {"query": None, "max_results": None},
+    "web_fetch_tool": {"url": None, "prompt": "Information to extract; omit for general content."},
+    "spawn_agent": {
+        "prompt": "Self-contained task, constraints and expected output.",
+        "request_id": "Reuse this ID on retries to avoid duplicate workers.",
+        "description": "Short task label.",
+        "subagent_type": "Registered role; defaults to general-purpose.",
+        "inherit_context": "Include parent history; otherwise supply context in prompt.",
+        "count": "Only increase for explicitly requested independent repeats of the same task.",
+    },
+    "skill_tool": {
+        "action": "list, search, read, resource.", "skill_name": "Exact enabled Skill name.",
+        "query": "Search names/descriptions.", "resource_path": "For resource: path relative to the Skill directory.",
+        "max_chars": "Inline threshold; larger text is archived for file_read_tool.",
+    },
 }
 
 
@@ -40,6 +88,8 @@ def visible(engine):
 
 def compact_definition(definition, *, edition=None):
     """Keep JSON types, references, required fields and all validation bounds."""
+    field_briefs = FIELD_BRIEFS.get(definition.get("name"), {})
+
     def project(value, names=False):
         if isinstance(value, list):
             return [project(item) for item in value]
@@ -58,6 +108,12 @@ def compact_definition(definition, *, edition=None):
                 result[key] = project(item, key in {'properties', '$defs', 'definitions', 'patternProperties'})
             else:
                 result[key] = copy.deepcopy(item)
+            if names and key in field_briefs and isinstance(result[key], dict):
+                hint = field_briefs[key]
+                if hint is None:
+                    result[key].pop("description", None)
+                else:
+                    result[key]["description"] = hint
         return result
     result = copy.deepcopy(definition)
     result["input_schema"] = project(result.get("input_schema", {}))

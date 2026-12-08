@@ -92,3 +92,48 @@ class LeanCatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(projected['input_schema']['$defs'], before['input_schema']['$defs'])
         self.assertEqual(projected['input_schema']['required'], ['title', 'examples'])
         self.assertEqual(projected['input_schema']['default'], before['input_schema']['default'])
+
+    def test_default_descriptions_keep_complete_usage_rules(self):
+        from xuloom.core.tool_catalog import visible
+        tools = {name: compact_definition(tool.get_tool_definition()) for name, tool in visible(self.engine).items()}
+        grep = tools['grep_tool']['input_schema']['properties']
+        for mode in ('content', 'files_with_matches', 'count'):
+            self.assertIn(mode, grep['output_mode']['description'])
+        self.assertIn('newlines', grep['multiline']['description'])
+        question = tools['ask_user_question_tool']
+        self.assertIn('Wait', question['description'])
+        options = question['input_schema']['properties']['questions']['items']['properties']['options']
+        self.assertIn('Other', options['description'])
+        self.assertIn('unique', options['items']['properties']['label']['description'])
+        for name in ('grep_tool', 'glob_tool', 'ask_user_question_tool'):
+            self.assertTrue(tools[name]['description'].endswith('.'), name)
+
+    def test_compact_defaults_preserve_every_argument_constraint_and_native_definition(self):
+        # Only schema annotations may change; defaults, nullable types, aliases,
+        # nested questions, enums, bounds and required/extra-field rules stay exact.
+        def contract(value, names=False):
+            if isinstance(value, list):
+                return [contract(item) for item in value]
+            if not isinstance(value, dict):
+                return value
+            result = {}
+            for key, item in value.items():
+                if not names and key in {'description', 'title', 'examples'}:
+                    continue
+                if names or key in {'properties', '$defs', 'definitions', 'patternProperties', 'items',
+                                    'additionalProperties', 'anyOf', 'oneOf', 'allOf'}:
+                    result[key] = contract(item, key in {'properties', '$defs', 'definitions', 'patternProperties'})
+                else:
+                    result[key] = copy.deepcopy(item)
+            return result
+        from xuloom.core.tool_catalog import visible
+        for name, tool in visible(self.engine).items():
+            with self.subTest(tool=name):
+                native = tool.get_tool_definition()
+                before = copy.deepcopy(native)
+                projected = compact_definition(native)
+                self.assertEqual(native, before)
+                self.assertEqual(contract(projected['input_schema']), contract(native['input_schema']))
+                openai = self.engine._openai_tool_definition(projected)
+                self.assertEqual(openai['function']['parameters'], projected['input_schema'])
+                self.assertEqual(openai['function']['description'], projected['description'])
