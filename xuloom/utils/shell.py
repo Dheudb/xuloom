@@ -72,6 +72,12 @@ def process_options():
 
 
 def output_encoding(data, *, final=False):
+    if data.startswith(codecs.BOM_UTF8):
+        return "utf-8-sig"
+    if data.startswith(codecs.BOM_UTF16_LE):
+        return "utf-16-le"
+    if data.startswith(codecs.BOM_UTF16_BE):
+        return "utf-16-be"
     try:
         codecs.getincrementaldecoder("utf-8")("strict").decode(data, final=final)
         return "utf-8"

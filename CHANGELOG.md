@@ -4,6 +4,13 @@
 
 ## [未发布]
 
+## [0.2.28] - 2026-12-09
+
+### 长任务命令错误与平台反馈
+- 命令回执直接附上有界 stderr 尾部和两个输出流的字节数，模型无需额外调用就能看到实际异常；stdout 控制 JSON 与完整分页日志保持独立。
+- 区分程序未启动与启动后的 stdin 交付失败，后者保留 command_id 和实际执行状态，避免丢失回执后误重放操作。明确校验命令参数，兼容明确序列化的 JSON argv 数组，不猜测 shell 语法。
+- 能力查询返回实际平台、shell 和 Python 路径；支持带 BOM 的 UTF-8/UTF-16 输出。Windows 与 Linux/macOS 共享 POSIX 分支有本地契约测试，macOS 未做实机验证。没有新增依赖、默认 Prompt、模型调用或持久状态。
+
 ## [0.2.27] - 2026-12-08
 
 ### 长命令运行期限
@@ -431,7 +438,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.27...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.28...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -475,3 +482,5 @@
 [0.2.26]: https://github.com/Dheudb/xuloom/compare/v0.2.25...v0.2.26
 
 [0.2.27]: https://github.com/Dheudb/xuloom/compare/v0.2.26...v0.2.27
+
+[0.2.28]: https://github.com/Dheudb/xuloom/compare/v0.2.27...v0.2.28

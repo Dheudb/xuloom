@@ -1,14 +1,18 @@
 import json
+import os
+import sys
 from xuloom.utils.shell import shell_guidance
 from typing import List, Optional
 from pathlib import Path
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.utils.command_sessions import CommandStartError, CommandInputDeliveryError
 
 MAX_WAIT_MS = 120000
 
 
 class CommandInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     action: str = Field("start", pattern="^(start|poll|write|read|cancel|list|capabilities)$")
     argv: Optional[List[str]] = Field(None, description="Preferred: executable and arguments, without shell interpolation")
     command: Optional[str] = Field(None, description="Alternative shell command")
@@ -23,6 +27,27 @@ class CommandInput(BaseModel):
     stream: str = Field("stdout", pattern="^(stdout|stderr)$")
     offset: int = Field(0, ge=0, description="Byte cursor returned by the previous read")
     max_bytes: int = Field(4000, ge=4, le=100000)
+
+    @field_validator("argv", mode="before")
+    @classmethod
+    def serialized_argv(cls, value):
+        if isinstance(value, str):
+            try:
+                decoded = json.loads(value)
+            except ValueError:
+                return value
+            if isinstance(decoded, list) and decoded and all(isinstance(item, str) for item in decoded):
+                return decoded
+        return value
+
+    @model_validator(mode="after")
+    def operation(self):
+        if self.action == "start":
+            if (self.argv is not None or self.command is not None) and bool(self.argv) == bool(self.command):
+                raise ValueError("Provide exactly one of argv (a JSON string array) or command (shell text).")
+        elif self.action not in {"list", "capabilities"} and not self.command_id:
+            raise ValueError("This operation needs command_id from start; use file_write_tool to write files.")
+        return self
 
     @field_validator("command_id")
     @classmethod
@@ -59,20 +84,45 @@ class CommandTool(BaseAgenticTool):
         owner = self.context["agent_id"]
         if action == "capabilities":
             return json.dumps({"stdin": True, "interactive_pipes": True, "pty": False, "paged_output": True,
-                               "max_wait_ms": MAX_WAIT_MS, "default_timeout_ms": None, "max_timeout_ms": None, "output_limit_bytes_per_stream": manager.OUTPUT_LIMIT})
+                               "max_wait_ms": MAX_WAIT_MS, "default_timeout_ms": None, "max_timeout_ms": None, "output_limit_bytes_per_stream": manager.OUTPUT_LIMIT,
+                               "platform": sys.platform, "shell": os.environ.get("COMSPEC", "cmd.exe") if os.name == "nt" else "/bin/sh",
+                               "python_executable": sys.executable})
         if action == "list":
             return json.dumps({"commands": [manager.snapshot(r) for r in manager.records.values() if r["owner"] == owner]}, ensure_ascii=False)
+        if action not in {"start", "list", "capabilities"}:
+            try:
+                manager._get(command_id, owner)
+            except ValueError:
+                return json.dumps({"status": "error", "executed": False, "error": {
+                    "code": "command_not_owned", "message": "Unknown command in this agent session. Use the command_id returned by this agent's start call; restored commands are not replayed."}})
         if action == "start":
+            if bool(argv) == bool(command):
+                return json.dumps({"status": "error", "executed": False, "error": {
+                    "code": "invalid_command_input", "message": "Provide exactly one of argv or command. argv runs literal arguments; command runs shell text."}})
             directory = Path(cwd or self.context["session_cwd"]).resolve()
             sandbox = self.context.get("sandbox_manager")
             if sandbox and sandbox.active_sandbox:
                 directory = Path(sandbox.resolve_working_directory(str(directory)))
-            command_id = await manager.start(argv=argv, command=command, cwd=str(directory), owner=owner,
-                stdin=stdin, keep_stdin_open=keep_stdin_open, timeout_ms=timeout_ms)
+            try:
+                command_id = await manager.start(argv=argv, command=command, cwd=str(directory), owner=owner,
+                    stdin=stdin, keep_stdin_open=keep_stdin_open, timeout_ms=timeout_ms)
+            except CommandInputDeliveryError as error:
+                snapshot = await manager.poll(error.identity, owner, 0)
+                snapshot = manager.feedback(error.identity, owner, snapshot, stream, offset, max_bytes)
+                snapshot.update(status="error", process_status=snapshot["status"], executed=True,
+                    error={"code": "stdin_delivery_incomplete", "message": str(error)},
+                    hint="The process started, but stdin delivery was not confirmed. Inspect this command_id and existing results before any retry.")
+                return json.dumps(snapshot, ensure_ascii=False)
+            except CommandStartError as error:
+                return json.dumps({"status": "error", "executed": False,
+                    "error": {"code": error.code, "message": str(error)}, "platform": sys.platform,
+                    "hint": "No process was started. argv is a literal executable/argument array; shell builtins and operators require command. "
+                            "Check the working directory, executable path and active Python environment."}, ensure_ascii=False)
         elif action == "write":
             await manager.write(command_id, owner, stdin or "", eof=eof)
         elif action == "cancel":
-            return json.dumps(await manager.cancel(command_id, owner), ensure_ascii=False)
+            snapshot = await manager.cancel(command_id, owner)
+            return json.dumps(manager.feedback(command_id, owner, snapshot, stream, offset, max_bytes), ensure_ascii=False)
         elif action not in {"poll", "read"}:
             raise ValueError("Unknown command action")
         snapshot = await manager.poll(command_id, owner, 0 if action == "read" else wait_ms)
@@ -81,5 +131,5 @@ class CommandTool(BaseAgenticTool):
             control = manager.read(command_id, owner, "stdout", 0, 1000000)
             if control.get("eof") and not control.get("has_more"):
                 completion.observe(command_id, control["text"])
-        snapshot["output"] = manager.read(command_id, owner, stream, offset, max_bytes)
+        manager.feedback(command_id, owner, snapshot, stream, offset, max_bytes)
         return json.dumps(snapshot, ensure_ascii=False)

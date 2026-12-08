@@ -11,6 +11,20 @@ from pathlib import Path
 from xuloom.utils.shell import output_encoding, reject_global_process_kill
 
 
+class CommandStartError(OSError):
+    """A launch failed before a process existed, so there is nothing to replay."""
+
+    def __init__(self, code, detail):
+        super().__init__(detail)
+        self.code = code
+
+
+class CommandInputDeliveryError(ValueError):
+    def __init__(self, identity, detail):
+        super().__init__(detail)
+        self.identity = identity
+
+
 class CommandSessions:
     OUTPUT_LIMIT = 50 * 1024 * 1024
     OUTPUT_DRAIN_TIMEOUT = 2
@@ -35,6 +49,8 @@ class CommandSessions:
         if timeout_ms is not None and (isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or timeout_ms <= 0):
             raise ValueError("timeout_ms must be a positive integer or null")
         reject_global_process_kill(command=command, argv=argv)
+        if not Path(cwd).is_dir():
+            raise CommandStartError("working_directory_unavailable", "The requested working directory is not an accessible directory.")
         self.root.mkdir(parents=True, exist_ok=True)
         identity = "cmd-" + uuid.uuid4().hex
         options = {"cwd": cwd, "stdin": asyncio.subprocess.PIPE, "stdout": asyncio.subprocess.PIPE,
@@ -50,6 +66,13 @@ class CommandSessions:
                 process = await asyncio.create_subprocess_exec(*launch.argv, **options)
             else:
                 process = await (asyncio.create_subprocess_exec(*argv, **options) if argv else asyncio.create_subprocess_shell(command, **options))
+        except OSError as error:
+            if launch:
+                launch.close()
+            code = "executable_not_found" if isinstance(error, FileNotFoundError) else "process_launch_denied" if isinstance(error, PermissionError) else "process_launch_error"
+            if not Path(cwd).is_dir():
+                code = "working_directory_unavailable"
+            raise CommandStartError(code, str(error)) from error
         except BaseException:
             if launch:
                 launch.close()
@@ -132,6 +155,9 @@ class CommandSessions:
         row["monitor"] = asyncio.create_task(monitor())
         try:
             await self.write(identity, owner, stdin or "", eof=not keep_stdin_open)
+        except (ValueError, OSError, asyncio.TimeoutError) as error:
+            await self.cancel(identity, owner)
+            raise CommandInputDeliveryError(identity, str(error)) from error
         except BaseException:
             await self.cancel(identity, owner)
             raise
@@ -213,10 +239,35 @@ class CommandSessions:
         decoder = codecs.getincrementaldecoder(encoding)("replace")
         terminal = row["status"] != "running" and offset + len(data) == size
         text = decoder.decode(data, final=terminal)
+        if offset == 0 and encoding.startswith("utf-16") and text.startswith("\ufeff"):
+            text = text[1:]
         consumed = len(data) - len(decoder.getstate()[0])
         return {"stream": stream, "encoding": encoding, "text": text, "offset": offset, "next_offset": offset + consumed,
                 "total_bytes": size, "eof": row["status"] != "running" and offset + consumed == size,
                 "has_more": offset + consumed < size}
+
+    def feedback(self, identity, owner, snapshot, stream="stdout", offset=0, max_bytes=4000):
+        self._get(identity, owner)
+        sizes = {name: (self.root / (identity + "." + name)).stat().st_size
+                 if (self.root / (identity + "." + name)).exists() else 0 for name in ("stdout", "stderr")}
+        snapshot["streams"] = {name: {"total_bytes": size} for name, size in sizes.items()}
+        snapshot["output"] = self.read(identity, owner, stream, offset, max_bytes)
+        if stream != "stderr" and sizes["stderr"]:
+            # Keep control JSON on stdout intact. A bounded tail exposes the
+            # actual exception instead of requiring another diagnostic call.
+            start = max(0, sizes["stderr"] - max_bytes)
+            with (self.root / (identity + ".stderr")).open("rb") as handle:
+                prefix = handle.read(4)
+                if prefix.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+                    start -= start % 2
+                elif start:
+                    handle.seek(start)
+                    for byte in handle.read(3):
+                        if byte & 0xC0 != 0x80:
+                            break
+                        start += 1
+            snapshot["stderr"] = self.read(identity, owner, "stderr", start, sizes["stderr"] - start)
+        return snapshot
 
     async def cancel(self, identity, owner):
         row = self._get(identity, owner)
