@@ -52,9 +52,9 @@ class CliTests(unittest.TestCase):
                 delta, finish = {"content": "CLI_RESULT_你好"}, "stop"
                 if body.get('tool_choice') == 'auto' and any(t.get('function',{}).get('name')=='ultra_answer' for t in body.get('tools',[])):
                     delta,finish={'tool_calls':[{'index':0,'id':'ultra-simple','type':'function','function':{'name':'ultra_answer','arguments':json.dumps({'answer':'CLI_RESULT_你好'})}}]},'tool_calls'
-                if owner.mode == 'native-search' and len(owner.requests) <= 2:
-                    name = 'tool_search_tool' if len(owner.requests) == 1 else 'web_search_tool'
-                    arguments = {'query': 'web search', 'activate': ['web_search_tool']} if len(owner.requests) == 1 else {'query': 'question', 'max_results': 15}
+                if owner.mode == 'native-search' and len(owner.requests) == 1:
+                    name = 'web_search_tool'
+                    arguments = {'query': 'question', 'max_results': 15}
                     delta, finish = {'tool_calls': [{'index': 0, 'id': 'native-search-' + str(len(owner.requests)), 'type': 'function',
                         'function': {'name': name, 'arguments': json.dumps(arguments)}}]}, 'tool_calls'
                 if owner.mode == "heterogeneous" and not self.path.startswith("/worker/") and not has_tool_result:
@@ -173,7 +173,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(process.returncode, 0, process.stderr)
         self.assertEqual(len(self.requests), 1)
 
-    def test_native_search_discovery_from_formal_cli_uses_saved_connection(self):
+    def test_native_search_directly_from_formal_cli_uses_saved_connection(self):
         self.mode = 'native-search'
         config = self.root / 'config'; config.mkdir()
         (config / 'config.json').write_text(json.dumps({'active_model_connection': 'parent', 'model_connections': [
@@ -182,14 +182,14 @@ class CliTests(unittest.TestCase):
         process, events, result = self.cli('exec', 'Search the web', '--permission', 'full')
         self.assertEqual(process.returncode, 0, process.stderr + json.dumps(events))
         self.assertTrue(result['persisted'])
-        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(len(self.requests), 2)
         first = self.requests[0]
         compact = lambda value: json.dumps(value, ensure_ascii=False, separators=(',', ':'))
         system = '\n'.join(row['content'] for row in first['messages'] if row['role'] == 'system')
         size = len(system) + len(compact(first['tools'])) + len(compact([row for row in first['messages'] if row['role'] != 'system']))
-        self.assertLess(size, 6500, 'Empty-profile first requests must stay near the Pi baseline')
-        self.assertNotIn('web_search_tool', [row['function']['name'] for row in self.requests[0]['tools']])
-        search = next(row['function'] for row in self.requests[1]['tools'] if row['function']['name'] == 'web_search_tool')
+        self.assertLess(size, 14500, 'First requests must keep the direct-tool schema bounded')
+        self.assertIn('web_search_tool', [row['function']['name'] for row in first['tools']])
+        search = next(row['function'] for row in first['tools'] if row['function']['name'] == 'web_search_tool')
         self.assertEqual(search['parameters']['properties']['query']['maxLength'], 128)
         last = json.dumps(self.requests[-1]['messages'])
         self.assertIn('https://evidence.invalid/paper', last)

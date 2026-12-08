@@ -13,6 +13,11 @@ const server = http.createServer((req, res) => {
   req.on('end', () => {
     try {
       const body = JSON.parse(raw); requests.push(body);
+      if (body.stream) {
+        const names = body.tools.map(t => t.function.name);
+        for (const name of ["ask_user_question_tool", "grep_tool", "glob_tool"]) assert(names.includes(name), name);
+        assert(!names.includes("web_search_tool") && !names.includes("web_fetch_tool"));
+      }
       if (!body.stream) return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { content: '[]' } }] }));
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'CORE_LOCAL_RESPONSE' }, finish_reason: null }] }) + '\n\n');

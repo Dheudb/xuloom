@@ -385,6 +385,8 @@ class ConversationPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Proactive delegation is enabled", system)
         names = [tool['function']['name'] for tool in self.requests[0]['tools']]
         self.assertIn('tool_search_tool', names)
+        self.assertIn('spawn_agent', names)
+        self.assertTrue({'web_search_tool', 'web_fetch_tool', 'ask_user_question_tool', 'grep_tool', 'glob_tool'} <= set(names))
         self.assertNotIn('agent_tool', names)
         self.assertIn('agent_tool', self.engine.available_tools)
         self.assertEqual(before, (self.engine.reasoning_effort, self.engine.permission_manager.approval_policy.mode))

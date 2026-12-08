@@ -2,6 +2,7 @@
 import copy
 
 CORE_TOOLS = frozenset({"command_tool", "file_read_tool", "file_edit_tool", "file_write_tool", "tool_search_tool"})
+DEFAULT_TOOLS = CORE_TOOLS | {"ask_user_question_tool", "grep_tool", "glob_tool"}
 BRIEFS = {
     "command_tool": "Start/poll workspace commands. Prefer argv/stdin; page stdout/stderr to eof and require completed + exit_code=0. Never parse partial JSON.",
     "file_read_tool": "Read files/images. Text defaults to 2000 lines; follow next offset. force re-reads; pdf_mode=image reads figures/scans. Discover by exact tool name for usage.",
@@ -16,9 +17,14 @@ def visible(engine):
     if engine.tool_context.get("review_scope"):
         return effective
     builtin = getattr(engine, "builtin_tool_names", set())
-    selected = CORE_TOOLS | engine.activated_tools | engine.tool_context.get('role_declared_tools', frozenset())
-    if getattr(engine, 'collaboration_mode', '') == 'ultra':
-        selected = selected | {'spawn_agent', 'web_search_tool', 'web_fetch_tool'}
+    selected = DEFAULT_TOOLS | engine.activated_tools | engine.tool_context.get('role_declared_tools', frozenset())
+    if engine.config.edition != 'core':
+        selected = selected | {'web_search_tool', 'web_fetch_tool'}
+    if getattr(engine, 'collaboration_mode', '') in {'auto', 'ultra'}:
+        selected = selected | {'spawn_agent'}
+    registry = engine.tool_context.get('skill_registry')
+    if 'skill_tool' in effective and registry is not None and registry.active():
+        selected = selected | {'skill_tool'}
     if getattr(engine, 'subagent_registry', None):
         selected = selected | {'agent_tool'}
     if getattr(engine, 'coordinator_mode', False):
@@ -26,7 +32,7 @@ def visible(engine):
     if engine.tool_context.get('team_member_name'):
         selected = selected | {'send_message_tool'}
     if getattr(engine, 'plan_manager', None) and engine.plan_manager.get_mode() == 'plan':
-        selected = selected | {'exit_plan_mode'}
+        selected = selected | {'plan_tool', 'exit_plan_mode'}
     from xuloom.agents.ultra_execution import available
     hidden = {'ultra_answer'} | (set() if available(engine) else {'ultra_prepare'})
     return {name: tool for name, tool in effective.items() if name not in hidden and (name in selected or name not in builtin)}

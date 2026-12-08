@@ -20,21 +20,23 @@ class LeanCatalogTests(unittest.IsolatedAsyncioTestCase):
         return {item.get('function', item)['name'] for item in self.engine._get_anthropic_tools_schema()}
 
     async def test_default_catalog_is_small_and_activation_survives_restore(self):
-        self.assertEqual(self.names(), {'command_tool', 'file_read_tool', 'file_edit_tool', 'file_write_tool', 'tool_search_tool'})
+        self.assertEqual(self.names(), {'command_tool', 'file_read_tool', 'file_edit_tool', 'file_write_tool',
+            'tool_search_tool', 'ask_user_question_tool', 'grep_tool', 'glob_tool', 'spawn_agent',
+            'web_search_tool', 'web_fetch_tool', 'skill_tool'})
         self.assertIn('agent_tool', self.engine.available_tools)
         expected_shell = 'cmd.exe' if os.name == 'nt' else '/bin/sh'
         self.assertIn('shell: ' + expected_shell, self.engine.context_builder.generate_system_prompt())
         self.assertNotIn('Function Result Clearing', self.engine._build_tool_prompt_summary())
         schemas = json.dumps(self.engine._get_anthropic_tools_schema(), ensure_ascii=False, separators=(',', ':'))
-        self.assertLess(len(schemas), 3900)
-        result = await self.engine.available_tools['tool_search_tool'].execute('web search', activate=['web_search_tool'])
-        self.assertIn('web_search_tool', result['metadata']['activated'])
-        self.assertIn('web_search_tool', self.names())
+        self.assertLess(len(schemas), 11000)
+        result = await self.engine.available_tools['tool_search_tool'].execute('notebook', activate=['notebook_tool'])
+        self.assertIn('notebook_tool', result['metadata']['activated'])
+        self.assertIn('notebook_tool', self.names())
         self.assertTrue(self.engine.persist_session_state())
         self.engine.session_manager.release_writer()
         restored = self.make_engine()
         self.assertTrue(restored.load_session(self.engine.session_id))
-        self.assertIn('web_search_tool', {row.get('function', row)['name'] for row in restored._get_anthropic_tools_schema()})
+        self.assertIn('notebook_tool', {row.get('function', row)['name'] for row in restored._get_anthropic_tools_schema()})
 
     async def test_ultra_plan_and_custom_tools_remain_visible(self):
         self.engine.set_collaboration_mode('ultra', persist=False)

@@ -2,6 +2,8 @@
 
 这里的数字、测试环境和结论只对应各自日期/提交/构建；不能用作当前版本的通过保证。旧文件保留原链接，当前能力与实际构建记录从[当前能力表](../current-capabilities.md)进入。
 
+- [常用工具可见性验收（2026-12-08）](default-tool-visibility-2026-12-08.md)
+
 - [Solo / Auto / Ultra 执行路径调整（2026-12-07）](collaboration-modes-2026-12-07.md)
 
 - [模型错误诊断与文件引用（2026-12-04）](model-errors-file-preview-2026-12-04.md)

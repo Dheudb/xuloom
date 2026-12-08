@@ -67,6 +67,9 @@ class TaskCreateTool(_BaseTaskTool):
                 is_error=True,
             )
         record = await task_manager.start_task(command, cwd=cwd, owner=self.context.get("agent_id"))
+        activate = self.context.get("activate_tools")
+        if callable(activate):
+            activate(["task_status_tool", "task_read_tool", "task_kill_tool", "task_list_tool"])
         return build_tool_result(
             ok=True,
             content=f"Background task started: {record['task_id']}",

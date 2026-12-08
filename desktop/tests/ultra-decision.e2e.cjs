@@ -36,6 +36,7 @@ const server = http.createServer((req, res) => {
         const names = body.tools.map(t=>t.function.name);
         assert(!names.includes('collaboration_decision'));
         assert(names.includes('spawn_agent') && names.includes('file_read_tool'));
+        for (const name of ['ask_user_question_tool', 'grep_tool', 'glob_tool', 'web_search_tool', 'web_fetch_tool', 'skill_tool']) assert(names.includes(name), name);
         assert(!names.includes('ultra_prepare'));
         return reply(res, 'SIMPLE_PASS');
       }

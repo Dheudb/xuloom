@@ -26,13 +26,11 @@ const server = http.createServer((req, res) => {
       const text = JSON.stringify(body.messages);
       if (name === "QUESTION_REPAIR") {
         if (count === 1) {
-          // The question tool is deferred behind tool_search_tool (lean core tool set) but still runs when called;
-          // its compact schema is covered by tests/test_questions.py, so only check it here when it was sent.
+          // Questions must be usable on the first request without tool discovery.
           const schema = (body.tools || []).find(t => t.function.name === "ask_user_question_tool")?.function.parameters;
-          if (schema) {
-            assert(schema.properties.questions.items.properties.options.items.properties.label);
-            assert(!JSON.stringify(schema).includes('"$ref"'));
-          }
+          assert(schema, "question tool must be visible on the first request");
+          assert(schema.properties.questions.items.properties.options.items.properties.label);
+          assert(!JSON.stringify(schema).includes('"$ref"'));
           return reply(res, null, { questions: choices });
         }
         if (count === 2) {
