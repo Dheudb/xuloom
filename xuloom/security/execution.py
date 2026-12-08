@@ -160,7 +160,7 @@ class ExecutionSandbox:
         if self.enabled and name not in FILE_TOOLS | CONTROL_TOOLS | PROCESS_TOOLS:
             raise SandboxUnavailable("System isolation blocks this tool: " + name + ". No confined backend is available; it was not executed on the host.")
 
-    def prepare(self, *, argv=None, command=None, cwd=None, timeout_ms=120000, read_roots=()):
+    def prepare(self, *, argv=None, command=None, cwd=None, timeout_ms=None, read_roots=()):
         if not self.enabled:
             raise ValueError("A sandbox launch requires workspace execution mode")
         status = self.status()

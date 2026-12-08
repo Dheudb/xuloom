@@ -19,7 +19,7 @@ class CommandInput(BaseModel):
     eof: bool = False
     wait_ms: int = Field(1000, ge=0, le=MAX_WAIT_MS,
         description="Maximum time to wait for this response, in milliseconds (0–120000 / 120 seconds). Returns earlier when the command finishes; separate from timeout_ms.")
-    timeout_ms: int = Field(120000, ge=1, le=600000)
+    timeout_ms: Optional[int] = Field(None, ge=1, strict=True, description="Optional total runtime deadline in milliseconds; omit or null for no timeout")
     stream: str = Field("stdout", pattern="^(stdout|stderr)$")
     offset: int = Field(0, ge=0, description="Byte cursor returned by the previous read")
     max_bytes: int = Field(4000, ge=4, le=100000)
@@ -48,18 +48,18 @@ class CommandTool(BaseAgenticTool):
         return (shell_guidance() + "Use command_tool for structured control JSON and UTF-8 stdin instead of shell pipes, temporary wrappers or quoting large text. "
                 "start with argv and optional stdin; stdin closes by default. For interactive pipe programs set keep_stdin_open=true, "
                 "then write exact stdin and eof=true when finished. poll never kills a live command. "
-                "wait_ms accepts 0..120000 milliseconds (up to 120 seconds) and returns early on completion; timeout_ms separately bounds total process runtime. "
+                "wait_ms accepts 0..120000 milliseconds (up to 120 seconds) and returns early on completion; timeout_ms is optional; omitted/null means no runtime deadline. "
                 "read stdout/stderr separately using next_offset until eof=true; require status=completed and exit_code=0 before treating control JSON as a successful response. Never interpret partial JSON. "
                 "capabilities declares actual support; tty-only programs are unsupported. Command IDs belong to the creating agent.")
 
     async def execute(self, action="start", argv=None, command=None, cwd=None, command_id=None, stdin=None,
-                      keep_stdin_open=False, eof=False, wait_ms=1000, timeout_ms=120000,
+                      keep_stdin_open=False, eof=False, wait_ms=1000, timeout_ms=None,
                       stream="stdout", offset=0, max_bytes=4000):
         manager = self.context["command_sessions"]
         owner = self.context["agent_id"]
         if action == "capabilities":
             return json.dumps({"stdin": True, "interactive_pipes": True, "pty": False, "paged_output": True,
-                               "max_wait_ms": MAX_WAIT_MS, "max_timeout_ms": 600000, "output_limit_bytes_per_stream": manager.OUTPUT_LIMIT})
+                               "max_wait_ms": MAX_WAIT_MS, "default_timeout_ms": None, "max_timeout_ms": None, "output_limit_bytes_per_stream": manager.OUTPUT_LIMIT})
         if action == "list":
             return json.dumps({"commands": [manager.snapshot(r) for r in manager.records.values() if r["owner"] == owner]}, ensure_ascii=False)
         if action == "start":

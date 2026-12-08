@@ -3,12 +3,13 @@ from xuloom.utils.shell import decode_output, process_options, shell_guidance, t
 import asyncio
 import re
 from pydantic import BaseModel, Field
+from typing import Optional
 from xuloom.tools.base import BaseAgenticTool
 from xuloom.context.tool_results import build_tool_result
 
 class BashToolInput(BaseModel):
     command: str = Field(..., description="The command to execute")
-    timeout: int = Field(None, description="Optional timeout in milliseconds (max 600000)")
+    timeout: Optional[int] = Field(None, ge=1, strict=True, description="Optional runtime deadline in milliseconds; omit or null for no timeout")
     description: str = Field(None, description="Clear, concise description of what this command does in active voice.")
     run_in_background: bool = Field(
         False,
@@ -110,7 +111,7 @@ Reserve bash_tool exclusively for system commands and terminal operations that r
  - If your command will create new directories or files, first run `ls` to verify the parent directory exists.
  - Always quote file paths that contain spaces with double quotes.
  - Try to maintain your current working directory by using absolute paths and avoiding `cd`.
- - You may specify an optional timeout in milliseconds (up to 600000ms / 10 minutes). By default, commands timeout after 120000ms (2 minutes).
+ - Commands have no runtime timeout unless you explicitly supply a positive timeout in milliseconds.
  - You can use the `run_in_background` parameter to run the command in the background. Only use this if you don't need the result immediately. You will be notified when it finishes. You do not need to use '&' at the end of the command when using this parameter.
  - When issuing multiple commands:
    - If independent, make multiple bash_tool calls in parallel.
@@ -154,20 +155,20 @@ When the user asks you to create a new git commit:
     def validate_input(
         self,
         command: str = None,
-        timeout: int = None,
+        timeout: Optional[int] = None,
         description: str = None,
         run_in_background: bool = False,
     ):
         if not command:
             return "command is required."
-        if timeout is not None and timeout > 600000:
-            return "timeout cannot exceed 600000ms (10 minutes)."
+        if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0):
+            return "timeout must be a positive integer or null."
         return None
 
     def is_read_only_call(
         self,
         command: str = None,
-        timeout: int = None,
+        timeout: Optional[int] = None,
         description: str = None,
         run_in_background: bool = False,
     ) -> bool:
@@ -176,7 +177,7 @@ When the user asks you to create a new git commit:
     def build_permission_summary(
         self,
         command: str = None,
-        timeout: int = None,
+        timeout: Optional[int] = None,
         description: str = None,
         run_in_background: bool = False,
     ) -> str:
@@ -190,7 +191,7 @@ When the user asks you to create a new git commit:
     async def execute(
         self,
         command: str = None,
-        timeout: int = None,
+        timeout: Optional[int] = None,
         description: str = None,
         run_in_background: bool = False,
     ) -> dict:
@@ -224,7 +225,7 @@ When the user asks you to create a new git commit:
                 metadata={"run_in_background": True, **record},
             )
 
-        effective_timeout = min((timeout or 120000), 600000) / 1000.0
+        effective_timeout = None if timeout is None else timeout / 1000.0
         process = None
         try:
             commit_context = {}
@@ -363,7 +364,7 @@ When the user asks you to create a new git commit:
                 metadata={
                     "command": command,
                     "cwd": cwd or os.getcwd(),
-                    "timeout_ms": timeout or 120000,
+                    "timeout_ms": timeout,
                 },
                 is_error=True,
             )

@@ -182,7 +182,7 @@ Anthropic 模型声明相应能力后通过 `output_config.effort` 传递；不�
 - `start`：优先使用 `argv`（程序和参数数组），也可使用 `command` 执行 shell；默认工作目录为当前会话目录。
 - `stdin`：直接传入 UTF-8 内容，不需要 shell 引号、临时文件或 Base64；默认发送后关闭输入。
 - `keep_stdin_open=true`：保留管道输入，后续 `write` 发送文本，`eof=true` 关闭输入。
-- `poll`：单次最长等待 120 秒，不因等待超时终止命令；执行总期限 `timeout_ms` 默认 120 秒、最大 600 秒。
+- `poll`：单次最长等待 120 秒，不因等待超时终止命令；执行总期限 `timeout_ms` 默认不设置（省略或 `null`），不会因经过 2 分钟或 10 分钟被终止；只有显式传入正整数毫秒数才设置截止时间，不再限制为最多 600 秒。
 - `read`：通过 `command_id`、`stream=stdout/stderr` 和 `offset` 分页，下一页使用返回的 `next_offset` 字节游标。
 - `cancel`：停止该命令及其进程组/进程树；`list` 只展示创建代理拥有的命令。
 - `capabilities`：查询实际能力；当前支持交互管道，不支持依赖真实 TTY 的终端程序。

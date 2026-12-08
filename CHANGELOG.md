@@ -4,6 +4,12 @@
 
 ## [未发布]
 
+## [0.2.27] - 2026-12-08
+
+### 长命令运行期限
+- `command_tool` 和前台 `bash_tool` 默认不设置总运行时限，移除 2 分钟默认及 10 分钟上限；显式正整数 timeout 仍生效。单次等待仍有界并可查询原 command_id，取消、归属检查、日志上限与已执行回执保持不变。
+- Windows 隔离命令默认无限等待，同时监测进程退出、宿主退出和取消事件；显式长时限分段等待，避免系统 DWORD 毫秒值溢出。CLI、桌面与普通子代理共用，不增加依赖、默认模型调用或新的 Prompt 段落。
+
 ## [0.2.26] - 2026-12-08
 
 ### 本地测试隔离
@@ -425,7 +431,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.26...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.27...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -467,3 +473,5 @@
 [0.2.25]: https://github.com/Dheudb/xuloom/compare/v0.2.24...v0.2.25
 
 [0.2.26]: https://github.com/Dheudb/xuloom/compare/v0.2.25...v0.2.26
+
+[0.2.27]: https://github.com/Dheudb/xuloom/compare/v0.2.26...v0.2.27

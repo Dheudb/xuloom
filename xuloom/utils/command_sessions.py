@@ -27,11 +27,13 @@ class CommandSessions:
             raise ValueError("Unknown command in this agent session")
         return row
 
-    async def start(self, *, argv=None, command=None, cwd, owner, stdin=None, keep_stdin_open=False, timeout_ms=120000):
+    async def start(self, *, argv=None, command=None, cwd, owner, stdin=None, keep_stdin_open=False, timeout_ms=None):
         if bool(argv) == bool(command):
             raise ValueError("Provide either argv or command")
         if argv and (not isinstance(argv, (list, tuple)) or not all(isinstance(v, str) and "\x00" not in v for v in argv)):
             raise ValueError("argv must contain strings without NUL")
+        if timeout_ms is not None and (isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or timeout_ms <= 0):
+            raise ValueError("timeout_ms must be a positive integer or null")
         reject_global_process_kill(command=command, argv=argv)
         self.root.mkdir(parents=True, exist_ok=True)
         identity = "cmd-" + uuid.uuid4().hex
@@ -90,7 +92,7 @@ class CommandSessions:
                 await asyncio.sleep(.01)
         async def monitor():
             try:
-                await asyncio.wait_for(wait_exit(), timeout_ms / 1000)
+                await asyncio.wait_for(wait_exit(), None if timeout_ms is None else timeout_ms / 1000)
             except asyncio.TimeoutError:
                 row["status"] = "timed_out"
                 await self._kill(row)

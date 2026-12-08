@@ -7,7 +7,23 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
+
+
+def wait_for_owned_process(kernel, handles, timeout_ms=None):
+    """Wait for exit, owner death or cancellation; only explicit deadlines expire."""
+    deadline = None if timeout_ms is None else time.monotonic() + timeout_ms / 1000
+    while True:
+        wait_ms = 0xffffffff  # INFINITE still observes all three handles.
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return 258  # WAIT_TIMEOUT
+            wait_ms = min(0xfffffffe, int(min(remaining * 1000, 0xfffffffe)) + 1)
+        result = kernel.WaitForMultipleObjects(3, handles, False, wait_ms)
+        if result != 258 or deadline is None:
+            return result
 
 
 class StartupInfo(C.Structure):
@@ -273,7 +289,7 @@ def launch(spec):
             if kernel.ResumeThread(process.thread) == 0xffffffff:
                 raise C.WinError(C.get_last_error())
             wait_handles = (W.HANDLE * 3)(process.process, owner, event)
-            wait = kernel.WaitForMultipleObjects(3, wait_handles, False, spec.get("timeout_ms", 120000))
+            wait = wait_for_owned_process(kernel, wait_handles, spec.get("timeout_ms"))
             if wait != 0:
                 kernel.TerminateJobObject(job, 124 if wait == 258 else 130)
                 kernel.WaitForSingleObject(process.process, 10000)
