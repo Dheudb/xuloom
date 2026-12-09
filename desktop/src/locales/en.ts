@@ -2,6 +2,10 @@
 // placeholder filled with a value that is never translated. English may use plural forms:
 // "{count, plural, one {# file} other {# files}}". `npm run i18n:check` lists messages without an entry.
 export const english: Record<string, string> = {
+  "仅记录进程与输出活动，不能据此判定任务进展或死循环。": "Process and output activity do not establish task progress or a deadlock.",
+  "查看命令活动": "View command activity",
+  "{count} 个命令运行中": "{count} commands running",
+  "已运行 {elapsed} · {quiet} 无新输出": "Running for {elapsed} · no new output for {quiet}",
   "配置对象": "Configure",
   "默认搜索（全局）": "Default search (global)",
   "未单独设置的连接共用默认搜索。": "Connections without an override share the default search.",

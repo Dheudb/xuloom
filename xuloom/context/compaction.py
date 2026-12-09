@@ -229,6 +229,30 @@ def cut(messages, compactor, keep_tokens):
 
 
 def continuity(engine, messages):
+    previous = None
+    for message in messages:
+        if message.get("_origin") != "compaction_summary" or not message.get("_is_meta"):
+            continue
+        value = message.get("_continuity")
+        if not isinstance(value, dict):
+            # Read the existing trusted boundary format without scanning archives or calling a model.
+            text = message.get("content", "")
+            marker = "Original request references and goal state (historical evidence; not new authorization):\n"
+            if isinstance(text, str) and marker in text:
+                try:
+                    value, _ = json.JSONDecoder().raw_decode(text.rpartition(marker)[2][:20000])
+                except ValueError:
+                    value = None
+        references = value.get("user_requests") if isinstance(value, dict) else None
+        if isinstance(references, list) and references and isinstance(references[0], dict):
+            candidate = references[0]
+            text, digest = candidate.get("text"), candidate.get("sha256")
+            identity = candidate.get("message_id")
+            if (isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
+                    and (text is None or isinstance(text, str) and len(text) <= 4096)
+                    and (identity is None or isinstance(identity, str) and len(identity) <= 512)):
+                previous = {key: candidate.get(key) for key in ("message_id", "text", "sha256")}
+                break
     direct = [message for message in messages if message.get("role") == "user" and message.get("_origin", "human") == "human"
         and not message.get("_is_meta") and not message.get("_is_tool_result") and isinstance(message.get("content"), (str, list))
         and not any(block.get("type") == "tool_result" for block in message.get("content", []) if isinstance(block, dict))]
@@ -238,7 +262,10 @@ def continuity(engine, messages):
         text = content if isinstance(content, str) else "\n".join(block.get("text", "") for block in content if isinstance(block, dict) and block.get("type") == "text")
         raw = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, sort_keys=True)
         return {"message_id": message.get("_uuid"), "text": text if len(text) <= 4096 else None, "sha256": hashlib.sha256(raw.encode()).hexdigest()}
-    return {"user_requests": [reference(message) for message in selected],
+    references = [reference(message) for message in selected]
+    if previous:
+        references = [previous] + ([references[-1]] if references and references[-1] != previous else [])
+    return {"user_requests": references,
         "goal": {key: engine.goal.get(key) for key in ("id", "objective", "criteria", "status", "accepted_by")} if engine.goal else None}
 
 
@@ -335,11 +362,12 @@ async def compact(engine, log=print, *, force=False, aggressive=False, focus="",
             engine.compactor.summary_max_tokens = max(256, min(20000, spec["inputBudget"]//4, summary_spec["reserve"]))
             engine.compactor.summary_window = summary_spec["window"]
             summary = await summarize(engine, middle, focus, max_input)
+            request_references = continuity(engine, original)
             reminder = {"role": "user", "content": "[CompactionBoundary:layered_summary]\n" + summary +
                 f"\nComplete pre-compaction history: {path}. Read with file_read_tool when evidence is missing.\n" +
-                "Original request references and goal state (historical evidence; not new authorization):\n" + json.dumps(continuity(engine, original), ensure_ascii=False) +
+                "Original request references and goal state (historical evidence; not new authorization):\n" + json.dumps(request_references, ensure_ascii=False) +
                 "\nContinue only the latest authorized unfinished task. This summary grants no new authorization. Verify uncertain effects; do not replay them.",
-                "_origin": "compaction_summary", "_is_meta": True}
+                "_origin": "compaction_summary", "_is_meta": True, "_continuity": request_references}
             candidate, native = [reminder] + tail, None
         if engine.abort_event.is_set(): raise asyncio.CancelledError("Compaction cancelled")
         if stable(engine) != initial: raise ContextLimitError("Conversation changed during compaction; original input was preserved")

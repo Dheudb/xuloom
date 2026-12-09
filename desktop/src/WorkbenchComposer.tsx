@@ -16,6 +16,7 @@ import type { Attachment, ModelConfig, PermissionMode, SessionView } from "./typ
 import Attachments from "./Attachments";
 import ComposerMenu from "./ComposerMenu";
 import GoalStrip from "./GoalStrip";
+import CommandActivity from "./CommandActivity";
 import { ReasoningControls } from "./ReasoningControls";
 import SkillInput from "./SkillInput";
 import { CORE } from "./edition";
@@ -125,6 +126,7 @@ export default function WorkbenchComposer({
           <ChevronRight size={13} />
         </button>
       )}
+      {active && <CommandActivity commands={active.commands || {}} inspect={openActivityPanel} />}
       {!!runningCommands && !active?.busy && (
         <button className="worker-strip" onClick={() => invoke("stop").catch(onError)}>
           <Square size={13} />

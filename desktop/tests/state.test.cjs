@@ -10,6 +10,27 @@ const initial = {
   history: [],
 };
 
+test('command activity preserves observed facts and stamps renderer receipt time', async () => {
+  const { createSession, applyEvent } = await state;
+  const start = Date.now();
+  const command = { id: 'owned', owner: 'agent', status: 'running', started_at: 100,
+    last_output_at: null, activity: { elapsed_ms: 500, output_idle_ms: 500, output_bytes: 0, progress: 'unknown' } };
+  const session = applyEvent(createSession(initial), { session: 'one', type: 'command_status', command });
+  assert.deepEqual(session.commands.owned.activity, command.activity);
+  assert(session.commands.owned.receivedAt >= start && session.commands.owned.receivedAt <= Date.now());
+  assert.equal(session.commands.owned.last_output_at, null);
+  assert.equal(command.receivedAt, undefined);
+});
+
+test('legacy command events do not fabricate output activity', async () => {
+  const { createSession, applyEvent } = await state;
+  const session = applyEvent(createSession(initial), { session: 'one', type: 'command_status',
+    command: { id: 'legacy', owner: 'agent', status: 'running' } });
+  assert.equal(session.commands.legacy.activity, undefined);
+  const exited = applyEvent(session, { session: 'one', type: 'engine_exit' });
+  assert.equal(exited.commands.legacy.status, 'interrupted');
+});
+
 test("worker-dependent streaming drafts stay in process until final synthesis", async () => {
   const { createSession, beginTurn, applyEvent } = await state;
   let session = beginTurn(createSession(initial), "Task");

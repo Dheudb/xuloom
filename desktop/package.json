@@ -1,6 +1,6 @@
 {
   "name": "xuloom-desktop",
-  "version": "0.2.30",
+  "version": "0.2.31",
   "private": true,
   "type": "module",
   "description": "Xuloom desktop workbench",
@@ -44,6 +44,7 @@
     "test:summary": "node tests/summary.e2e.cjs",
     "test:media": "node tests/media.e2e.cjs",
     "test:tool-recovery": "node tests/tool-recovery.e2e.cjs",
+    "test:long-task": "node tests/long-task.e2e.cjs",
     "test:tool-sequence": "node tests/tool-sequence.e2e.cjs",
     "test:native-continuation": "node tests/native-continuation.e2e.cjs",
     "test:questions": "node tests/questions.e2e.cjs",

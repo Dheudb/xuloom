@@ -60,3 +60,11 @@ The second command is this checkout's Python 3.12 environment with the optional 
 | 14 | Python 3.9 and 3.12 full suites, frontend build/unit tests and hidden source/installed Electron E2E; see the local validation record |
 
 These are deterministic framework and protocol tests. They do not establish universal compatibility with every remote gateway or unattended scientific long-run reliability. A1.5 remote validation was explicitly excluded by the user. No private API credential is required by these tests.
+
+## Command activity and local long-task acceptance
+
+Owned command snapshots expose `last_output_at` and `activity` (`elapsed_ms`, `output_idle_ms`, `output_bytes`, and `progress="unknown"`). Standard output/error pumps update activity; existing capability events deliver bounded updates. The desktop shows elapsed and quiet time with a local timer, without model polling. Silence and CPU activity do not establish useful task progress or a deadlock. No automatic timeout is added.
+
+On restoration, existing output files provide recorded byte counts and output times; a previously running command remains interrupted, not reattached or replayed. Artifact and stage evidence continues to come from existing file/tool receipts; the application does not scan the whole workspace in the background.
+
+`tests/test_long_task_integration.py` exercises real commands through the engine, explicit Stop delivery checks, repeated compaction and actual child-agent failure/restart. `tests/test_long_task_wire.py` uses a loopback HTTP/SSE server with the native SDK and real summary requests to exercise truncated streams and two compactions before restart. `desktop/tests/long-task.e2e.cjs` covers the hidden desktop command display and owned cancellation. These are deterministic local acceptance checks, not evidence of live-model scientific success.

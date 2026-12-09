@@ -92,7 +92,7 @@ export function applyEvent(
           ? { ...message, trace: event.trace, text: event.trace.outputChannel === "commentary" ? "" : event.trace.pendingText || event.trace.answer || "" } : message) };
     }
     case "command_status":
-      return { ...session, commands: { ...session.commands, [event.command.id]: event.command } };
+      return { ...session, commands: { ...session.commands, [event.command.id]: { ...event.command, receivedAt: Date.now() } } };
     case "file_changed":
       return { ...session, fileChanges: [event.change, ...(session.fileChanges || []).filter((file) => file.path !== event.change.path)].slice(0, 100) };
     case "permission_mode_changed":

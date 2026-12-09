@@ -99,20 +99,22 @@ def _filter_names(values, field_name):
     return frozenset(names) if names else None
 
 
-def _validate_guard_answer(answer):
+def _validate_guard_answer(answer, event="BeforeToolUse"):
     if not isinstance(answer, dict):
-        raise ValueError("BeforeToolUse must return a dictionary or None")
-    if set(answer) - {"decision", "reason", "context", "updated_input"}:
-        raise ValueError("Unknown BeforeToolUse response field")
+        raise ValueError(f"{event} must return a dictionary or None")
+    fields = {"decision", "reason", "context"} | ({"updated_input"} if event == "BeforeToolUse" else set())
+    if set(answer) - fields:
+        raise ValueError(f"Unknown {event} response field")
     if "decision" in answer:
         value = answer["decision"]
-        if not isinstance(value, str) or value.strip().lower() not in {"allow", "approve", "continue", "reject", "deny"}:
-            raise ValueError("Invalid BeforeToolUse decision")
+        decisions = {"allow", "approve", "continue", "reject", "deny"} | ({"block", "retry"} if event == "Stop" else set())
+        if not isinstance(value, str) or value.strip().lower() not in decisions:
+            raise ValueError(f"Invalid {event} decision")
     if "updated_input" in answer and not isinstance(answer["updated_input"], dict):
         raise ValueError("BeforeToolUse updated_input must be a dictionary")
     for name in ("reason", "context"):
         if answer.get(name) is not None and not isinstance(answer[name], str):
-            raise ValueError(f"BeforeToolUse {name} must be text")
+            raise ValueError(f"{event} {name} must be text")
 
 
 class HookManager:
@@ -180,6 +182,7 @@ class HookManager:
 
     async def run_callbacks(self, event: str, payload: Dict[str, Any], *, fail_closed: bool = False) -> HookOutcome:
         """Run Python callbacks for ``event`` in registration order and merge their answers."""
+        fail_closed = fail_closed or event == "Stop"
         outcome = HookOutcome()
         allowed = set(HOOK_EVENTS[event][1])
         current_input = copy.deepcopy(payload.get("tool_input")) if "updated_input" in allowed else None
@@ -201,11 +204,12 @@ class HookManager:
                 if inspect.isawaitable(answer):
                     answer = await answer
                 if fail_closed and answer is not None:
-                    _validate_guard_answer(answer)
+                    _validate_guard_answer(answer, event)
             except Exception as error:
                 _logger.warning("Hook callback for %s failed: %s", event, type(error).__name__)
                 if fail_closed:
-                    return HookOutcome("reject", f"{event} hook failed ({type(error).__name__}); the action was not run.",
+                    consequence = "completion was not accepted" if event == "Stop" else "the action was not run"
+                    return HookOutcome("block" if event == "Stop" else "reject", f"{event} hook failed ({type(error).__name__}); {consequence}.",
                                        outcome.context, current_input)
                 continue
             if answer is None:
@@ -221,6 +225,8 @@ class HookManager:
                 outcome.updated_input = current_input
             decision = str(answer.get("decision", "allow") or "allow").strip().lower()
             decision = {"deny": "reject", "approve": "allow", "continue": "allow"}.get(decision, decision)
+            if event == "Stop" and decision == "reject":
+                decision = "block"
             if decision in allowed and decision != "updated_input":
                 if outcome.decision == "allow" or decision in {"block", "reject"}:
                     outcome.decision, outcome.reason = decision, str(answer.get("reason", "") or "")
@@ -241,7 +247,10 @@ class HookManager:
             try:
                 if not self._hook_matches(hook, payload):
                     continue
-                if str(hook.get("type", "template")).strip().lower() == "command":
+                hook_type = str(hook.get("type", "template")).strip().lower()
+                if hook_type not in {"command", "template"}:
+                    raise ValueError("Unknown Stop hook type")
+                if hook_type == "command":
                     result = await self._exec_command_hook(hook, payload)
                     data = result.json_output or {}
                     text = data.get("context") or data.get("additionalContext")
@@ -301,8 +310,8 @@ class HookManager:
         try:
             config = self._load_config()
         except Exception as error:
-            self._report(f"configuration {self.config_path} is unreadable; Stop hooks were skipped", error)
-            return StopHookDecision("allow", "")
+            self._report(f"configuration {self.config_path} is unreadable; completion was not accepted", error)
+            return StopHookDecision("block", f"Stop hook configuration could not be read ({type(error).__name__}); completion was not accepted.")
 
         blocking_reasons = []
         retry_reasons = []
@@ -313,6 +322,8 @@ class HookManager:
                     continue
 
                 hook_type = str(hook.get("type", "template")).strip().lower()
+                if hook_type not in {"command", "template"}:
+                    raise ValueError("Unknown Stop hook type")
 
                 if hook_type == "command":
                     result = await self._exec_command_hook(hook, payload)
@@ -330,14 +341,16 @@ class HookManager:
                     behavior = str(
                         hook.get("behavior", hook.get("action", "allow"))
                     ).strip().lower()
+                    if behavior not in {"allow", "block", "retry"}:
+                        raise ValueError("Invalid Stop hook behavior")
 
                     if behavior == "block":
                         blocking_reasons.append(rendered or "Blocked by stop hook.")
                     elif behavior == "retry":
                         retry_reasons.append(rendered or "Retry requested by stop hook.")
             except Exception as error:
-                self._report(f"Stop hook from {self.config_path} failed and was skipped", error)
-                continue
+                self._report(f"Stop hook from {self.config_path} failed; completion was not accepted", error)
+                blocking_reasons.append(f"Stop hook failed ({type(error).__name__}); completion was not accepted.")
 
         if blocking_reasons:
             return StopHookDecision("block", "\n".join(blocking_reasons))
@@ -350,8 +363,8 @@ class HookManager:
         try:
             config = self._load_config()
         except Exception as error:
-            self._report(f"configuration {self.config_path} is unreadable; Stop hooks were skipped", error)
-            return StopHookDecision("allow", "")
+            self._report(f"configuration {self.config_path} is unreadable; completion was not accepted", error)
+            return StopHookDecision("block", f"Stop hook configuration could not be read ({type(error).__name__}); completion was not accepted.")
 
         blocking_reasons = []
         retry_reasons = []
@@ -362,6 +375,7 @@ class HookManager:
                     continue
 
                 if str(hook.get("type", "template")).strip().lower() == "command":
+                    blocking_reasons.append("Stop command hook requires asynchronous evaluation; the check was not executed.")
                     continue
 
                 template = str(hook.get("content", "")).strip()
@@ -372,14 +386,16 @@ class HookManager:
                 behavior = str(
                     hook.get("behavior", hook.get("action", "allow"))
                 ).strip().lower()
+                if behavior not in {"allow", "block", "retry"}:
+                    raise ValueError("Invalid Stop hook behavior")
 
                 if behavior == "block":
                     blocking_reasons.append(rendered or "Blocked by stop hook.")
                 elif behavior == "retry":
                     retry_reasons.append(rendered or "Retry requested by stop hook.")
             except Exception as error:
-                self._report(f"Stop hook from {self.config_path} failed and was skipped", error)
-                continue
+                self._report(f"Stop hook from {self.config_path} failed; completion was not accepted", error)
+                blocking_reasons.append(f"Stop hook failed ({type(error).__name__}); completion was not accepted.")
 
         if blocking_reasons:
             return StopHookDecision("block", "\n".join(blocking_reasons))
@@ -537,7 +553,7 @@ class HookManager:
         stdout/stderr are captured; the exit code drives the hook decision:
           0  → allow (success)
           2  → block (the agent must retry with the stderr/stdout as feedback)
-          other non-zero → non-blocking error (logged, but doesn't block)
+          other non-zero → hook execution error (Stop checks do not accept completion)
         If stdout is valid JSON, it is parsed for structured responses
         (keys: "decision", "reason", "continue").
         """
@@ -628,15 +644,15 @@ class HookManager:
         """
         Interpret a CommandHookResult into a StopHookDecision.
 
-        Priority: JSON output > exit code > hook config behavior.
+        Stop checks require successful execution before accepting structured output.
         """
+        if result.timed_out or result.exit_code not in {0, 2}:
+            feedback = result.stderr.strip() or result.stdout.strip() or f"Stop check did not succeed (exit code {result.exit_code})."
+            return StopHookDecision("block", feedback)
         if result.json_output and isinstance(result.json_output, dict):
             jout = result.json_output
             decision = str(jout.get("decision", "")).strip().lower()
             reason = str(jout.get("reason", "")).strip()
-
-            if jout.get("continue") is False:
-                return StopHookDecision("allow", reason or "Hook stopped continuation.")
 
             if decision == "block":
                 feedback = reason or result.stderr.strip() or result.stdout.strip() or "Blocked by command hook."
@@ -645,7 +661,14 @@ class HookManager:
                 feedback = reason or result.stderr.strip() or result.stdout.strip() or "Retry requested by command hook."
                 return StopHookDecision("retry", feedback)
             elif decision in ("allow", "approve", "accept"):
+                if result.exit_code != 0:
+                    return StopHookDecision("block", reason or "Stop check exited with blocking status.")
                 return StopHookDecision("allow", "")
+            elif decision:
+                return StopHookDecision("block", "Invalid Stop command decision; completion was not accepted.")
+
+            if jout.get("continue") is False and result.exit_code == 0:
+                return StopHookDecision("allow", reason or "Hook stopped continuation.")
 
         if result.exit_code == 2:
             feedback = (
@@ -654,12 +677,6 @@ class HookManager:
                 or "Command hook exited with blocking status (exit code 2)."
             )
             return StopHookDecision("block", feedback)
-
-        if result.exit_code != 0 and result.exit_code != -1:
-            return StopHookDecision("allow", "")
-
-        if result.timed_out:
-            return StopHookDecision("allow", "")
 
         return StopHookDecision("allow", "")
 

@@ -4,6 +4,14 @@
 
 ## [未发布]
 
+## [0.2.31] - 2026-12-09
+
+### 长任务活动、交付与恢复验收
+- 命令回执增加运行时长、最近输出时间及输出字节数；桌面显示已运行多久、多久无新输出。复用现有输出泵与状态事件，不把静默判为死循环，不添加自动超时、轮询模型或全盘扫描。恢复后依据已有输出文件补齐活动信息，未知执行保持中断状态。
+- 修复多次压缩后原用户请求引用丢失：已有压缩边界保留有界结构化引用，连续压缩及重新加载后仍可查证原目标；历史引用不授予新权限，最新用户要求继续生效。默认 Prompt 段落和模型调用数不变。
+- 修复 Stop 验收检查异常被忽略后仍标为完成的问题。Python 检查异常或返回无效结构、配置错误、命令检查失败或超时均不接受完成；已执行结果保留。**兼容性调整**：命令型 Stop 的非零退出现在阻止完成，观察型脚本应使用 TurnEnd 等事件。
+- 新增真实本地进程、原生 SDK/HTTP 断流、两次实际摘要请求、会话重启、普通子代理失败及隐藏桌面集成验收。交付条件复用现有 Stop/工作流回执，不按基准任务写死规则；没有新增依赖、监督 Agent 或独立持久化存储。已有会话消息增加最多两条有界请求引用元数据。
+
 ## [0.2.30] - 2026-12-09
 
 ### 命令入口与空回复结束
@@ -453,7 +461,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.30...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.31...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -502,3 +510,5 @@
 
 [0.2.29]: https://github.com/Dheudb/xuloom/compare/v0.2.28...v0.2.29
 [0.2.30]: https://github.com/Dheudb/xuloom/compare/v0.2.29...v0.2.30
+
+[0.2.31]: https://github.com/Dheudb/xuloom/compare/v0.2.30...v0.2.31

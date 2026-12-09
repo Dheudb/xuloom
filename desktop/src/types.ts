@@ -200,7 +200,9 @@ export type SessionView = InitialSession & {
   streamIndex: number | null;
   tools: ToolActivity[];
   workers: Worker[];
-  commands: Record<string, { id: string; status: string; owner: string }>;
+  commands: Record<string, { id: string; status: string; owner: string; receivedAt?: number;
+    started_at?: number; last_output_at?: number | null;
+    activity?: { elapsed_ms: number; output_idle_ms: number; output_bytes: number; progress: "unknown" } }>;
   interactions: EngineEvent[];
   loaded: string[];
   logs: string[];

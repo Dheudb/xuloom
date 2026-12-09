@@ -79,6 +79,7 @@ class CommandSessions:
             raise
         row = {"id": identity, "owner": owner, "cwd": str(Path(cwd).resolve()), "argv": argv,
                "command": command, "status": "running", "exit_code": None, "started_at": int(time.time() * 1000),
+               "last_output_at": None, "stdout_bytes": 0, "stderr_bytes": 0,
                "stdin_open": True, "process": process, "input_lock": asyncio.Lock(), "sandbox_launch": launch}
         self.records[identity] = row
         async def pump(stream, name):
@@ -99,6 +100,11 @@ class CommandSessions:
                         output.write(chunk)
                         output.flush()
                         size += len(chunk)
+                        row[name + "_bytes"] = size
+                        row["last_output_at"] = int(time.time() * 1000)
+                        if row["last_output_at"] - row.get("_output_notification_at", 0) >= 1000:
+                            row["_output_notification_at"] = row["last_output_at"]
+                            self._notify(row)
             except OSError as error:
                 row["status"] = "storage_error"
                 row["output_error"] = str(error)
@@ -293,7 +299,21 @@ class CommandSessions:
 
     @staticmethod
     def snapshot(row):
-        return {k: v for k, v in row.items() if k not in {"process", "monitor", "input_lock", "sandbox_launch"}}
+        result = {k: v for k, v in row.items() if k not in {"process", "monitor", "input_lock", "sandbox_launch", "_output_notification_at"}}
+        now = row.get("finished_at") or int(time.time() * 1000)
+        started = row.get("started_at", now)
+        result["activity"] = {"elapsed_ms": max(0, now - started),
+            "output_idle_ms": max(0, now - (row.get("last_output_at") or started)),
+            "output_bytes": row.get("stdout_bytes", 0) + row.get("stderr_bytes", 0), "progress": "unknown"}
+        return result
+
+    def _notify(self, row):
+        if self.on_status:
+            try:
+                snapshot = self.snapshot(row)
+                self.on_status({k: snapshot[k] for k in ("id", "owner", "status", "exit_code", "started_at", "last_output_at", "activity") if k in snapshot})
+            except Exception as error:
+                row["notification_error"] = str(error)
 
     def _save(self, row):
         from xuloom.core.storage import atomic_json
@@ -303,11 +323,7 @@ class CommandSessions:
             row["status"] = "storage_error"
             row["persistence_error"] = str(error)
             raise
-        if self.on_status:
-            try:
-                self.on_status({k: row[k] for k in ("id", "owner", "status", "exit_code")})
-            except Exception as error:
-                row["notification_error"] = str(error)
+        self._notify(row)
 
     def restore(self):
         if not self.root.exists():
@@ -319,6 +335,13 @@ class CommandSessions:
                     continue
                 if row.get("status") == "running":
                     row["status"] = "interrupted"
+                row.setdefault("last_output_at", None)
+                for stream in ("stdout", "stderr"):
+                    output = self.root / (row["id"] + "." + stream)
+                    stat = output.stat() if output.is_file() else None
+                    row[stream + "_bytes"] = stat.st_size if stat else 0
+                    if stat and stat.st_size:
+                        row["last_output_at"] = max(row["last_output_at"] or 0, int(stat.st_mtime * 1000))
                 row["stdin_open"] = False
                 self.records[row["id"]] = row
             except (ValueError, OSError):
