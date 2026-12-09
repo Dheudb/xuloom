@@ -6,6 +6,7 @@ import sys
 import shlex
 import subprocess
 
+from xuloom.branding import configuration_file
 from xuloom.context.compaction import compact, continuity
 from xuloom.core.messages import create_user_message, create_assistant_message
 from xuloom.models import ToolCall, model_response
@@ -165,7 +166,7 @@ class LongTaskIntegrationTests(AdapterFixture):
     async def test_real_stop_command_failure_cannot_approve_completion(self):
         argv = [sys.executable, '-c', 'raise SystemExit(1)']
         command = subprocess.list2cmdline(argv) if sys.platform == 'win32' else shlex.join(argv)
-        config = self.root/'work/.xuloom/hooks.json'
+        config = configuration_file(self.root/'work', 'hooks.json')
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(json.dumps({'Stop': [{'type': 'command', 'command': command}]}))
         self.adapter.script = [model_response(text='All checks passed.') for _ in range(3)]
@@ -177,7 +178,7 @@ class LongTaskIntegrationTests(AdapterFixture):
     async def test_timed_out_stop_check_cannot_approve_completion(self):
         argv = [sys.executable, '-c', 'import time;time.sleep(30)']
         command = subprocess.list2cmdline(argv) if sys.platform == 'win32' else shlex.join(argv)
-        config = self.root/'work/.xuloom/hooks.json'
+        config = configuration_file(self.root/'work', 'hooks.json')
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(json.dumps({'Stop': [{'type': 'command', 'command': command, 'timeout': .1}]}))
         self.adapter.script = [model_response(text='All checks passed.') for _ in range(3)]
@@ -187,7 +188,7 @@ class LongTaskIntegrationTests(AdapterFixture):
         self.assertEqual(result.reason, 'stop_hook_blocked')
 
     async def test_invalid_declared_stop_behavior_cannot_approve_completion(self):
-        config = self.root/'work/.xuloom/hooks.json'
+        config = configuration_file(self.root/'work', 'hooks.json')
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(json.dumps({'Stop': [{'behavior': 'blok', 'content': 'Missing declared artifact'}]}))
         self.adapter.script = [model_response(text='All checks passed.') for _ in range(3)]
