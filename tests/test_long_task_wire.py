@@ -33,14 +33,17 @@ class LongTaskWireTests(AdapterFixture):
                     assert fixture.responses, 'Unexpected extra native model request'
                     response = fixture.responses.pop(0)
                     self.send_response(200); self.send_header('Content-Type', 'text/event-stream'); self.end_headers()
-                    if isinstance(response, dict):
+                    if isinstance(response, tuple) and response[0] in {'reasoning', 'reasoning_alt', 'refusal', 'filter'}:
+                        delta = {'reasoning_content' if response[0] == 'reasoning' else 'reasoning': response[1]} if response[0] in {'reasoning', 'reasoning_alt'} else {'refusal': response[1]} if response[0] == 'refusal' else {}
+                        finish = 'content_filter' if response[0] == 'filter' else 'stop'
+                    elif isinstance(response, dict):
                         delta, finish = {'tool_calls': [response]}, 'tool_calls'
                     else:
                         text = response[1] if isinstance(response, tuple) else response
                         delta, finish = {'content': text}, 'stop'
                     self.wfile.write(('data: '+json.dumps({'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]})+'\n\n').encode())
                     self.wfile.flush()
-                    if isinstance(response, tuple):
+                    if isinstance(response, tuple) and response[0] == 'cut':
                         self.close_connection = True
                         return  # EOF without a terminal marker after a real partial response.
                     self.wfile.write(('data: '+json.dumps({'choices': [{'index': 0, 'delta': {}, 'finish_reason': finish}]})+'\n\ndata: [DONE]\n\n').encode())
@@ -129,3 +132,41 @@ class LongTaskWireTests(AdapterFixture):
         self.assertEqual(calls, results)
         self.assertEqual(calls, {'history-6', 'history-7'})
         self.assertIn('Historical tool exchange history-0', json.dumps(messages))
+
+    async def test_reasoning_only_stop_recovers_on_the_native_wire_without_replaying_tools(self):
+        reasoning = 'UNFINISHED_PROVIDER_REASONING_' + 'r'*5059
+        self.responses = [{'index': 0, 'id': 'once-before-empty', 'type': 'function', 'function': {
+            'name': 'command_tool', 'arguments': json.dumps({'argv': [sys.executable, '-c',
+                "from pathlib import Path;p=Path('once.txt');p.write_text(p.read_text()+'x' if p.exists() else 'x')"]})}},
+            ('reasoning', reasoning), 'RECOVERED_AFTER_REASONING_ONLY']
+        async with self.engine() as engine:
+            result = await engine.run('ORIGINAL_GOAL_KEEP_UNITS_KG', sys_print_callback=lambda _: None)
+            self.assertTrue(result.ok, result.to_dict())
+            raw = [m for m in engine.messages if m.get('_stop_reason') == 'empty_response']
+            self.assertEqual(len(raw), 1)
+            self.assertEqual(raw[0]['content'], [])
+            self.assertEqual(raw[0]['_openai_reasoning']['content'], reasoning)
+            self.assertEqual(len(engine.tool_context['command_sessions'].records), 1)
+        self.assertEqual((self.root/'work/once.txt').read_text(), 'x')
+        self.assertEqual(len(self.requests), 3)
+        third = self.requests[-1]['messages']
+        self.assertIn('ORIGINAL_GOAL_KEEP_UNITS_KG', str(third))
+        self.assertTrue(any(m.get('reasoning_content') == reasoning for m in third))
+        self.assertTrue(any('once-before-empty' in str(m) for m in third))
+
+    async def test_explicit_refusal_and_content_filter_are_not_retried(self):
+        for response, expected in [(('refusal', 'PROVIDER_REFUSAL'), 'completed'), (('filter', ''), 'empty_response')]:
+            self.responses = [response];before = len(self.requests)
+            async with self.engine() as engine:
+                result = await engine.run('Local provider refusal fixture.', sys_print_callback=lambda _: None)
+                self.assertEqual(result.reason, expected)
+                if expected == 'completed': self.assertEqual(result.text, 'PROVIDER_REFUSAL')
+            self.assertEqual(len(self.requests)-before, 1)
+
+    async def test_plain_reasoning_alias_is_retained_during_recovery(self):
+        self.responses = [('reasoning_alt','ALTERNATIVE_REASONING_STATE'),'RECOVERED']
+        async with self.engine() as engine:
+            result = await engine.run('Keep the provider state.',sys_print_callback=lambda _:None)
+            self.assertTrue(result.ok)
+        self.assertEqual(len(self.requests),2)
+        self.assertTrue(any(m.get('reasoning_content')=='ALTERNATIVE_REASONING_STATE' for m in self.requests[-1]['messages']))

@@ -63,6 +63,10 @@ These are deterministic framework and protocol tests. They do not establish univ
 
 ## Command activity and local long-task acceptance
 
+The compact model-facing command contract preserves the foreground default, `command_id` requirements, stdin writes and the distinction between a response wait and a process deadline. Oversized integer `wait_ms` hints are capped at 120000 per response; agent `timeout_ms` hints are capped at 60000 and do not limit worker lifetime. Missing/null command waits still await foreground exit, zero explicitly yields, and `timeout_ms` on a command remains its independent optional runtime deadline. Invalid values and missing target IDs remain errors; cancellation never guesses which command to stop.
+
+An identical text replacement is an explicit unchanged receipt only after the normal prior-read and version checks and confirmation that the exact target exists. It does not write, create a revision or emit a file-change event. Unknown names are not executed through fuzzy matching: repair suggestions may consider matching fields of currently eligible tools, while disabled tools and roles remain unavailable. These changes update tool contracts and error handling, without adding a global prompt or model supervisor.
+
 Owned command snapshots expose `last_output_at` and `activity` (`elapsed_ms`, `output_idle_ms`, `output_bytes`, and `progress="unknown"`). Standard output/error pumps update activity; existing capability events deliver bounded updates. The desktop shows elapsed and quiet time with a local timer, without model polling. Silence and CPU activity do not establish useful task progress or a deadlock. No automatic timeout is added.
 
 On restoration, existing output files provide recorded byte counts and output times; a previously running command remains interrupted, not reattached or replayed. Artifact and stage evidence continues to come from existing file/tool receipts; the application does not scan the whole workspace in the background.
@@ -76,3 +80,11 @@ Omitted/null `command_tool.wait_ms` waits in code for foreground exit. An explic
 Ordinary model calls accept only a unique exposed tool-name variant differing by case/underscores, and exact command actions surrounded by formatting characters. The original identity remains the receipt/replay key. Authorization, hooks, review scope and tool modes still use the registered handler. Literal sequence/continuation operations require exact names and action values. No shell program or argument list is inferred from an arbitrary string.
 
 Historical projection and its recovery guarantees are described in [memory and compaction](memory-and-compaction.md). Full transcripts remain the source for forensic inspection; model-visible old receipts are references to evidence, not fresh execution.
+
+## Empty-end recovery
+
+A normal provider stop without visible text or a tool call is not completion. The engine checkpoints the original empty response and its private reasoning state, adds a short host continuation observation, and asks for the next step in the same task. Completed tool receipts stay in history and are not replayed. Recovery uses existing messages/transitions and `model_retry` events; it adds no default system-prompt paragraph or separate recovery store.
+
+Repeated empty ends back off for 1, 2, 4, 8, 16 and then 30 seconds, without a new attempt cap. Stop and durable user input wake the wait. Existing turn, token and cost budgets still gate the next request. Failed checkpoints stop before another request. Normal answers, explicit refusal/content filtering, stream interruptions and permission denials retain their separate handling; this is not an acceptance rule for a research report.
+
+The raw transcript keeps the response empty. A wire-only host marker allows plain OpenAI reasoning state to accompany its original connection/model on the next request; it is not presented as the model's answer. Native/signed state is not converted into answer text. Refusal deltas are visible provider output, not an empty answer to retry.

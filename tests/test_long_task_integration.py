@@ -251,7 +251,7 @@ class LongTaskIntegrationTests(AdapterFixture):
         self.adapter.script = [model_response(tool_calls=[ToolCall('delegate', 'agent_tool', args)]),
             model_response(tool_calls=[ToolCall('child-effect', 'command_tool', {'argv': [sys.executable, '-c',
                 "from pathlib import Path;p=Path('child-effect.txt');p.write_text(p.read_text()+'x' if p.exists() else 'x')"], 'wait_ms': 5000})]),
-            model_response(), model_response(text='The child failed; original goal and completed effects are retained.')]
+            RuntimeError('Fixture child provider failed after the saved effect.'), model_response(text='The child failed; original goal and completed effects are retained.')]
         async with self.engine(collaboration_mode='auto') as engine:
             engine.activate_tools(['agent_tool'])
             result = await engine.run('ORIGINAL_CHILD_PARENT_GOAL: inspect the child outcome without replay.', sys_print_callback=lambda _: None)

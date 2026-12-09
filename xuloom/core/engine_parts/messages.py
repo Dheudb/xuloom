@@ -342,7 +342,11 @@ class MessageNormalizationMixin(EngineState):
                 msg.get("content", ""),
             )
             if not normalized_content:
-                continue
+                if msg.get("_stop_reason") == "empty_response" and transport_reasoning(self, msg.get("_openai_reasoning")):
+                    # Wire-only host marker preserves plain provider state; the saved response stays empty.
+                    normalized_content = [{"type": "text", "text": "[Previous model response contained no answer or tool call.]"}]
+                else:
+                    continue
 
             normalized_messages.append({
                 "role": role,

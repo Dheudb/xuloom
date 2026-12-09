@@ -1,4 +1,5 @@
 """Turn failure handling: rollback, max-token continuation, protocol repair and context overflow."""
+import asyncio
 import json
 import uuid
 from types import SimpleNamespace
@@ -48,6 +49,42 @@ class TurnRecoveryMixin(EngineState):
             return True
 
         return False
+
+    async def _wait_empty_response_retry(self, delay):
+        """Back off without blocking stop or durable user input."""
+        signals = [asyncio.create_task(self.abort_event.wait()),
+                   asyncio.create_task(self.user_input_event.wait())]
+        try:
+            await asyncio.wait(signals, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+            if self.abort_event.is_set():
+                raise AbortRequestedError("Abort requested during empty response recovery.")
+        finally:
+            for task in signals:
+                if not task.done(): task.cancel()
+            await asyncio.gather(*signals, return_exceptions=True)
+
+    async def _recover_empty_response(self, assistant_message, loop_state, turn_count, event_callback):
+        # Empty output is neither completion nor permission to replay saved tools.
+        assistant_message["_stop_reason"] = "empty_response"
+        if assistant_message.get("_empty_response_retryable") is False:
+            return finish_run(self, "模型返回拒绝或过滤结束；已有结果保留，未自动重试。", "empty_response")
+        attempt = loop_state["empty_response_streak"] + 1
+        loop_state["empty_response_streak"] = attempt
+        delay = min(30, 2 ** min(attempt - 1, 5))
+        self.messages.append(create_user_message(
+            "The last response ended without an answer or tool call. Continue the original task from saved results without repeating completed actions.",
+            is_meta=True, is_continuation=True, origin="empty_response_recovery"))
+        self._sync_message_context()
+        # Checkpoint before notifying or sending another paid request.
+        self.persist_session_state()
+        await self._record_loop_transition("empty_response_recovery", turn=turn_count,
+            event_callback=event_callback, attempt=attempt, delay_seconds=delay)
+        await self._emit_stream_event(event_callback, {"type": "model_retry", "reason": "empty_response",
+            "message": "模型未返回正文或工具调用，正在继续当前任务；已完成操作保留。",
+            "retrying": True, "attempt": attempt, "delay_seconds": delay})
+        await self._wait_empty_response_retry(delay)
+        loop_state["continue_reason"] = "empty_response_recovery"
+        return _CONTINUE
 
     def _build_continuation_prompt(self) -> str:
         return (

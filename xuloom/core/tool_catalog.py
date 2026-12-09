@@ -4,7 +4,7 @@ import copy
 CORE_TOOLS = frozenset({"command_tool", "file_read_tool", "file_edit_tool", "file_write_tool", "tool_search_tool"})
 DEFAULT_TOOLS = CORE_TOOLS | {"ask_user_question_tool", "grep_tool", "glob_tool"}
 BRIEFS = {
-    "command_tool": "Run shell command text; argv is literal. Waits 10s by default; poll the same ID if running. Require completed + exit_code=0.",
+    "command_tool": "Run shell text or literal argv. Wait for foreground exit by default; poll the same ID if running. Require completed + exit_code=0.",
     "file_read_tool": "Read files/images/PDFs. Text defaults to 2000 lines; follow returned pagination cursors.",
     "file_edit_tool": "Replace unique text in an already-read file.",
     "file_write_tool": "Create or overwrite a file; preserve existing work.",
@@ -122,7 +122,11 @@ def compact_definition(definition, *, edition=None):
         result["description"] = "Find and activate local search, skills, ordinary subagents and explicit extension tools."
     if result.get("name") in CORE_TOOLS:
         hints = {"argv": "Literal executable/arguments; no shell interpolation.",
-            "wait_ms": "Wait milliseconds; may return earlier.", "stdin": "Exact UTF-8 input.",
+            "action": "start runs a command; write sends stdin; poll/read/write/cancel require command_id.",
+            "command_id": "ID returned by start; required for poll/read/write/cancel, never a subagent ID.",
+            "wait_ms": "Omit/null: await foreground exit; 0: background; positive: wait capped at 120000ms per response.",
+            "timeout_ms": "Total runtime deadline in ms; omit/null for none. Independent of wait_ms.",
+            "stdin": "Exact UTF-8 input.",
             "pages": "PDF page range, e.g. 1-5.", "limit": "Number of text lines.",
             "offset": "Byte cursor." if result["name"] == "command_tool" else "1-based line; negative counts from end.",
             "char_offset": "0-based char cursor; excludes offset/limit.",

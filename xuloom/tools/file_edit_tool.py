@@ -9,7 +9,7 @@ from xuloom.features.file_changes import record_written_file, check_observed_fil
 class FileEditToolInput(BaseModel):
     file_path: str = Field(..., description="The absolute path to the file to modify")
     old_string: str = Field(..., description="The text to replace")
-    new_string: str = Field(..., description="The text to replace it with (must be different from old_string)")
+    new_string: str = Field(..., description="Replacement text; identical existing text returns unchanged without writing")
     replace_all: bool = Field(False, description="Replace all occurrences of old_string (default false)")
 
 class FileEditTool(BaseAgenticTool):
@@ -139,8 +139,6 @@ class FileEditTool(BaseAgenticTool):
     ):
         if not file_path:
             return "file_path is required."
-        if old_string == new_string and old_string != "":
-            return "old_string and new_string are identical; no edit would occur."
         return None
 
     def build_permission_summary(
@@ -246,6 +244,15 @@ class FileEditTool(BaseAgenticTool):
             before_snapshot = cache.snapshot(abs_path) if cache is not None else None
             with open(abs_path, "r", encoding="utf-8") as file:
                 content = file.read()
+
+            if old_string == new_string:
+                # This still requires a prior read, current version and exact target.
+                matches = content.count(old_string)
+                return build_tool_result(ok=bool(matches), is_error=not matches,
+                    content=("Requested text already matches; no file changed." if matches
+                        else "old_string not found in the file; no file changed."),
+                    metadata={"path": abs_path, "operation": "edit", "matches": matches,
+                        "changed": False, "write_applied": False, "bytes_written": 0})
 
             match_strategy = "exact"
             match_ratio = 1.0

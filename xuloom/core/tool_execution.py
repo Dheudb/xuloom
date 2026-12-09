@@ -195,7 +195,17 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
             metadata={"executed": False, "code": "literal_action_changed"}))
     elif tool_name not in self.available_tools and not self.tool_context.get("review_scope"):
         input_error = True
-        suggestions = difflib.get_close_matches(tool_name, sorted(self._get_effective_tools()), n=3, cutoff=0.65)
+        eligible = self._get_effective_tools()
+        suggestions = difflib.get_close_matches(tool_name, sorted(eligible), n=3, cutoff=0.65)
+        # Repair hints consider the actual field signature, without fuzzy dispatch.
+        fields = set(tool_inputs)
+        signatures = []
+        for name, candidate in eligible.items():
+            schema = getattr(candidate, "input_schema", None)
+            overlap = len(fields.intersection(getattr(schema, "model_fields", {})))
+            if overlap >= 2:
+                signatures.append((overlap, difflib.SequenceMatcher(None, tool_name, name).ratio(), name))
+        suggestions = list(dict.fromkeys([item[2] for item in sorted(signatures, reverse=True)] + suggestions))[:3]
         hint = (" Available matching names: " + ", ".join(suggestions) + ".") if suggestions else ""
         res_text = serialize_tool_result(build_tool_result(ok=False,
             content=f"Tool '{tool_name}' is unavailable. This call was not executed.{hint} Use a declared tool or tool_search_tool.",

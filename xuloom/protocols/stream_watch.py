@@ -110,7 +110,7 @@ class StreamWatch:
             return
         choice = choices[0]
         delta = getattr(choice, "delta", None)
-        text = getattr(delta, "content", None) if delta else None
+        text = (getattr(delta, "content", None) or getattr(delta, "refusal", None)) if delta else None
         reasoning = (getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)) if delta else None
         tools = getattr(delta, "tool_calls", None) if delta else None
         finish = getattr(choice, "finish_reason", None)

@@ -29,8 +29,8 @@ const server = http.createServer((req, res) => {
       if (mainRequests === 2) return reply(res, "PREMATURE_FINAL");
       assert.equal(mainRequests, 3, "Waiting must not loop through model requests");
       const history = JSON.stringify(body.messages);
-      // Empty output is rejected by the shared engine before the legacy child fallback.
-      for (const expected of ["OUTPUT_FIRST", "OUTPUT_SECOND", "crashed", "empty_response", "Delegation completion guard"]) assert(history.includes(expected), expected);
+      // A provider error settles one failed child; empty output now recovers automatically.
+      for (const expected of ["OUTPUT_FIRST", "OUTPUT_SECOND", "crashed", "api_error", "Delegation completion guard"]) assert(history.includes(expected), expected);
       return reply(res, "SUMMARY_WITH_2_RESULTS_AND_1_FAILURE");
     } catch (error) { failures.push(error.stack); res.writeHead(500).end("fixture failed"); }
   });
@@ -62,7 +62,8 @@ async function launch() {
     reply(childResponses[1], "OUTPUT_SECOND");
     await page.getByText("等待 1 个子代理返回结果，全部结束后再汇总。", { exact: true }).waitFor();
     assert.equal(mainRequests, 2);
-    reply(childResponses[2], "   ");
+    childResponses[2].writeHead(400, { 'Content-Type': 'application/json' });
+    childResponses[2].end(JSON.stringify({ error: { message: 'Fixture child API failure', type: 'invalid_request_error' } }));
     await page.getByText("SUMMARY_WITH_2_RESULTS_AND_1_FAILURE", { exact: true }).waitFor();
     await page.waitForFunction(() => !document.querySelector(".send-button.stop"));
     assert.equal(mainRequests, 3);
@@ -70,6 +71,6 @@ async function launch() {
     const trace = page.locator(".turn-process").first(); await trace.locator(":scope > summary").click();
     assert((await trace.innerText()).includes("等待 3 个子代理")); assert.equal(await page.locator(".message.assistant").count(), 1);
     assert.deepEqual(failures, []);
-    console.log("PASS: premature final held until every worker settles, failed empty output included, no model polling, restart trace retained.");
+    console.log("PASS: premature final held until every worker settles, failed child included, no model polling, restart trace retained.");
   } finally { if (app) await app.close().catch(() => {}); server.closeAllConnections(); server.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

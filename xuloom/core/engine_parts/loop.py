@@ -147,6 +147,7 @@ class TurnLoopMixin(EngineState):
             "reactive_compact_retries": 0,
             "stop_hook_retries": 0,
             "structured_output_retries": 0,
+            "empty_response_streak": 0,
             "continue_reason": "initial_turn",
         }
 
@@ -358,6 +359,8 @@ class TurnLoopMixin(EngineState):
                     model=loop_state.get("active_model", ""),
                     stop_reason=getattr(response, "stop_reason", ""),
                 )
+                if getattr(response, "_empty_response_retryable", True) is False or response.stop_reason in {"refusal", "content_filter"}:
+                    assistant_message["_empty_response_retryable"] = False
                 if getattr(response, "responses_output", None):
                     assistant_message["_responses_output"] = response.responses_output
                 if getattr(response, "_openai_reasoning", None) is not None:
@@ -622,6 +625,7 @@ class TurnLoopMixin(EngineState):
         (possibly replaced by an Ultra direct answer that ends the turn).
         """
         from xuloom.agents import ultra_decision
+        loop_state["empty_response_streak"] = 0
         loop_state["workflow_guard_stalls"] = 0
         if streaming_tool_entries:
             tool_results = []
@@ -719,16 +723,12 @@ class TurnLoopMixin(EngineState):
             self.persist_session_state()
             return _CONTINUE
 
+        if not final_answer.strip():
+            return await self._recover_empty_response(assistant_message, loop_state, turn_count, event_callback)
+        loop_state["empty_response_streak"] = 0
+
         if completion.pending:
             return await self._guard_workflow_completion(completion, assistant_message, loop_state, turn_count, event_callback)
-
-        if not final_answer.strip():
-            # A provider's empty end_turn is not a delivered answer. Preserve
-            # all receipts for an explicit continuation; never replay tools or
-            # infer domain success from the model's stop marker.
-            assistant_message["_stop_reason"] = "empty_response"
-            await self._record_loop_transition("empty_response", turn=turn_count, event_callback=event_callback)
-            return finish_run(self, "模型返回空回复，任务未确认完成；已有操作和结果保留，可继续当前会话。", "empty_response")
 
         # Plan mode guard: model ended with text-only output while plan mode
         # is active. It should have called exit_plan_mode or ask_user_question_tool.

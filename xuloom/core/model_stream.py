@@ -67,6 +67,7 @@ class ModelStream(EngineState):
 
                 text_fragments = []
                 reasoning_fragments = []
+                empty_response_retryable = True
                 text_filter = ToolTextFilter()
                 tool_calls: Dict[int, Any] = {}
                 dispatched_indices = set()
@@ -186,10 +187,13 @@ class ModelStream(EngineState):
                     choice = choices[0]
                     delta = getattr(choice, "delta", None)
                     if delta is not None:
-                        reasoning = getattr(delta, "reasoning_content", None)
+                        reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
                         if isinstance(reasoning, str):
                             reasoning_fragments.append(reasoning)
-                        delta_text = getattr(delta, "content", None)
+                        refusal = getattr(delta, "refusal", None)
+                        if isinstance(refusal, str) and refusal.strip():
+                            empty_response_retryable = False
+                        delta_text = getattr(delta, "content", None) or refusal
                         if delta_text:
                             text_fragments.append(delta_text)
                             visible_delta = text_filter.feed(delta_text)
@@ -229,6 +233,8 @@ class ModelStream(EngineState):
                                     "tool_use_id": record["id"],
                                 })
 
+                    if getattr(choice, "finish_reason", None) == "content_filter":
+                        empty_response_retryable = False
                     if getattr(choice, "finish_reason", None):
                         finish_reason = self._map_openai_finish_reason(choice.finish_reason)
                     if openai_watch.terminal_at is not None and chunk_usage is not None:
@@ -289,6 +295,7 @@ class ModelStream(EngineState):
                 from xuloom.core.request_flow import connection_id
                 return SimpleNamespace(
                     stop_reason=finish_reason,
+                    _empty_response_retryable=empty_response_retryable,
                     content=content_blocks,
                     usage=usage_payload,
                     _openai_reasoning=({"connection": connection_id(

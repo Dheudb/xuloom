@@ -28,35 +28,26 @@ class ExecutionBoundaryTests(AdapterFixture):
                   if isinstance(b, dict) and b.get("type") == "tool_result"]
         self.assertFalse(blocks[0].get("is_error"), blocks[0])
 
-    async def test_empty_final_after_tool_is_failure_and_resume_does_not_replay(self):
+    async def test_empty_final_after_tool_recovers_without_replaying(self):
         self.adapter.script = [model_response(tool_calls=[ToolCall("saved", "file_write_tool", {
             "file_path": "kept.txt", "content": "keep"})]), model_response(text=" \n\t"), model_response(text="Continued from saved work.")]
         async with self.engine() as engine:
-            first = await engine.run("Complete the original task.", sys_print_callback=lambda _: None)
-            self.assertFalse(first.ok)
-            self.assertEqual(first.reason, "empty_response")
-            self.assertNotEqual(first.status, "completed")
-            self.assertTrue(first.persisted)
-            session = engine.session_id
-        async with self.engine() as restored:
-            self.assertTrue(restored.load_session(session))
-            with patch.object(restored, "_execute_tool_wrapper", wraps=restored._execute_tool_wrapper) as execute:
-                second = await restored.run("Continue using existing results.", sys_print_callback=lambda _: None)
-                execute.assert_not_called()
-            self.assertTrue(second.ok)
+            with patch.object(engine, "_execute_tool_wrapper", wraps=engine._execute_tool_wrapper) as execute:
+                result = await engine.run("Complete the original task.", sys_print_callback=lambda _: None)
+                self.assertEqual(execute.call_count, 1)
+            self.assertTrue(result.ok)
         self.assertEqual((self.root / "work" / "kept.txt").read_text(), "keep")
         self.assertEqual(len(self.adapter.requests), 3)
         history = str(self.adapter.requests[2].messages)
         self.assertIn("Complete the original task.", history)
         self.assertIn("saved", history)
 
-    async def test_empty_first_response_is_not_success_or_an_automatic_paid_retry(self):
-        self.adapter.script = [model_response()]
+    async def test_empty_first_response_recovers_to_an_answer(self):
+        self.adapter.script = [model_response(), model_response(text="Hello.")]
         async with self.engine() as engine:
             result = await engine.run("Hello.", sys_print_callback=lambda _: None)
-        self.assertFalse(result.ok)
-        self.assertEqual(result.reason, "empty_response")
-        self.assertEqual(len(self.adapter.requests), 1)
+        self.assertTrue(result.ok)
+        self.assertEqual(len(self.adapter.requests), 2)
 
     async def test_misspelled_tool_suggests_available_name_without_dispatch(self):
         self.adapter.script = [model_response(tool_calls=[ToolCall("typo", "file_read_world", {

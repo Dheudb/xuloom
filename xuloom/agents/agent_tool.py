@@ -5,7 +5,7 @@ import json
 import time
 import uuid
 from typing import List, Optional, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from xuloom.tools.base import BaseAgenticTool
 from xuloom.agents.registry import AgentRegistry
 from xuloom.agents.tasks import SubagentTasks
@@ -25,7 +25,7 @@ class AgentToolInput(BaseModel):
     run_id: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9_-]{1,128}$", description="Stable pipeline ID; repeat to resume verified steps without replaying interrupted operations")
     items: Optional[List[PipelineItem]] = None
     stages: Optional[List[PipelineStage]] = None
-    timeout_ms: int = Field(30000, ge=0, le=60000, description="Bounded wait timeout")
+    timeout_ms: int = Field(30000, ge=0, le=60000, description="Response wait hint, capped at 60000ms; never the worker lifetime")
     response_format: str = Field("text", pattern="^(text|json)$", description="Use json for structured spawn receipts and wait results")
     request_id: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9_-]{1,128}$", description="Stable caller-supplied spawn identity. Repeating the same request returns its existing workers; changed arguments are rejected")
     reasoning_effort: Optional[str] = Field(None, pattern="^(none|minimal|low|medium|high|xhigh|max)$")
@@ -48,6 +48,11 @@ class AgentToolInput(BaseModel):
         description="Defaults to true: launch without blocking the parent or peer workers; collect results before final synthesis. Explicit false waits inside this call.",
     )
     inherit_context: bool = Field(False, description="Include the parent conversation as reference only. Defaults to an independent task context.")
+
+    @field_validator("timeout_ms", mode="before")
+    @classmethod
+    def response_wait(cls, value):
+        return min(value, 60000) if type(value) is int else value
 
 
 class SpawnAgentInput(BaseModel):
@@ -555,6 +560,7 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         tasks = self.context.setdefault("subagent_tasks", SubagentTasks(limit))
         if not any(not task.done() for task in tasks.tasks.values()):
             tasks.limit = limit
+        timeout_ms = AgentToolInput.response_wait(timeout_ms)
         if not 0 <= timeout_ms <= 60000:
             raise ValueError("timeout_ms must be between 0 and 60000")
         if action == "tree":

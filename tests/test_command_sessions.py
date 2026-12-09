@@ -109,9 +109,9 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("WAIT_LIMIT_PASS", result["output"]["text"])
         self.assertEqual(CommandInput(wait_ms=15000).wait_ms, 15000)
         self.assertEqual(json.loads(await self.tool(action="capabilities"))["max_wait_ms"], 120000)
-        for invalid in (-1, 120001):
-            with self.assertRaises(ValueError):
-                CommandInput(wait_ms=invalid)
+        self.assertEqual(CommandInput(wait_ms=120001).wait_ms, 120000)
+        with self.assertRaises(ValueError):
+            CommandInput(wait_ms=-1)
         running = json.loads(await self.tool(argv=[sys.executable, "-c", "import sys; sys.stdin.read()"],
             keep_stdin_open=True, wait_ms=0))
         poll = asyncio.create_task(self.tool(action="poll", command_id=running["id"], wait_ms=120000))

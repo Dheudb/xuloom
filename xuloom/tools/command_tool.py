@@ -23,11 +23,17 @@ class CommandInput(BaseModel):
     keep_stdin_open: bool = False
     eof: bool = False
     wait_ms: Optional[int] = Field(None, ge=0, le=MAX_WAIT_MS,
-        description="Omit/null to await foreground exit; 0 yields a background command, 1–120000 bounds this response only. Separate from timeout_ms.")
+        description="Omit/null to await foreground exit; 0 yields background; positive waits are capped at 120000ms per response, separate from timeout_ms.")
     timeout_ms: Optional[int] = Field(None, ge=1, strict=True, description="Optional total runtime deadline in milliseconds; omit or null for no timeout")
     stream: str = Field("stdout", pattern="^(stdout|stderr)$")
     offset: int = Field(0, ge=0, description="Byte cursor returned by the previous read")
     max_bytes: int = Field(4000, ge=4, le=100000)
+
+    @field_validator("wait_ms", mode="before")
+    @classmethod
+    def response_wait(cls, value):
+        # A wait hint only controls this response, never the process deadline.
+        return min(value, MAX_WAIT_MS) if type(value) is int else value
 
     @field_validator("action", mode="before")
     @classmethod
@@ -59,7 +65,9 @@ class CommandInput(BaseModel):
             if (self.argv is not None or self.command is not None) and bool(self.argv) == bool(self.command):
                 raise ValueError("Provide exactly one of argv (a JSON string array) or command (shell text).")
         elif self.action not in {"list", "capabilities"} and not self.command_id:
-            raise ValueError("This operation needs command_id from start; use file_write_tool to write files.")
+            hint = ("write sends stdin to an existing command; use file_write_tool to write files."
+                    if self.action == "write" else "Use action=list to inspect owned commands; no command was selected.")
+            raise ValueError(f"action={self.action} requires command_id returned by start. {hint}")
         return self
 
     @field_validator("command_id")
@@ -93,6 +101,7 @@ class CommandTool(BaseAgenticTool):
     async def execute(self, action="start", argv=None, command=None, cwd=None, command_id=None, stdin=None,
                       keep_stdin_open=False, eof=False, wait_ms=None, timeout_ms=None,
                       stream="stdout", offset=0, max_bytes=4000):
+        wait_ms = CommandInput.response_wait(wait_ms)
         manager = self.context["command_sessions"]
         owner = self.context["agent_id"]
         if action == "capabilities":

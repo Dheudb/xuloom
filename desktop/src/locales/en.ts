@@ -36,6 +36,7 @@ export const english: Record<string, string> = {
   "输出格式未通过校验；查看已保存回复，调整格式要求后再继续。": "Output format validation failed. Review the saved responses and adjust the format requirements before continuing.",
   "工具参数校验失败，正在请求模型修正。已完成的操作保留。": "Tool argument validation failed; returning the error to the model for correction. Completed operations are preserved.",
   "工具调用格式错误，正在请求模型修正。已完成的操作保留。": "Tool call format is invalid; returning the error to the model for correction. Completed operations are preserved.",
+  "模型未返回正文或工具调用，正在继续当前任务；已完成操作保留。": "The model returned no answer or tool call. Continuing the current task; completed work is retained.",
   "输出格式校验未通过，正在请求模型修正。": "Output format validation failed; requesting a correction.",
 
   "按每百万 tokens 的原币价格填写，可选择美元或人民币。费用分别累计，不自动换汇；未填写价格的模型标为“未计价”。": "Enter original-currency prices per million tokens in USD or CNY. Currencies are totaled separately without conversion; models without prices are marked unpriced.",
