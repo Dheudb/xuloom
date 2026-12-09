@@ -136,10 +136,13 @@ class CommandTool(BaseAgenticTool):
                     hint="The process started, but stdin delivery was not confirmed. Inspect this command_id and existing results before any retry.")
                 return json.dumps(snapshot, ensure_ascii=False)
             except CommandStartError as error:
+                hint = ("No process was started. Use command_tool action=cancel with the command_id returned for your own command; do not terminate the engine or its launchers."
+                        if error.code == "protected_process_target" else
+                        "No process was started. argv is a literal executable/argument array; shell builtins and operators require command. "
+                        "Check the working directory, executable path and active Python environment.")
                 return json.dumps({"status": "error", "executed": False,
                     "error": {"code": error.code, "message": str(error)}, "platform": sys.platform,
-                    "hint": "No process was started. argv is a literal executable/argument array; shell builtins and operators require command. "
-                            "Check the working directory, executable path and active Python environment."}, ensure_ascii=False)
+                    "hint": hint}, ensure_ascii=False)
         elif action == "write":
             await manager.write(command_id, owner, stdin or "", eof=eof)
         elif action == "cancel":

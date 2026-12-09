@@ -9,6 +9,7 @@ import time
 import uuid
 from pathlib import Path
 from xuloom.utils.shell import output_encoding, reject_global_process_kill, validate_native_shell
+from xuloom.utils.process_guard import ProcessTerminationDenied
 
 
 class CommandStartError(OSError):
@@ -48,7 +49,10 @@ class CommandSessions:
             raise ValueError("argv must contain strings without NUL")
         if timeout_ms is not None and (isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or timeout_ms <= 0):
             raise ValueError("timeout_ms must be a positive integer or null")
-        reject_global_process_kill(command=command, argv=argv)
+        try:
+            reject_global_process_kill(command=command, argv=argv, stdin=stdin)
+        except ProcessTerminationDenied as error:
+            raise CommandStartError(error.code, str(error)) from error
         try:
             validate_native_shell(command)
         except ValueError as error:

@@ -4,6 +4,13 @@
 
 ## [未发布]
 
+## [0.2.37] - 2026-12-10
+
+### 引擎宿主进程误杀保护
+- 命令启动前检查显式结束进程的目标，拒绝结束引擎本身、启动器及祖先进程；主代理和普通子代理共用这一边界。覆盖 `taskkill /PID`、PowerShell `Stop-Process -Id` / `spps` 和 POSIX `kill` 的常见形式、PID 列表及宿主进程组。
+- 嵌套 Shell、PowerShell EncodedCommand 和通过标准输入传入的 Shell 命令经过同一检查；动态目标或无法核对宿主边界时拒绝执行，明确 `protected_process_target / executed=false`，使用已有 command_id 取消自己的命令。旧前台/后台 Shell 入口保留检查；内部有归属的取消、普通命令、读取和不指向宿主的显式 PID 继续可用。
+- Windows 用系统进程快照识别实际父链，Linux 使用 /proc，macOS 使用有界的 ps 查询；只在请求结束进程时核对，不增加依赖、默认 Prompt、模型调用或持久化 PID 清单。新增九项本地回归，包括真实子代理、独立 Worker 存活、父链解析及已有结果保留。这是命令入口的误操作检查，不是任意脚本或插件的系统级安全隔离。
+
 ## [0.2.36] - 2026-12-09
 
 ### 命令契约与失败诊断
@@ -505,7 +512,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.36...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.37...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -566,3 +573,5 @@
 [0.2.35]: https://github.com/Dheudb/xuloom/compare/v0.2.34...v0.2.35
 
 [0.2.36]: https://github.com/Dheudb/xuloom/compare/v0.2.35...v0.2.36
+
+[0.2.37]: https://github.com/Dheudb/xuloom/compare/v0.2.36...v0.2.37

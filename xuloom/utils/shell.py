@@ -7,32 +7,47 @@ import re
 import shlex
 import signal
 import subprocess
+from xuloom.utils.process_guard import ProcessTerminationDenied, reject_protected_termination
 
 
-def reject_global_process_kill(command=None, argv=None):
+def reject_global_process_kill(command=None, argv=None, stdin=None):
     """Reject common name/filter-wide cleanup commands, not a shell sandbox.
 
     Internal cancellation uses an owned process handle/PID and bypasses this
-    agent-command check. Explicit PID commands remain ordinary tool calls.
+    agent-command check. Explicit PID commands cannot target the host ancestry.
     """
     def broad(tokens, depth=0):
-        if not tokens or depth > 8:
+        if depth > 8:
+            raise ProcessTerminationDenied("Shell nesting exceeds the process-target check; nothing was started.")
+        if not tokens:
             return False
         executable = tokens[0].strip("\"'").replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
         arguments = " ".join(tokens[1:])
         if executable in {"killall", "pkill"}:
             return True
-        if executable == "taskkill":
-            return bool(re.search(r"(?i)/(?:im|fi)\b", arguments))
-        if executable == "stop-process":
-            return bool(re.search(r"(?i)-name\b", arguments)) or not re.search(r"(?i)-id\b", arguments)
+        if executable == "taskkill" and re.search(r"(?i)/(?:im|fi)\b", arguments):
+            return True
+        if executable == "stop-process" and (re.search(r"(?i)-name\b", arguments) or not re.search(r"(?i)-id\b", arguments)):
+            return True
+        reject_protected_termination(executable, tokens[1:])
         if executable in {"cmd", "powershell", "pwsh", "sh", "bash"}:
             for index, token in enumerate(tokens[1:], 1):
+                if executable in {"powershell", "pwsh"} and token.lower() in {"-enc", "-encodedcommand"}:
+                    import base64
+                    try:
+                        script = base64.b64decode(tokens[index + 1].strip("\"'"), validate=True).decode("utf-16-le")
+                    except (ValueError, IndexError, UnicodeError) as error:
+                        raise ProcessTerminationDenied("Encoded shell command could not be checked; nothing was started.") from error
+                    return scan(script, depth + 1)
                 if token.lower() in {"/c", "/k", "-command", "-c"}:
                     script = " ".join(tokens[index + 1:])
+                    if script == "-":
+                        script = stdin or ""
                     if len(script) > 1 and script[0] == script[-1] and script[0] in "\"'":
                         script = script[1:-1]
                     return scan(script, depth + 1)
+                if executable in {"powershell", "pwsh"} and token.lower() == "-file" and tokens[index + 1:] == ["-"]:
+                    return scan(stdin or "", depth + 1)
         return False
 
     def scan(text, depth=0):
