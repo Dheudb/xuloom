@@ -1,20 +1,20 @@
+import asyncio
 import json
 import os
 import sys
 from xuloom.utils.shell import shell_guidance
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from xuloom.tools.base import BaseAgenticTool
 from xuloom.utils.command_sessions import CommandStartError, CommandInputDeliveryError
 
 MAX_WAIT_MS = 120000
-DEFAULT_WAIT_MS = 10000
 
 
 class CommandInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: str = Field("start", pattern="^(start|poll|write|read|cancel|list|capabilities)$")
+    action: Literal["start", "poll", "write", "read", "cancel", "list", "capabilities"] = "start"
     command: Optional[str] = Field(None, description="Preferred for ordinary shell commands, including pipes, redirects and globs")
     argv: Optional[List[str]] = Field(None, description="Literal executable/argument array; no shell interpolation")
     cwd: Optional[str] = Field(None, description="Defaults to this conversation's working directory")
@@ -22,12 +22,21 @@ class CommandInput(BaseModel):
     stdin: Optional[str] = Field(None, max_length=1000000, description="Exact UTF-8 text; no shell quoting required")
     keep_stdin_open: bool = False
     eof: bool = False
-    wait_ms: int = Field(DEFAULT_WAIT_MS, ge=0, le=MAX_WAIT_MS,
-        description="Maximum time to wait for this response, in milliseconds (0–120000 / 120 seconds). Returns earlier when the command finishes; separate from timeout_ms.")
+    wait_ms: Optional[int] = Field(None, ge=0, le=MAX_WAIT_MS,
+        description="Omit/null to await foreground exit; 0 yields a background command, 1–120000 bounds this response only. Separate from timeout_ms.")
     timeout_ms: Optional[int] = Field(None, ge=1, strict=True, description="Optional total runtime deadline in milliseconds; omit or null for no timeout")
     stream: str = Field("stdout", pattern="^(stdout|stderr)$")
     offset: int = Field(0, ge=0, description="Byte cursor returned by the previous read")
     max_bytes: int = Field(4000, ge=4, le=100000)
+
+    @field_validator("action", mode="before")
+    @classmethod
+    def cosmetic_action(cls, value):
+        if isinstance(value, str):
+            clean = value.strip().strip("`*").rstrip(">").strip()
+            if clean in {"start", "poll", "write", "read", "cancel", "list", "capabilities"}:
+                return clean
+        return value
 
     @field_validator("argv", mode="before")
     @classmethod
@@ -76,19 +85,19 @@ class CommandTool(BaseAgenticTool):
     def prompt(self):
         return (shell_guidance() + "Use command for shell pipelines, redirects and globs; argv passes literal arguments. "
                 "stdin sends exact UTF-8 and closes by default; keep_stdin_open=true enables later write/eof. "
-                "wait_ms defaults to 10000, returns early on exit and accepts 0..120000; omitted/null timeout_ms means no runtime deadline. "
+                "Omit wait_ms to await foreground exit; 0 yields background, 1..120000 bounds waiting. Open stdin yields for interaction. Omit timeout_ms for no deadline. "
                 "If running, poll the same command_id; never restart a command just to wait. "
                 "Read stdout/stderr with next_offset until eof=true; require completed and exit_code=0 before parsing control JSON. "
                 "capabilities reports platform support; command IDs belong to their agent; no PTYs.")
 
     async def execute(self, action="start", argv=None, command=None, cwd=None, command_id=None, stdin=None,
-                      keep_stdin_open=False, eof=False, wait_ms=DEFAULT_WAIT_MS, timeout_ms=None,
+                      keep_stdin_open=False, eof=False, wait_ms=None, timeout_ms=None,
                       stream="stdout", offset=0, max_bytes=4000):
         manager = self.context["command_sessions"]
         owner = self.context["agent_id"]
         if action == "capabilities":
             return json.dumps({"stdin": True, "interactive_pipes": True, "pty": False, "paged_output": True,
-                               "max_wait_ms": MAX_WAIT_MS, "default_timeout_ms": None, "max_timeout_ms": None, "output_limit_bytes_per_stream": manager.OUTPUT_LIMIT,
+                               "max_wait_ms": MAX_WAIT_MS, "foreground_wait": True, "default_timeout_ms": None, "max_timeout_ms": None, "output_limit_bytes_per_stream": manager.OUTPUT_LIMIT,
                                "platform": sys.platform, "shell": os.environ.get("COMSPEC", "cmd.exe") if os.name == "nt" else "/bin/sh",
                                "python_executable": sys.executable})
         if action == "list":
@@ -129,7 +138,7 @@ class CommandTool(BaseAgenticTool):
             return json.dumps(manager.feedback(command_id, owner, snapshot, stream, offset, max_bytes), ensure_ascii=False)
         elif action not in {"poll", "read"}:
             raise ValueError("Unknown command action")
-        snapshot = await manager.poll(command_id, owner, 0 if action == "read" else wait_ms)
+        snapshot = await self._wait(manager, command_id, owner, 0 if action == "read" else wait_ms)
         completion = self.context.get("workflow_completion")
         if completion and completion.enabled and snapshot.get("status") == "completed" and snapshot.get("exit_code") == 0:
             control = manager.read(command_id, owner, "stdout", 0, 1000000)
@@ -137,3 +146,27 @@ class CommandTool(BaseAgenticTool):
                 completion.observe(command_id, control["text"])
         manager.feedback(command_id, owner, snapshot, stream, offset, max_bytes)
         return json.dumps(snapshot, ensure_ascii=False)
+
+    async def _wait(self, manager, command_id, owner, wait_ms):
+        """Wait in code, yielding only for explicit background/interaction or host input."""
+        snapshot = await manager.poll(command_id, owner, 0)
+        if snapshot.get("status") != "running" or wait_ms == 0 or (wait_ms is None and snapshot.get("stdin_open")):
+            return snapshot
+        events = [("user_input", self.context.get("user_input_event")), ("stop", self.context.get("abort_event"))]
+        signals = {asyncio.create_task(event.wait()): name for name, event in events if event is not None}
+        if not signals:
+            return await manager.poll(command_id, owner, wait_ms)
+        waiting = asyncio.create_task(manager.poll(command_id, owner, wait_ms))
+        try:
+            await asyncio.wait([waiting, *signals], return_when=asyncio.FIRST_COMPLETED)
+            if waiting.done():
+                return waiting.result()
+            snapshot = await manager.poll(command_id, owner, 0)
+            snapshot["wait_interrupted"] = next(name for task, name in signals.items() if task.done())
+            return snapshot
+        finally:
+            # Cancelling a wait never cancels the owned command/monitor.
+            for task in [waiting, *signals]:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(waiting, *signals, return_exceptions=True)

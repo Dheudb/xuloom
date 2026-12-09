@@ -470,6 +470,7 @@ class QueryEngine(
             "vcr_state": self.vcr_manager.export_state(),
             "attachment_collector": self.attachment_collector,
             "abort_event": self.abort_event,
+            "user_input_event": self.user_input_event,
             "messages": self.messages,
             "agent_id": self.agent_id,
             "session_id": self.session_id,

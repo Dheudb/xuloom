@@ -4,6 +4,14 @@
 
 ## [未发布]
 
+## [0.2.32] - 2026-12-09
+
+### 命令等待与历史输入开销
+- 命令 action 显式列出枚举；普通模型调用中只兼容唯一的工具名称大小写／下划线变体，以及精确操作名外的装饰字符。保留原始调用身份、Hook、模式、授权和不确定执行检查；不模糊匹配、不猜测 Shell，也不改写字面序列或 continuation 操作。
+- **行为调整**：省略或设置 `wait_ms=null` 时，由代码等待前台命令结束；`wait_ms=0` 显式后台返回，正数仍是单次等待上限。开放 stdin 的交互命令默认立即返回，停止／已持久化的追加指令可唤醒等待。不增加进程总时限，也不重启进程。
+- 历史工具预算从单条结果扩展为累计工具交互预算，包含旧调用参数、结果及普通推理文本。只精简请求副本，完整原始会话不变，最近两批交互完整保留；旧内容通过已有工具产物目录按内容哈希归档并可读回。归档异常时保留原文，不生成无节省效果的归档；不改写签名／原生不透明上下文。
+- 新增生产引擎、真实命令、原生 SDK／本地 HTTP、归档失败及重启回归。没有新增依赖、默认 Prompt 段落、监督模型或独立持久化系统；已有工具说明随等待语义更新。历史回放只验证投影大小，不宣称真实费用或科研成绩提升。
+
 ## [0.2.31] - 2026-12-09
 
 ### 长任务活动、交付与恢复验收
@@ -461,7 +469,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.31...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.32...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -512,3 +520,5 @@
 [0.2.30]: https://github.com/Dheudb/xuloom/compare/v0.2.29...v0.2.30
 
 [0.2.31]: https://github.com/Dheudb/xuloom/compare/v0.2.30...v0.2.31
+
+[0.2.32]: https://github.com/Dheudb/xuloom/compare/v0.2.31...v0.2.32

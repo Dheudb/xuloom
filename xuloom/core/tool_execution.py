@@ -12,6 +12,15 @@ from xuloom.core.run_result import PersistenceError
 from xuloom.protocols.dsml import ToolProtocolError
 
 
+def registered_tool_name(name, names):
+    """Only unique casing/underscore variants of an exposed name, never fuzzy dispatch."""
+    if not isinstance(name, str) or name in names:
+        return name
+    key = name.replace("_", "").casefold()
+    matches = [candidate for candidate in names if candidate.replace("_", "").casefold() == key]
+    return matches[0] if len(matches) == 1 else name
+
+
 def tool_identity(engine, tool_name, tool_inputs):
     turn_id = next((m.get("_uuid", "") for m in reversed(engine.messages)
         if m.get("role") == "user" and m.get("_origin", "human") == "human"
@@ -85,7 +94,12 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
         self.require_writer()
     except (SessionBusyError, SessionConflictError) as error:
         return {"type": "tool_result", "tool_use_id": self._tb_get(tool_block, "id", ""), "content": str(error), "is_error": True}
-    tool_name = self._tb_get(tool_block, "name", "")
+    original_name = self._tb_get(tool_block, "name", "")
+    tool_name = original_name
+    literal = self._tb_get(tool_block, "_literal_input", False) or "__xuloom_continuation" in (self._tb_get(tool_block, "input", {}) or {})
+    if not literal:
+        exposed = self.available_tools.keys() & self._get_effective_tools().keys()
+        tool_name = registered_tool_name(original_name, exposed)
     tool_id = self._tb_get(tool_block, "id", "")
     if self.tool_context.get("review_scope") and tool_name not in self._get_effective_tools():
         reason = "This tool is outside the read-only review scope."
@@ -108,7 +122,7 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
     native_content = None
     native_errors = []
     status = "error"
-    user_turn_id, digest = tool_identity(self, tool_name, tool_inputs)
+    user_turn_id, digest = tool_identity(self, original_name, tool_inputs)
     for row in self.recent_tool_activity:
         if user_turn_id and row.get("tool_use_id") == tool_id and row.get("user_turn_id") == user_turn_id and row.get("tool_result"):
             if row.get("input_digest") == digest:
@@ -220,6 +234,8 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
             if hasattr(handler, "input_schema"):
                 validated_input = handler.input_schema(**tool_inputs)
                 normalized_input = validated_input.model_dump()
+                if literal and normalized_input.get("action") != tool_inputs.get("action", normalized_input.get("action")):
+                    raise ToolProtocolError("A literal action must use its exact declared operation; it was not executed.")
                 tool_inputs = validated_input.model_dump(exclude_unset=True)
             prepare_input = getattr(handler, "prepare_input", None)
             if callable(prepare_input):

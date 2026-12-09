@@ -188,6 +188,11 @@ class ContentReplacementManager:
 
         return newly_replaced
 
+    def project_history(self, messages: list, budget: int = 0, *, persist=True) -> list:
+        """Project old completed pairs against one cumulative wire budget, not the transcript."""
+        from xuloom.context.tool_history import project
+        return project(self, messages, budget or TOOL_RESULT_BUDGET_CHARS, persist=persist)
+
     def _spill_and_preview(self, block: dict, tool_use_id: str, size: int) -> Optional[str]:
         """Write original content to disk and return a preview string."""
         original = block.get("content", "")

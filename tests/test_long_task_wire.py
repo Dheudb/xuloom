@@ -110,3 +110,22 @@ class LongTaskWireTests(AdapterFixture):
             self.assertTrue(result.ok, result.to_dict())
         self.assertGreaterEqual(sum(not r.get('stream') for r in self.requests), 2)
         self.assertIn(marker, json.dumps(self.requests[-1]['messages']))
+
+    async def test_history_projection_keeps_native_wire_tool_pairs_valid(self):
+        from xuloom.core.messages import create_tool_result_message
+        self.responses = ['Historical evidence remains available.']
+        async with self.engine() as engine:
+            for i in range(8):
+                engine.messages.extend([create_assistant_message([{'type': 'tool_use', 'id': f'history-{i}',
+                    'name': 'file_read_tool', 'input': {'file_path': 'fixture.txt', 'note': 'a'*3500}}]),
+                    create_tool_result_message([{'type': 'tool_result', 'tool_use_id': f'history-{i}', 'content': 'b'*4000}])])
+            engine._tool_result_budget_chars = 20000
+            result = await engine.run('Review existing evidence only.', sys_print_callback=lambda _: None)
+            self.assertTrue(result.ok, result.to_dict())
+        self.assertEqual(len(self.requests), 1)
+        messages = self.requests[0]['messages']
+        calls = {call['id'] for m in messages for call in m.get('tool_calls', [])}
+        results = {m['tool_call_id'] for m in messages if m['role'] == 'tool'}
+        self.assertEqual(calls, results)
+        self.assertEqual(calls, {'history-6', 'history-7'})
+        self.assertIn('Historical tool exchange history-0', json.dumps(messages))

@@ -223,8 +223,8 @@ class CommandSessions:
     async def poll(self, identity, owner, wait_ms=0):
         row = self._get(identity, owner)
         task = row.get("monitor")
-        if task and not task.done() and wait_ms:
-            await asyncio.wait([task], timeout=wait_ms / 1000)
+        if task and not task.done() and (wait_ms is None or wait_ms):
+            await asyncio.wait([task], timeout=None if wait_ms is None else wait_ms / 1000)
         return self.snapshot(row)
 
     def read(self, identity, owner, stream="stdout", offset=0, max_bytes=4000):

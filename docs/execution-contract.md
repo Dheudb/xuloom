@@ -68,3 +68,11 @@ Owned command snapshots expose `last_output_at` and `activity` (`elapsed_ms`, `o
 On restoration, existing output files provide recorded byte counts and output times; a previously running command remains interrupted, not reattached or replayed. Artifact and stage evidence continues to come from existing file/tool receipts; the application does not scan the whole workspace in the background.
 
 `tests/test_long_task_integration.py` exercises real commands through the engine, explicit Stop delivery checks, repeated compaction and actual child-agent failure/restart. `tests/test_long_task_wire.py` uses a loopback HTTP/SSE server with the native SDK and real summary requests to exercise truncated streams and two compactions before restart. `desktop/tests/long-task.e2e.cjs` covers the hidden desktop command display and owned cancellation. These are deterministic local acceptance checks, not evidence of live-model scientific success.
+
+## Foreground waiting and cosmetic compatibility
+
+Omitted/null `command_tool.wait_ms` waits in code for foreground exit. An explicit zero yields immediately; a positive value bounds this response only. Open stdin yields by default for interaction. Durable new input or stop can wake the wait, preserving the same owned command ID. Cancelling a wait does not replay or replace its command; owned cancellation still uses the existing stop path.
+
+Ordinary model calls accept only a unique exposed tool-name variant differing by case/underscores, and exact command actions surrounded by formatting characters. The original identity remains the receipt/replay key. Authorization, hooks, review scope and tool modes still use the registered handler. Literal sequence/continuation operations require exact names and action values. No shell program or argument list is inferred from an arbitrary string.
+
+Historical projection and its recovery guarantees are described in [memory and compaction](memory-and-compaction.md). Full transcripts remain the source for forensic inspection; model-visible old receipts are references to evidence, not fresh execution.

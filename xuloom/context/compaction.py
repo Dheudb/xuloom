@@ -119,6 +119,9 @@ def status(engine):
     memory = engine.get_memory_summary()
     system, tools, thinking = request_parts(engine, memory=memory)
     messages = engine._get_messages_after_compact_boundary()
+    manager = getattr(engine, "content_replacement_manager", None)
+    if manager is not None and not engine.native_context:
+        messages = manager.project_history(messages, budget=engine._tool_result_budget_chars, persist=False)
     total = measure(engine, messages, system, tools, thinking)
     count = engine.compactor.estimate_request_tokens
     system_tokens = count([], system=system) if system else 0

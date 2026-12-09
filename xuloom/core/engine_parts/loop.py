@@ -566,7 +566,10 @@ class TurnLoopMixin(EngineState):
         self.tool_context["request_model"] = loop_state["active_model"]
         # Archive oversized results before request assembly.
         from xuloom.agents import ultra_decision
-        boundary_messages = ultra_decision.request_messages(self, self._get_messages_after_compact_boundary())
+        boundary_messages = copy.deepcopy(ultra_decision.request_messages(self, self._get_messages_after_compact_boundary()))
+        if not self.native_context:
+            boundary_messages = self.content_replacement_manager.project_history(
+                boundary_messages, budget=self._tool_result_budget_chars)
         self._apply_tool_result_budget(boundary_messages)
         api_messages = self._clean_roles_for_api(boundary_messages)
         if self.model_provider == "anthropic" and self._is_native_anthropic():
