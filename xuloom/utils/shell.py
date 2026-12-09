@@ -64,11 +64,15 @@ def validate_native_shell(command):
                          "Use command_tool argv with a multiline argument, or argv=[python, '-'] and exact stdin for Python code.")
 
 
-def shell_guidance():
+def shell_guidance(*, compact=False):
     if os.name == "nt":
+        if compact:
+            return "Windows cmd.exe: one-line shell text, no POSIX utilities/heredocs. Multiline code: argv or UTF-8 stdin. "
         return ("The actual shell is Windows cmd.exe, NOT Bash or PowerShell. Use cmd syntax; "
                 "mkdir -p, heredocs and Unix quoting are not supported. "
                 "Prefer command_tool with argv and UTF-8 stdin for multiline code. ")
+    if compact:
+        return "Native /bin/sh; multiline shell text allowed. Use argv/stdin for literal code. "
     return "Commands use the native /bin/sh shell. Prefer command_tool argv for exact arguments. "
 
 

@@ -356,10 +356,15 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
                             # The full control receipt stays in the normal archive;
                             # its error must not disappear behind the head preview.
                             metadata = {key: command_receipt[key] for key in ("id", "status", "exit_code", "executed", "shell_syntax_hint") if key in command_receipt}
-                            diagnostic = (command_receipt.get("stderr") or {}).get("text") or (command_receipt.get("error") or {}).get("message") or command_receipt.get("output_error")
+                            tails = [label + ": " + block["text"][-600:]
+                                for label, block in (("stderr", command_receipt.get("stderr") or {}),
+                                                     ("stdout", command_receipt.get("stdout_tail") or {})) if block.get("text")]
+                            diagnostic = (command_receipt.get("error") or {}).get("message") or command_receipt.get("output_error")
                             if not diagnostic and command_failed:
                                 diagnostic = (command_receipt.get("output") or {}).get("text")
-                            if diagnostic:
+                            if tails:
+                                metadata["diagnostic_tail"] = "\n".join(tails)
+                            elif diagnostic:
                                 metadata["diagnostic_tail"] = str(diagnostic)[-600:]
                             serialized_result = build_tool_result(ok=not command_failed, is_error=command_failed,
                                 content=raw_result, metadata=metadata)

@@ -277,19 +277,33 @@ class CommandSessions:
         if stream != "stderr" and sizes["stderr"]:
             # Keep control JSON on stdout intact. A bounded tail exposes the
             # actual exception instead of requiring another diagnostic call.
-            start = max(0, sizes["stderr"] - max_bytes)
-            with (self.root / (identity + ".stderr")).open("rb") as handle:
-                prefix = handle.read(4)
-                if prefix.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-                    start -= start % 2
-                elif start:
-                    handle.seek(start)
-                    for byte in handle.read(3):
-                        if byte & 0xC0 != 0x80:
-                            break
-                        start += 1
-            snapshot["stderr"] = self.read(identity, owner, "stderr", start, sizes["stderr"] - start)
+            snapshot["stderr"] = self._tail(identity, owner, "stderr", sizes["stderr"], max_bytes)
+        if (snapshot.get("status") in {"failed", "error", "cancelled", "interrupted", "timed_out",
+                "output_limit", "storage_error", "output_incomplete"} and sizes["stdout"] and
+                (stream != "stdout" or snapshot["output"]["has_more"])):
+            # Redirection (2>&1), or the program itself, can put the exception on
+            # stdout. Preserve the requested page; expose a bounded real EOF tail.
+            snapshot["stdout_tail"] = self._tail(identity, owner, "stdout", sizes["stdout"], min(max_bytes, 4000))
         return snapshot
+
+    def _tail(self, identity, owner, stream, size, max_bytes):
+        start = max(0, size - max_bytes)
+        with (self.root / (identity + "." + stream)).open("rb") as handle:
+            prefix = handle.read(4)
+            if prefix.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+                start += start % 2
+                if start:
+                    handle.seek(start)
+                    unit = int.from_bytes(handle.read(2), 'little' if prefix.startswith(codecs.BOM_UTF16_LE) else 'big')
+                    if 0xDC00 <= unit <= 0xDFFF:
+                        start += 2  # Do not begin with the low half of a surrogate pair.
+            elif start:
+                handle.seek(start)
+                for byte in handle.read(3):
+                    if byte & 0xC0 != 0x80:
+                        break
+                    start += 1
+        return self.read(identity, owner, stream, start, max(4, size - start))
 
     async def cancel(self, identity, owner):
         row = self._get(identity, owner)

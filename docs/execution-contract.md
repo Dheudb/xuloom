@@ -94,3 +94,11 @@ A normal provider stop without visible text or a tool call is not completion. Th
 Repeated empty ends back off for 1, 2, 4, 8, 16 and then 30 seconds, without a new attempt cap. Stop and durable user input wake the wait. Existing turn, token and cost budgets still gate the next request. Failed checkpoints stop before another request. Normal answers, explicit refusal/content filtering, stream interruptions and permission denials retain their separate handling; this is not an acceptance rule for a research report.
 
 The raw transcript keeps the response empty. A wire-only host marker allows plain OpenAI reasoning state to accompany its original connection/model on the next request; it is not presented as the model's answer. Native/signed state is not converted into answer text. Refusal deltas are visible provider output, not an empty answer to retry.
+
+## Compact shell contract and failure tails
+
+The actual default Full/Core tool schema retains the host shell boundary, not only the detailed discoverable definition. Windows uses one-line cmd.exe shell text with no assumed POSIX utilities/heredoc; literal multiline programs use argv or UTF-8 stdin. POSIX retains native /bin/sh multiline behavior. This is a short tool contract, not an extra system-prompt paragraph or automatic command translation.
+
+Failed command feedback adds `stdout_tail` when the requested stdout page has more bytes or the caller requested stderr. This reads at most 4000 bytes from the actual existing output-file end (also bounded by the requested byte limit), including errors redirected through `2>&1`. The primary output page and its cursor stay unchanged. Separate stderr stays separate. UTF-8 continuation bytes and UTF-16 surrogate pairs are aligned at the start of tail pages.
+
+When a large receipt is archived, inline diagnostic metadata retains the last 600 characters of each available stderr/stdout tail. Complete receipts retain the bounded tail plus the requested page; owned output files remain the source for further pages. Successful long output gains no failure tail. Restart reads existing files and does not persist a second diagnostic store or replay commands. These diagnostics expose observed failures, not a guarantee of a valid research result.

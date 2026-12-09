@@ -118,10 +118,14 @@ def compact_definition(definition, *, edition=None):
     result = copy.deepcopy(definition)
     result["input_schema"] = project(result.get("input_schema", {}))
     result["description"] = BRIEFS.get(result.get("name"), " ".join(result.get("description", "").split())[:160])
+    if result.get("name") == "command_tool":
+        from xuloom.utils.shell import shell_guidance
+        result["description"] = shell_guidance(compact=True) + result["description"]
     if edition == "core" and result.get("name") == "tool_search_tool":
         result["description"] = "Find and activate local search, skills, ordinary subagents and explicit extension tools."
     if result.get("name") in CORE_TOOLS:
         hints = {"argv": "Literal executable/arguments; no shell interpolation.",
+            "command": "Native shell text for pipelines/redirects/globs; use argv or stdin for multiline programs.",
             "action": "start runs a command; write sends stdin; poll/read/write/cancel require command_id.",
             "command_id": "ID returned by start; required for poll/read/write/cancel, never a subagent ID.",
             "wait_ms": "Omit/null: await foreground exit; 0: background; positive: wait capped at 120000ms per response.",

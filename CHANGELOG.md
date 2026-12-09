@@ -4,6 +4,13 @@
 
 ## [未发布]
 
+## [0.2.36] - 2026-12-09
+
+### 命令契约与失败诊断
+- 默认精简工具定义保留当前平台的 Shell 边界：Windows cmd.exe 单行命令、无 POSIX 工具/heredoc，以及多行程序使用已有 argv/UTF-8 stdin 的入口；POSIX 保留原生多行 Shell。Full/Core 共用实际请求投影，不增加全局 Prompt。
+- 失败命令的 stdout 未读完或当前读取 stderr 时，额外附带有界的真实 stdout 末尾，覆盖 `2>&1` 合并输出；保留原始分页、游标与独立 stderr。过长回执归档时保留两路末尾诊断，避免实际异常藏在首屏之后。UTF-8/UTF-16 尾页不从字符中间开始。
+- 新增八项本地回归，覆盖 Full/Core 实际模型请求、真实命令、原生 SDK/SSE、双路大输出、恢复和 Unicode 边界。不增加依赖、默认模型调用或独立持久状态，不自动重跑命令。工具契约改善不保证模型代码正确或科研任务成功。
+
 ## [0.2.35] - 2026-12-09
 
 ### 历史工具压缩保留协议边界
@@ -498,7 +505,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.35...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.36...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -557,3 +564,5 @@
 [0.2.34]: https://github.com/Dheudb/xuloom/compare/v0.2.33...v0.2.34
 
 [0.2.35]: https://github.com/Dheudb/xuloom/compare/v0.2.34...v0.2.35
+
+[0.2.36]: https://github.com/Dheudb/xuloom/compare/v0.2.35...v0.2.36
