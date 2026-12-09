@@ -127,7 +127,7 @@ def compact_definition(definition, *, edition=None):
             "wait_ms": "Omit/null: await foreground exit; 0: background; positive: wait capped at 120000ms per response.",
             "timeout_ms": "Total runtime deadline in ms; omit/null for none. Independent of wait_ms.",
             "stdin": "Exact UTF-8 input.",
-            "pages": "PDF page range, e.g. 1-5.", "limit": "Number of text lines.",
+            "pages": "PDF page range, e.g. 1-5; separate from text offset/limit.", "limit": "Number of text lines, including extracted PDF text.",
             "offset": "Byte cursor." if result["name"] == "command_tool" else "1-based line; negative counts from end.",
             "char_offset": "0-based char cursor; excludes offset/limit.",
             "force": "Re-deliver already-read evidence, including after compaction.",

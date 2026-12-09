@@ -4,6 +4,14 @@
 
 ## [未发布]
 
+## [0.2.34] - 2026-12-09
+
+### PDF 分页、失败回执与 Windows 命令边界
+- 修复 PDF 把文本行号解释为页码的问题：`offset/limit` 统一按提取文本行分页，返回实际行范围与继续游标；`pages` 独立选择 PDF 页码。**兼容说明**：此前依赖 PDF `offset/limit` 页码含义的调用应改用 `pages`。原生 PDF 文档和页面图像仍保留；图像请求不能混入文本行参数。
+- PDF 无效范围、损坏文件、依赖缺失和不支持的输入方式使用结构化失败回执，错误位同时进入模型消息、活动记录与恢复检查点，不再把 `Error loading PDF` 标成成功。归档文本的过大整数 `char_limit` 按 4000 字符边界处理，返回实际游标。
+- Windows 原始 Shell 命令含换行时在启动前拒绝，并明确 `executed=false` 和已有 `argv`/stdin 的修复路径；普通命令、旧 Shell 工具和后台入口共用检查。避免 cmd 只执行部分命令却返回 0；不自动猜测或重写命令，不重放副作用，POSIX 多行 Shell 与 `argv` 中的多行程序不受影响。
+- 没有增加全局 Prompt、依赖、默认模型调用或产品持久状态。新增本地回归覆盖真实 PDF、生产工具回执、重启、命令未执行与多行程序只执行一次。
+
 ## [0.2.33] - 2026-12-09
 
 ### 工具输入与精简契约一致性
@@ -483,7 +491,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.33...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.34...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -538,3 +546,5 @@
 [0.2.32]: https://github.com/Dheudb/xuloom/compare/v0.2.31...v0.2.32
 
 [0.2.33]: https://github.com/Dheudb/xuloom/compare/v0.2.32...v0.2.33
+
+[0.2.34]: https://github.com/Dheudb/xuloom/compare/v0.2.33...v0.2.34

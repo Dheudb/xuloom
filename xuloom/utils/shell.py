@@ -57,6 +57,13 @@ def reject_global_process_kill(command=None, argv=None):
             "Nothing was started. Stop your own job with command_tool action=cancel and its command_id.")
 
 
+def validate_native_shell(command):
+    """cmd /c can silently stop at a newline inside a quoted program."""
+    if os.name == "nt" and command and ("\n" in command or "\r" in command):
+        raise ValueError("Windows cmd command text cannot contain line breaks; no process was started. "
+                         "Use command_tool argv with a multiline argument, or argv=[python, '-'] and exact stdin for Python code.")
+
+
 def shell_guidance():
     if os.name == "nt":
         return ("The actual shell is Windows cmd.exe, NOT Bash or PowerShell. Use cmd syntax; "

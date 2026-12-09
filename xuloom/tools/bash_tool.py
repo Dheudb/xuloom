@@ -1,5 +1,5 @@
 import os
-from xuloom.utils.shell import decode_output, process_options, shell_guidance, terminate_process_tree, reject_global_process_kill
+from xuloom.utils.shell import decode_output, process_options, shell_guidance, terminate_process_tree, reject_global_process_kill, validate_native_shell
 import asyncio
 import re
 from pydantic import BaseModel, Field
@@ -196,6 +196,11 @@ When the user asks you to create a new git commit:
         run_in_background: bool = False,
     ) -> dict:
         reject_global_process_kill(command=command)
+        try:
+            validate_native_shell(command)
+        except ValueError as error:
+            return build_tool_result(ok=False, is_error=True, content=str(error),
+                metadata={"code": "unsupported_multiline_shell", "executed": False})
         task_manager = self.context.get("shell_task_manager")
         cwd = self.context.get("session_cwd")
         sandbox = self.context.get("sandbox_manager")

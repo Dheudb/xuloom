@@ -16,6 +16,8 @@ class ShellTaskManager:
         self.tasks = {}
 
     async def start_task(self, command: str, cwd: Optional[str] = None, owner: Optional[str] = None) -> dict:
+        from xuloom.utils.shell import validate_native_shell
+        validate_native_shell(command)
         reject_global_process_kill(command=command)
         os.makedirs(self.log_dir, exist_ok=True)
         task_id = f"task-{uuid.uuid4().hex[:12]}"

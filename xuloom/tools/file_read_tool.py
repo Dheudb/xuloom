@@ -3,8 +3,10 @@ import base64
 from typing import Union, List, Dict, Any, Literal
 from urllib.parse import urlsplit
 from io import BytesIO
-from pydantic import BaseModel, Field
+from collections import deque
+from pydantic import BaseModel, Field, field_validator
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.context.tool_results import build_tool_result
 
 try:
     from PIL import Image
@@ -20,6 +22,11 @@ class FileReadToolInput(BaseModel):
     pdf_mode: Literal["auto", "text", "image"] = Field("auto", description="PDF: auto uses compatible native document transport or extracted text; image renders selected pages for figures/scans.")
     char_offset: int = Field(None, ge=0, description="Zero-based character offset for paging long text lines or archived tool output. Do not combine with line offset/limit.")
     char_limit: int = Field(3000, ge=1, le=4000, description="Maximum characters for a char_offset page.")
+
+    @field_validator("char_limit", mode="before")
+    @classmethod
+    def bounded_char_page(cls, value):
+        return min(value, 4000) if type(value) is int else value
 
 class FileReadTool(BaseAgenticTool):
     workspace_paths = {"file_path": False}
@@ -79,13 +86,13 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
                 start = int(match[1])
                 end = int(match[2]) if match[2] else total if "-" in pages else start
             else:
-                start = offset if offset is not None else 1
-                if start < 0: start = total + start + 1
-                end = start + limit - 1 if limit is not None else total
+                start, end = 1, total
             if not 1 <= start <= end <= total:
                 raise ValueError(f"PDF page range must be within 1..{total}")
             heading = f"PDF: {path}\nPages: {start} to {end} of {total}\n"
             if mode == "image":
+                if offset is not None or limit is not None:
+                    raise ValueError("Image delivery uses pages, not text offset/limit")
                 from xuloom.core.model_inputs import validate_media
                 validate_media([{"type":"image"}], self._inputs())
                 if end-start+1 > 10: raise ValueError("Render at most 10 pages per image request")
@@ -97,20 +104,47 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
                     result.extend([{"type":"text", "text":f"Page {number+1}"},
                         {"type":"image", "source":{"type":"base64", "media_type":"image/png", "data":base64.b64encode(png).decode()}}])
                 return result
-            if mode == "auto" and self._is_native_anthropic():
+            if mode == "auto" and offset is None and limit is None and self._is_native_anthropic():
                 with pymupdf.open() as selected:
                     selected.insert_pdf(doc, from_page=start-1, to_page=end-1)
                     data = base64.b64encode(selected.tobytes()).decode()
                 return [{"type":"text", "text":heading}, {"type":"document", "source":{"type":"base64", "media_type":"application/pdf", "data":data}}]
             output = heading + "Text extraction only; figures/layout are not delivered. Use pdf_mode=image for selected pages.\n"
-            for number in range(start-1,end):
-                text = doc[number].get_text("text")
-                if not text.strip(): text = "[No extractable text: this page has not been read. Use pdf_mode=image with a vision-capable model.]"
-                segment = f"--- Page {number+1} ---\n{text}\n"
-                if len(output) + len(segment) > 120000:
-                    return output + f"[Truncated before page {number+1}; remaining pages were not delivered. Read a smaller page range or pdf_mode=image.]"
-                output += segment
-            return output
+            if offset == 0 or limit is not None and limit < 1:
+                raise ValueError("Text offset is 1-based (or negative from end); limit must be positive")
+
+            def lines():
+                for number in range(start-1,end):
+                    yield f"--- Page {number+1} ---"
+                    text = doc[number].get_text("text")
+                    yield from (text.splitlines() if text.strip() else [
+                        "[No extractable text: this page has not been read. Use pdf_mode=image with a vision-capable model.]"])
+
+            numbered = enumerate(lines(), 1)
+            first = offset if offset is not None else 1
+            if first < 0:
+                tail = deque(numbered, maxlen=-first)
+                first = tail[0][0] if tail else 1
+                numbered = iter(tail)
+            maximum = limit if limit is not None else 2000
+            selected = []
+            size = len(output)
+            next_offset = None
+            for number, line in numbered:
+                if number < first:
+                    continue
+                segment = f"{number}: {line}\n"
+                if len(selected) >= maximum or size + len(segment) > 120000:
+                    if not selected:
+                        raise ValueError("Extracted line exceeds inline limit; use a smaller pages selection or pdf_mode=image")
+                    next_offset = number
+                    break
+                selected.append(segment)
+                size += len(segment)
+            last = first + len(selected) - 1
+            scope = f"Lines: {first} to {last} of extracted PDF text\n" if selected else "No text lines at this offset.\n"
+            cursor = f"[More PDF text: next offset={next_offset}]" if next_offset else "[End of PDF text]"
+            return output + scope + "".join(selected) + cursor
 
     async def execute(self, file_path: str, offset: int = None, limit: int = None, pages: str = None, char_offset: int = None, char_limit: int = 3000, force: bool = False, pdf_mode: str = "auto", **kwargs) -> Union[str, List[Dict[str, Any]]]:
         abs_path = os.path.abspath(file_path)
@@ -195,12 +229,13 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
                             "page_heading": heading, "full_document_read_confirmed": False})
                 return result
             except Exception as error:
-                return f"Error loading PDF: {error}"
+                return build_tool_result(ok=False, is_error=True, content=f"Error loading PDF: {error}",
+                    metadata={"path": abs_path, "kind": "pdf", "operation": "read", "code": "pdf_read_error"})
 
         # 3. Text fallback
         try:
             if char_offset is not None:
-                from xuloom.context.tool_results import build_tool_result
+                char_limit = FileReadToolInput.bounded_char_page(char_limit)
                 if char_offset < 0 or not 1 <= char_limit <= 4000 or offset is not None or limit is not None:
                     return build_tool_result(ok=False, is_error=True, content="Use char_offset >= 0 and char_limit from 1 to 4000 without line offset/limit.")
                 with open(abs_path, "r", encoding="utf-8", newline="") as file:

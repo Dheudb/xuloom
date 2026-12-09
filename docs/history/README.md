@@ -2,6 +2,8 @@
 
 这里的数字、测试环境和结论只对应各自日期/提交/构建；不能用作当前版本的通过保证。旧文件保留原链接，当前能力与实际构建记录从[当前能力表](../current-capabilities.md)进入。
 
+- [PDF 分页与 Windows 命令边界（2026-12-09）](pdf-shell-boundaries-2026-12-09.md)
+
 - [工具输入契约与轨迹回放（2026-12-09）](tool-input-contracts-2026-12-09.md)
 
 - [空结束自动恢复验收（2026-12-09）](empty-response-recovery-2026-12-09.md)

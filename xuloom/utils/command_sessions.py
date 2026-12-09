@@ -8,7 +8,7 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
-from xuloom.utils.shell import output_encoding, reject_global_process_kill
+from xuloom.utils.shell import output_encoding, reject_global_process_kill, validate_native_shell
 
 
 class CommandStartError(OSError):
@@ -49,6 +49,10 @@ class CommandSessions:
         if timeout_ms is not None and (isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or timeout_ms <= 0):
             raise ValueError("timeout_ms must be a positive integer or null")
         reject_global_process_kill(command=command, argv=argv)
+        try:
+            validate_native_shell(command)
+        except ValueError as error:
+            raise CommandStartError("unsupported_multiline_shell", str(error)) from error
         if not Path(cwd).is_dir():
             raise CommandStartError("working_directory_unavailable", "The requested working directory is not an accessible directory.")
         self.root.mkdir(parents=True, exist_ok=True)
