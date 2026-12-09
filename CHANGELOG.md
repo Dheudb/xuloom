@@ -4,6 +4,13 @@
 
 ## [未发布]
 
+## [0.2.35] - 2026-12-09
+
+### 历史工具压缩保留协议边界
+- 修复累计历史投影将旧工具调用和结果改成普通正文的问题。旧调用的名称、ID、参数保持原样，结果仍保持配对的 `tool_result` 和错误位，仅压缩结果内容及已完整归档的普通推理；最近两批、原始会话及签名状态继续保留。保留调用参数会比旧投影使用更多输入，累计字符预算继续是软目标。
+- 模型仿造框架归档格式、引用未发生的工具调用时，不再直接接受为正常结束；通过现有工具协议纠错要求真实调用，不解析归档文字来执行工具，不重放已有操作。普通回答、代码/引用示例和真实历史回执引用保持可用；没有写死科研任务或报告路径，也不能据此保证非空回答完成了用户任务。
+- 新增生产循环和原生 OpenAI SDK/SSE 的本地回归，覆盖真实写入、用量计费、停止、错误位与原始历史保留。没有增加依赖、默认 Prompt、监督模型或持久状态；仅异常纠错会增加模型请求。
+
 ## [0.2.34] - 2026-12-09
 
 ### PDF 分页、失败回执与 Windows 命令边界
@@ -491,7 +498,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.34...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.35...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -548,3 +555,5 @@
 [0.2.33]: https://github.com/Dheudb/xuloom/compare/v0.2.32...v0.2.33
 
 [0.2.34]: https://github.com/Dheudb/xuloom/compare/v0.2.33...v0.2.34
+
+[0.2.35]: https://github.com/Dheudb/xuloom/compare/v0.2.34...v0.2.35

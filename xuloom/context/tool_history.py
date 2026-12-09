@@ -3,7 +3,32 @@ import copy
 import hashlib
 import json
 import logging
-from pathlib import Path
+import re
+
+
+def validate_completion(text, messages):
+    """Reject fabricated host receipts, never interpret them as executable calls."""
+    pattern = (r'\[(?:Historical tool exchange|Archived tool receipt) ([\w-]+): ([^;\r\n]+); '
+               r'result_error=(?:True|False); original arguments/result: [^\r\n]*?'
+               r'tool-history-[a-f0-9]+\.json\. '
+               r'This is a saved receipt, not verification of the current filesystem state\.')
+    known = {b.get('id') for m in messages if m.get('role') == 'assistant'
+             for b in (m.get('content') or []) if isinstance(b, dict) and b.get('type') == 'tool_use'}
+    for match in re.finditer(pattern, text):
+        prefix = text[:match.start()]
+        line = prefix.rsplit('\n', 1)[-1]
+        if (prefix.count('```') % 2 or prefix.count('~~~') % 2 or
+                line.count('`') % 2 or line.lstrip().startswith('>')):
+            continue  # Quoted documentation/examples are ordinary answers.
+        quoted_by_user = any(match[0] in (m['content'] if isinstance(m.get('content'), str) else
+            '\n'.join(b.get('text', '') for b in (m.get('content') or []) if isinstance(b, dict) and b.get('type') == 'text'))
+            for m in messages if m.get('role') == 'user' and not m.get('_is_tool_result'))
+        if match[1] not in known and not quoted_by_user:
+            from xuloom.protocols.dsml import ToolProtocolError
+            raise ToolProtocolError(
+                'A fabricated historical tool receipt is not an executed tool call. '
+                'The referenced call was not executed; use a native tool call for new work.',
+                code='fabricated_tool_receipt', raw_text=text, tool_name=match[2])
 
 
 def project(manager, messages, budget, *, persist=True):
@@ -56,7 +81,7 @@ def project(manager, messages, budget, *, persist=True):
     prior = {entry.get('tool_use_id') for entry in manager.registry.values()
              if (entry.get('metadata') or {}).get('format') == 'tool_exchange_json'}
     remaining = sum(p['size'] for p in pairs)
-    changed_batches = set()
+    changed_calls = set()
     for pair in sorted(pairs, key=lambda p: p['call']):
         if pair['call'][0] in recent:
             continue
@@ -65,20 +90,21 @@ def project(manager, messages, budget, *, persist=True):
         replacement = _archive(manager, pair, persist=persist)
         if replacement is None:
             continue  # never discard data without a complete, verified archive
-        call_note, result_note = replacement
-        saved = pair['size'] - len(call_note) - len(result_note)
+        mi, bi = pair['call']; rmi, rbi = pair['result']
+        saved = len(projected[rmi]['content'][rbi]['content']) - len(replacement)
         if saved <= 0:
             continue
-        mi, bi = pair['call']; rmi, rbi = pair['result']
-        projected[mi]['content'][bi] = {'type': 'text', 'text': call_note}
-        projected[rmi]['content'][rbi] = {'type': 'text', 'text': result_note}
+        # Keep the real call and its paired result envelope on the wire. Turning
+        # calls into assistant prose teaches the model to imitate fake receipts.
+        projected[rmi]['content'][rbi]['content'] = replacement
         remaining -= saved
-        changed_batches.add(mi)
+        changed_calls.add(pair['id'])
     # Plain provider reasoning belongs to the archived batch, not to a fabricated
-    # tool call. Keep it while any original call remains; opaque signatures never enter here.
-    for mi in changed_batches:
+    # tool call. Remove it only when that entire batch was archived successfully.
+    for mi in {p['call'][0] for p in pairs if p['id'] in changed_calls}:
         message = projected[mi]
-        if not any(isinstance(b, dict) and b.get('type') == 'tool_use' for b in message['content']):
+        if all(b.get('id') in changed_calls for b in message['content']
+               if isinstance(b, dict) and b.get('type') == 'tool_use'):
             message.pop('_openai_reasoning', None)
     # Reuse prior per-message spill decisions without mutating original messages.
     for message in projected:
@@ -93,21 +119,21 @@ def project(manager, messages, budget, *, persist=True):
 
 
 def _archive(manager, pair, *, persist):
+    from xuloom.core.storage import IOPath
     text = pair['text']
     digest = hashlib.sha256(text.encode('utf8')).hexdigest()
-    path = Path(manager.get_session_dir()) / ('tool-history-' + digest + '.json')
+    path = IOPath(manager.get_session_dir()) / ('tool-history-' + digest + '.json')
     call, result = pair['payload']['tool_use'], pair['payload']['tool_result']
     inputs = call.get('input')
     targets = {key: value for key, value in (inputs if isinstance(inputs, dict) else {}).items()
                if key in {'file_path', 'path', 'cwd', 'command_id', 'action'} and isinstance(value, str) and len(value) <= 256}
-    note = (f"[Historical tool exchange {pair['id']}: {call.get('name', '')}; "
+    note = (f"[Archived tool receipt {pair['id']}: {call.get('name', '')}; "
             f"result_error={bool(result.get('is_error'))}; original arguments/result: {path}. "
             "This is a saved receipt, not verification of the current filesystem state.")
     if targets:
         note += ' Targets: ' + json.dumps(targets, ensure_ascii=False)
     note += ']'
-    result_note = f"[Historical result {pair['id']} is retained in the referenced tool exchange archive.]"
-    if len(text) <= len(note) + len(result_note):
+    if len(result['content']) <= len(note):
         return None  # Do not create archives that cannot reduce the request.
     try:
         if path.is_file():
@@ -126,4 +152,4 @@ def _archive(manager, pair, *, persist):
     except (OSError, ValueError) as error:
         logging.getLogger('xuloom.context').warning('Keeping tool history inline: %s', type(error).__name__)
         return None
-    return note, result_note
+    return note

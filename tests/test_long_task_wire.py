@@ -130,8 +130,17 @@ class LongTaskWireTests(AdapterFixture):
         calls = {call['id'] for m in messages for call in m.get('tool_calls', [])}
         results = {m['tool_call_id'] for m in messages if m['role'] == 'tool'}
         self.assertEqual(calls, results)
-        self.assertEqual(calls, {'history-6', 'history-7'})
-        self.assertIn('Historical tool exchange history-0', json.dumps(messages))
+        self.assertEqual(calls, {f'history-{i}' for i in range(8)})
+        for message in messages:
+            for call in message.get('tool_calls', []):
+                self.assertEqual(json.loads(call['function']['arguments']), {'file_path': 'fixture.txt', 'note': 'a'*3500})
+            if message['role'] == 'tool':
+                if message['tool_call_id'] in {'history-6', 'history-7'}:
+                    self.assertEqual(message['content'], 'b'*4000)
+                else:
+                    self.assertIn('Archived tool receipt '+message['tool_call_id'], message['content'])
+            elif message.get('content'):
+                self.assertNotIn('Archived tool receipt', str(message['content']))
 
     async def test_reasoning_only_stop_recovers_on_the_native_wire_without_replaying_tools(self):
         reasoning = 'UNFINISHED_PROVIDER_REASONING_' + 'r'*5059

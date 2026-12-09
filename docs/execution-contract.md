@@ -85,6 +85,8 @@ Ordinary model calls accept only a unique exposed tool-name variant differing by
 
 Historical projection and its recovery guarantees are described in [memory and compaction](memory-and-compaction.md). Full transcripts remain the source for forensic inspection; model-visible old receipts are references to evidence, not fresh execution.
 
+History projection preserves real tool-call IDs, names and arguments, plus paired result envelopes/error flags. It never replaces an assistant tool call with receipt prose. If a text-only completion fabricates the host archive format for a call absent from the transcript, existing protocol repair rejects that completion and asks for a real native call. The fabricated text is retained as protocol-error evidence; it is never decoded into executable arguments or a replay. Quoted examples, user-supplied literals and references to genuine history remain ordinary text. This narrow protocol check does not establish domain delivery; explicit acceptance still uses existing Stop hooks/workflows.
+
 ## Empty-end recovery
 
 A normal provider stop without visible text or a tool call is not completion. The engine checkpoints the original empty response and its private reasoning state, adds a short host continuation observation, and asks for the next step in the same task. Completed tool receipts stay in history and are not replayed. Recovery uses existing messages/transitions and `model_retry` events; it adds no default system-prompt paragraph or separate recovery store.

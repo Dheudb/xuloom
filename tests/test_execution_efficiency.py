@@ -155,7 +155,13 @@ class EfficiencyTests(AdapterFixture):
             self.assertTrue(result.ok)
             wire = json.dumps(self.adapter.requests[-1].messages, ensure_ascii=False)
             raw = json.dumps(engine.messages, ensure_ascii=False)
-            self.assertLess(len(wire), len(raw)*.65)
+            # Calls retain exact arguments: only old results/plain reasoning may
+            # shrink. Correct protocol boundaries take precedence over the ratio.
+            self.assertLess(len(wire), len(raw)*.8)
+            self.assertEqual([b for m in self.adapter.requests[-1].messages for b in m.get('content', [])
+                if isinstance(b, dict) and b.get('type') == 'tool_use'],
+                [b for m in engine.messages for b in m.get('content', [])
+                if isinstance(b, dict) and b.get('type') == 'tool_use'])
             self.assertIn('Keep units kg; do not publish.', wire)
             self.assertIn(payload+'7', wire)  # current evidence remains complete
             self.assertEqual(evidence.calls, 8)

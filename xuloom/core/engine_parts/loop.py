@@ -718,6 +718,12 @@ class TurnLoopMixin(EngineState):
         # Normal completion without Tool calls => Return final answer
         texts = [b.get("text", "") for b in content_as_dicts if isinstance(b, dict) and b.get("type") == "text"]
         final_answer = "\n".join(texts)
+        from xuloom.context.tool_history import validate_completion
+        try:
+            validate_completion(final_answer, self.messages)
+        except ValueError:
+            assistant_message["_stop_reason"] = "protocol_error"
+            raise
         if await self._collect_subagents_before_final(turn=turn_count, event_callback=event_callback):
             assistant_message["_stop_reason"] = "awaiting_subagents"
             self.persist_session_state()
