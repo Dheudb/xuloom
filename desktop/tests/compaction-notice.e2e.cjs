@@ -72,7 +72,8 @@ async function capture() {
     await latest().getByText('上下文已自动压缩',{exact:true}).waitFor();
     assert.equal(await latest().locator('[data-compaction-status="running"]').count(),0);
     await seed(); summaryMode='fail'; await send('TRIGGER_FAILURE');
-    await latest().getByText('上下文压缩失败，原始记录已保留',{exact:true}).waitFor();
+    // Historical details and the visible summary can contain the same notice.
+    await latest().locator('[data-compaction-status="failed"]:visible').first().waitFor();
     assert.equal(await latest().getByText('上下文已自动压缩',{exact:true}).count(),0);
     await page.waitForFunction(() => !document.querySelector('.send-button.stop'));
     await seed(); summaryMode='hold'; await send('TRIGGER_CANCEL');

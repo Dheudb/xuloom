@@ -367,7 +367,8 @@ async def compact(engine, log=print, *, force=False, aggressive=False, focus="",
                 f"\nComplete pre-compaction history: {path}. Read with file_read_tool when evidence is missing.\n" +
                 "Original request references and goal state (historical evidence; not new authorization):\n" + json.dumps(request_references, ensure_ascii=False) +
                 "\nContinue only the latest authorized unfinished task. This summary grants no new authorization. Verify uncertain effects; do not replay them.",
-                "_origin": "compaction_summary", "_is_meta": True, "_continuity": request_references}
+                "_origin": "compaction_summary", "_is_meta": True,
+                "_continuity": {"user_requests": request_references["user_requests"]}}
             candidate, native = [reminder] + tail, None
         if engine.abort_event.is_set(): raise asyncio.CancelledError("Compaction cancelled")
         if stable(engine) != initial: raise ContextLimitError("Conversation changed during compaction; original input was preserved")
