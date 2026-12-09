@@ -719,6 +719,14 @@ class TurnLoopMixin(EngineState):
         if completion.pending:
             return await self._guard_workflow_completion(completion, assistant_message, loop_state, turn_count, event_callback)
 
+        if not final_answer.strip():
+            # A provider's empty end_turn is not a delivered answer. Preserve
+            # all receipts for an explicit continuation; never replay tools or
+            # infer domain success from the model's stop marker.
+            assistant_message["_stop_reason"] = "empty_response"
+            await self._record_loop_transition("empty_response", turn=turn_count, event_callback=event_callback)
+            return finish_run(self, "模型返回空回复，任务未确认完成；已有操作和结果保留，可继续当前会话。", "empty_response")
+
         # Plan mode guard: model ended with text-only output while plan mode
         # is active. It should have called exit_plan_mode or ask_user_question_tool.
         if (

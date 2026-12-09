@@ -1,6 +1,7 @@
 """The engine's single authorized tool-execution path, shared by streaming and batch calls."""
 import asyncio
 import copy
+import difflib
 import hashlib
 import json
 import os
@@ -180,8 +181,10 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
             metadata={"executed": False, "code": "literal_action_changed"}))
     elif tool_name not in self.available_tools and not self.tool_context.get("review_scope"):
         input_error = True
+        suggestions = difflib.get_close_matches(tool_name, sorted(self._get_effective_tools()), n=3, cutoff=0.65)
+        hint = (" Available matching names: " + ", ".join(suggestions) + ".") if suggestions else ""
         res_text = serialize_tool_result(build_tool_result(ok=False,
-            content=f"Tool '{tool_name}' is unavailable. This call was not executed. Use a currently declared tool or discover it with search_tool.",
+            content=f"Tool '{tool_name}' is unavailable. This call was not executed.{hint} Use a declared tool or tool_search_tool.",
             metadata={"code": "unavailable_tool", "executed": False}, is_error=True))
     elif before_tool_decision.behavior == "reject":
         res_text = serialize_tool_result(
@@ -326,7 +329,7 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
                         if len(raw_result) > 5000:
                             # The full control receipt stays in the normal archive;
                             # its error must not disappear behind the head preview.
-                            metadata = {key: command_receipt[key] for key in ("id", "status", "exit_code", "executed") if key in command_receipt}
+                            metadata = {key: command_receipt[key] for key in ("id", "status", "exit_code", "executed", "shell_syntax_hint") if key in command_receipt}
                             diagnostic = (command_receipt.get("stderr") or {}).get("text") or (command_receipt.get("error") or {}).get("message") or command_receipt.get("output_error")
                             if not diagnostic and command_failed:
                                 diagnostic = (command_receipt.get("output") or {}).get("text")

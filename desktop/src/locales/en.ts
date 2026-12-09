@@ -1465,6 +1465,8 @@ export const english: Record<string, string> = {
   "等待模型首个有效响应超过": "No initial model response after",
   "秒，已停止等待。可以稍后重试或切换模型。": "seconds. Try again later or switch models.",
   "查看活动和已有回执；确认当前状态后再继续。": "Check the activity and saved results before continuing.",
+  "模型返回空回复，任务未确认完成；已有操作和结果保留，可继续当前会话。": "The model returned an empty response; completion is unconfirmed. Existing actions and results are saved. Continue in this conversation.",
+  "模型未给出有效回复；核对已有结果后继续当前会话，不必重做已完成操作。": "The model gave no usable reply. Check saved results and continue in this conversation without repeating completed actions.",
   "模型正在思考": "Model is thinking",
   "模型正在输出": "Model is writing",
   "正在结束接收": "Finishing",

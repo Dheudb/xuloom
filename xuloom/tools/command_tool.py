@@ -9,19 +9,20 @@ from xuloom.tools.base import BaseAgenticTool
 from xuloom.utils.command_sessions import CommandStartError, CommandInputDeliveryError
 
 MAX_WAIT_MS = 120000
+DEFAULT_WAIT_MS = 10000
 
 
 class CommandInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: str = Field("start", pattern="^(start|poll|write|read|cancel|list|capabilities)$")
-    argv: Optional[List[str]] = Field(None, description="Preferred: executable and arguments, without shell interpolation")
-    command: Optional[str] = Field(None, description="Alternative shell command")
+    command: Optional[str] = Field(None, description="Preferred for ordinary shell commands, including pipes, redirects and globs")
+    argv: Optional[List[str]] = Field(None, description="Literal executable/argument array; no shell interpolation")
     cwd: Optional[str] = Field(None, description="Defaults to this conversation's working directory")
     command_id: Optional[str] = Field(None, description="ID returned by command_tool.start; not a subagent ID")
     stdin: Optional[str] = Field(None, max_length=1000000, description="Exact UTF-8 text; no shell quoting required")
     keep_stdin_open: bool = False
     eof: bool = False
-    wait_ms: int = Field(1000, ge=0, le=MAX_WAIT_MS,
+    wait_ms: int = Field(DEFAULT_WAIT_MS, ge=0, le=MAX_WAIT_MS,
         description="Maximum time to wait for this response, in milliseconds (0–120000 / 120 seconds). Returns earlier when the command finishes; separate from timeout_ms.")
     timeout_ms: Optional[int] = Field(None, ge=1, strict=True, description="Optional total runtime deadline in milliseconds; omit or null for no timeout")
     stream: str = Field("stdout", pattern="^(stdout|stderr)$")
@@ -33,7 +34,10 @@ class CommandInput(BaseModel):
     def serialized_argv(cls, value):
         if isinstance(value, str):
             try:
-                decoded = json.loads(value)
+                # Some providers put literal newlines inside the serialized
+                # array's quoted program. Accept those control characters,
+                # without evaluating code or guessing shell/argument syntax.
+                decoded = json.loads(value, strict=False)
             except ValueError:
                 return value
             if isinstance(decoded, list) and decoded and all(isinstance(item, str) for item in decoded):
@@ -70,15 +74,15 @@ class CommandTool(BaseAgenticTool):
         return self.is_read_only_call(action=action)
 
     def prompt(self):
-        return (shell_guidance() + "Use command_tool for structured control JSON and UTF-8 stdin instead of shell pipes, temporary wrappers or quoting large text. "
-                "start with argv and optional stdin; stdin closes by default. For interactive pipe programs set keep_stdin_open=true, "
-                "then write exact stdin and eof=true when finished. poll never kills a live command. "
-                "wait_ms accepts 0..120000 milliseconds (up to 120 seconds) and returns early on completion; timeout_ms is optional; omitted/null means no runtime deadline. "
-                "read stdout/stderr separately using next_offset until eof=true; require status=completed and exit_code=0 before treating control JSON as a successful response. Never interpret partial JSON. "
-                "capabilities declares actual support; tty-only programs are unsupported. Command IDs belong to the creating agent.")
+        return (shell_guidance() + "Use command for shell pipelines, redirects and globs; argv passes literal arguments. "
+                "stdin sends exact UTF-8 and closes by default; keep_stdin_open=true enables later write/eof. "
+                "wait_ms defaults to 10000, returns early on exit and accepts 0..120000; omitted/null timeout_ms means no runtime deadline. "
+                "If running, poll the same command_id; never restart a command just to wait. "
+                "Read stdout/stderr with next_offset until eof=true; require completed and exit_code=0 before parsing control JSON. "
+                "capabilities reports platform support; command IDs belong to their agent; no PTYs.")
 
     async def execute(self, action="start", argv=None, command=None, cwd=None, command_id=None, stdin=None,
-                      keep_stdin_open=False, eof=False, wait_ms=1000, timeout_ms=None,
+                      keep_stdin_open=False, eof=False, wait_ms=DEFAULT_WAIT_MS, timeout_ms=None,
                       stream="stdout", offset=0, max_bytes=4000):
         manager = self.context["command_sessions"]
         owner = self.context["agent_id"]

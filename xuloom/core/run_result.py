@@ -15,6 +15,7 @@ def failure_help(reason, diagnostic=None):
     rows = {
         "not_configured": ("configuration", "请在设置中填写模型连接，再继续当前会话。", "settings"),
         "api_error": ("model_service", "检查模型、接口协议、Key、代理及服务额度；已有记录保留。", "settings"),
+        "empty_response": ("model_service", "模型未给出有效回复；核对已有结果后继续当前会话，不必重做已完成操作。", "activity"),
         "plan_incomplete": ("blocked", "计划尚未完成；查看已有内容后继续规划。", "activity"),
         "stop_hook_blocked": ("blocked", "结束检查未通过；查看 Hook 反馈，处理后继续。", "activity"),
         "structured_output_error": ("tool_input", "输出格式未通过校验；查看已保存回复，调整格式要求后再继续。", "activity"),

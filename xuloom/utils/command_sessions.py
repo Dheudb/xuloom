@@ -252,6 +252,18 @@ class CommandSessions:
                  if (self.root / (identity + "." + name)).exists() else 0 for name in ("stdout", "stderr")}
         snapshot["streams"] = {name: {"total_bytes": size} for name, size in sizes.items()}
         snapshot["output"] = self.read(identity, owner, stream, offset, max_bytes)
+        argv = snapshot.get("argv") or []
+        arguments = [arg for index, arg in enumerate(argv[1:], 1)
+                     if argv[index - 1] not in {"-c", "/c", "/C", "-Command", "-EncodedCommand"}]
+        if snapshot.get("status") == "failed" and any(
+            arg in {"|", "||", "&&", ";", ">", ">>", "<", "2>&1", "2>"}
+            or (not any(char.isspace() for char in arg) and ("*" in arg or "?" in arg)) for arg in arguments
+        ):
+            snapshot["shell_syntax_hint"] = (
+                "argv passed every argument literally; pipes, redirects and globs were not expanded. "
+                "If shell syntax was intended, use command with the complete shell text. "
+                "This process already ran: inspect its result before retrying."
+            )
         if stream != "stderr" and sizes["stderr"]:
             # Keep control JSON on stdout intact. A bounded tail exposes the
             # actual exception instead of requiring another diagnostic call.

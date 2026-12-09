@@ -4,7 +4,7 @@ import copy
 CORE_TOOLS = frozenset({"command_tool", "file_read_tool", "file_edit_tool", "file_write_tool", "tool_search_tool"})
 DEFAULT_TOOLS = CORE_TOOLS | {"ask_user_question_tool", "grep_tool", "glob_tool"}
 BRIEFS = {
-    "command_tool": "Start/poll workspace commands. Prefer argv/stdin; page stdout/stderr to eof and require completed + exit_code=0. Never parse partial JSON.",
+    "command_tool": "Run shell command text; argv is literal. Waits 10s by default; poll the same ID if running. Require completed + exit_code=0.",
     "file_read_tool": "Read files/images/PDFs. Text defaults to 2000 lines; follow returned pagination cursors.",
     "file_edit_tool": "Replace unique text in an already-read file.",
     "file_write_tool": "Create or overwrite a file; preserve existing work.",

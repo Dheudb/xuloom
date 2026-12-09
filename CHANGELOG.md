@@ -4,6 +4,14 @@
 
 ## [未发布]
 
+## [0.2.30] - 2026-12-09
+
+### 命令入口与空回复结束
+- 普通命令优先使用已有 `command` 字段运行 Shell 文本；`argv` 保持字面参数语义，兼容数组字符串中未转义的换行，不自动猜测或执行 Shell。失败回执对管道、重定向及通配符混用给出就地诊断，大回执归档后仍可见。
+- 单次命令等待默认从 1 秒调整为 10 秒，进程提前结束立即返回；显式 `wait_ms=0`、取消、分页和无默认总时限保持可用。未知工具名只提示当前可用的相近名称，不自动改名执行。
+- 无正文、无工具调用的空结束返回 `empty_response` 失败回执，保留已执行操作、原始任务及历史；重新加载后可继续，不自动重放工具或发起额外模型请求。CLI、桌面、普通子代理共享引擎路径；不将非空回复视为科研验收保证，不写死基准产物规则。
+- 用真实失败形状补充引擎级本地回归；无新增依赖、默认模型请求或持久状态，原有工具说明缩短。
+
 ## [0.2.29] - 2026-12-09
 
 ### 大回执仍保留失败诊断
@@ -445,7 +453,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.29...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.30...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -493,3 +501,4 @@
 [0.2.28]: https://github.com/Dheudb/xuloom/compare/v0.2.27...v0.2.28
 
 [0.2.29]: https://github.com/Dheudb/xuloom/compare/v0.2.28...v0.2.29
+[0.2.30]: https://github.com/Dheudb/xuloom/compare/v0.2.29...v0.2.30
