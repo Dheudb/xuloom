@@ -119,9 +119,13 @@ async function main() {
         return original.call(this, method, params);
       };
     });
+    // Session preview access binds request at construction. Inject before a new
+    // transport is constructed, so the simulated failure reaches the live path.
+    await page.locator(".new-task").click(); await page.waitForFunction(() => !document.querySelector(".new-task").disabled);
+    const failureId = await activeId(); assert.equal(await mode().inputValue(), "ask");
     await mode().selectOption("full");
     await page.getByRole("alert").filter({ hasText: "当前会话引擎已停止" }).waitFor();
-    await row(secondId).locator(".session-select").click(); await page.waitForFunction(() => !document.querySelector(".new-task").disabled);
+    await row(failureId).locator(".session-select").click(); await page.waitForFunction(() => !document.querySelector(".new-task").disabled);
     assert.equal(await mode().inputValue(), "ask");
     await send("PERM_WRITE:after-failure.txt"); await page.getByRole("button", { name: "允许一次", exact: true }).waitFor();
     assert(!fs.existsSync(path.join(project, "after-failure.txt")));

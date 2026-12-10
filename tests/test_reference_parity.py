@@ -7,7 +7,8 @@ import tempfile
 import sys
 import hashlib
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import httpx
 from xuloom.agents.agent_tool import AgentTool
@@ -189,16 +190,44 @@ class ParityTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 if child.returncode is None: child.kill(); await child.wait()
 
-    async def test_exited_parent_with_inherited_pipes_has_bounded_drain(self):
+    async def test_exited_parent_with_inherited_pipes_waits_for_owned_child(self):
         with tempfile.TemporaryDirectory() as directory:
             manager = CommandSessions(Path(directory) / "logs"); manager.OUTPUT_DRAIN_TIMEOUT = .05
-            code = "import subprocess,sys; subprocess.Popen([sys.executable,'-c','import time;time.sleep(.8)'], cwd=sys.prefix); print('parent done',flush=True)"
+            child = "import time;time.sleep(.4);print('child done',flush=True)"
+            code = "import subprocess,sys;subprocess.Popen([sys.executable,'-c',"+repr(child)+"]);print('parent done',flush=True)"
             try:
-                identity = await manager.start(argv=[sys.executable, "-c", code], cwd=directory, owner="test", timeout_ms=5000)
-                result = await asyncio.wait_for(manager.poll(identity, "test", 1000), 2)
-                self.assertEqual(result["status"], "output_incomplete")
-                self.assertFalse(result["output_complete"])
+                # A Windows venv redirector has its own lifetime policy. Use the
+                # actual interpreter to exercise our Job/group ownership directly.
+                executable = getattr(sys, '_base_executable', sys.executable)
+                identity = await manager.start(argv=[executable, "-c", code], cwd=directory, owner="test", timeout_ms=5000)
+                result = await manager.poll(identity, "test", 30)
+                self.assertEqual(result["status"], "running")
+                result = await asyncio.wait_for(manager.poll(identity, "test", 2000), 3)
+                self.assertEqual(result["status"], "completed")
                 self.assertEqual(result["exit_code"], 0)
+                output = manager.read(identity, "test")["text"]
+                self.assertIn("parent done", output)
+                self.assertIn("child done", output)
+                self.assertFalse(manager.has_active())
             finally:
                 await manager.close()
-                await asyncio.sleep(1)
+
+    async def test_exited_tree_with_an_unclosed_external_pipe_has_bounded_drain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = CommandSessions(Path(directory) / "logs"); manager.OUTPUT_DRAIN_TIMEOUT = .05
+            output, errors = asyncio.StreamReader(), asyncio.StreamReader()
+            output.feed_data(b'complete parent output'); errors.feed_eof()
+            # An external inherited pipe can outlive every process we own. It
+            # must produce explicit incomplete output rather than hang forever.
+            process = SimpleNamespace(returncode=0, stdout=output, stderr=errors,
+                stdin=SimpleNamespace(close=Mock()), _transport=SimpleNamespace(close=Mock()))
+            try:
+                with patch('xuloom.utils.command_sessions.spawn_owned', return_value=process):
+                    identity = await manager.start(argv=['fixture'], cwd=directory, owner='test')
+                result = await asyncio.wait_for(manager.poll(identity, 'test', None), 1)
+                self.assertEqual(result['status'], 'output_incomplete')
+                self.assertFalse(result['output_complete'])
+                process._transport.close.assert_called_once()
+                self.assertIn('complete parent output', manager.read(identity, 'test')['text'])
+            finally:
+                await manager.close()
