@@ -89,12 +89,22 @@ async def spawn_owned(*, argv=None, command=None, **options):
         process._xuloom_group = process.pid
         return process
     executable = str(argv[0])
+    argv = list(argv)
     if os.path.dirname(executable):
         target = Path(options.get('cwd') or os.getcwd()) / executable
         if not target.is_file():
             raise FileNotFoundError(2, 'Executable not found', executable)
-    elif not shutil.which(executable, path=(options.get('env') or os.environ).get('PATH')):
-        raise FileNotFoundError(2, 'Executable not found', executable)
+        argv[0] = str(target.resolve())
+    else:
+        # Windows also searches the application and working directories. Desktop
+        # users need no global Python/PATH installation to run bundled python.exe.
+        system = Path(os.environ.get('SystemRoot', r'C:\Windows'))
+        search = os.pathsep.join([str(Path(sys.executable).parent), str(options.get('cwd') or os.getcwd()),
+                                 str(system/'System32'), str(system), (options.get('env') or os.environ).get('PATH', '')])
+        resolved = shutil.which(executable, path=search)
+        if not resolved:
+            raise FileNotFoundError(2, 'Executable not found', executable)
+        argv[0] = resolved
     job = WindowsJob()
     ready = job.api.CreateEventW(None, True, False, job.name+'-ready')
     if not ready:

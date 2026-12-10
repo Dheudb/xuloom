@@ -184,6 +184,17 @@ class ProcessConsistencyTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await manager.close()
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows application-directory executable search')
+    async def test_bundled_python_does_not_require_global_path(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {'PATH': ''}):
+            manager = CommandSessions(Path(temporary)/'commands')
+            try:
+                identity = await manager.start(argv=['python.exe', '-c', 'print("BUNDLED_PYTHON")'], cwd=temporary, owner='fixture')
+                self.assertEqual((await manager.poll(identity, 'fixture', 5000))['status'], 'completed')
+                self.assertIn('BUNDLED_PYTHON', manager.read(identity, 'fixture')['text'])
+            finally:
+                await manager.close()
+
     async def test_immediate_cancel_cannot_race_before_job_attachment(self):
         with tempfile.TemporaryDirectory() as temporary:
             manager = CommandSessions(Path(temporary)/'commands')
