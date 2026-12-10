@@ -7,6 +7,7 @@ from collections import deque
 from pydantic import BaseModel, Field, field_validator
 from xuloom.tools.base import BaseAgenticTool
 from xuloom.context.tool_results import build_tool_result
+from xuloom.context.file_state_cache import TEXT_ENCODINGS
 
 try:
     from PIL import Image
@@ -22,6 +23,8 @@ class FileReadToolInput(BaseModel):
     pdf_mode: Literal["auto", "text", "image"] = Field("auto", description="PDF: auto uses compatible native document transport or extracted text; image renders selected pages for figures/scans.")
     char_offset: int = Field(None, ge=0, description="Zero-based character offset for paging long text lines or archived tool output. Do not combine with line offset/limit.")
     char_limit: int = Field(3000, ge=1, le=4000, description="Maximum characters for a char_offset page.")
+    encoding: Literal['utf-8', 'utf-8-sig', 'ascii', 'gbk', 'cp936', 'gb18030', 'cp1252', 'latin-1'] = Field(
+        'utf-8', description="Explicit text codec; defaults to UTF-8. Reading never transcodes the file.")
 
     @field_validator("char_limit", mode="before")
     @classmethod
@@ -146,7 +149,7 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
             cursor = f"[More PDF text: next offset={next_offset}]" if next_offset else "[End of PDF text]"
             return output + scope + "".join(selected) + cursor
 
-    async def execute(self, file_path: str, offset: int = None, limit: int = None, pages: str = None, char_offset: int = None, char_limit: int = 3000, force: bool = False, pdf_mode: str = "auto", **kwargs) -> Union[str, List[Dict[str, Any]]]:
+    async def execute(self, file_path: str, offset: int = None, limit: int = None, pages: str = None, char_offset: int = None, char_limit: int = 3000, force: bool = False, pdf_mode: str = "auto", encoding: str = 'utf-8', **kwargs) -> Union[str, List[Dict[str, Any]]]:
         abs_path = os.path.abspath(file_path)
         cache = self._cache()
         tracker = self._artifact_tracker()
@@ -234,38 +237,42 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
 
         # 3. Text fallback
         try:
+            if encoding not in TEXT_ENCODINGS:
+                return build_tool_result(ok=False, is_error=True, content="Unsupported text encoding; no read was recorded.",
+                    metadata={"code": "invalid_text_encoding", "supported_encodings": list(TEXT_ENCODINGS)})
             if char_offset is not None:
                 char_limit = FileReadToolInput.bounded_char_page(char_limit)
                 if char_offset < 0 or not 1 <= char_limit <= 4000 or offset is not None or limit is not None:
                     return build_tool_result(ok=False, is_error=True, content="Use char_offset >= 0 and char_limit from 1 to 4000 without line offset/limit.")
-                with open(abs_path, "r", encoding="utf-8", newline="") as file:
-                    remaining = char_offset
-                    while remaining:
-                        skipped = file.read(min(remaining, 65536))
-                        if not skipped:
-                            break
-                        remaining -= len(skipped)
-                    text = file.read(char_limit)
-                    more = bool(file.read(1))
+                from xuloom.context.file_state_cache import FileStateCache
+                snapshot, text, more = (cache or FileStateCache()).char_page(abs_path, char_offset, char_limit, encoding)
+                if cache is not None:
+                    entry = cache.record_read(abs_path, kind="text", chars=len(text), _snapshot=snapshot, encoding=encoding)
+                    # A partial character page must not suppress a full line read.
+                    entry["ranges"].pop(cache._range_key(encoding=encoding), None)
+                    entry["ranges"][f"chars:{char_offset}:{char_offset+len(text)}@{encoding}"] = {"chars": len(text)}
+                self.context.setdefault("read_file_state", {})[abs_path] = True
                 return build_tool_result(ok=True, content=text, metadata={"path": abs_path, "char_offset": char_offset,
                     "chars_returned": len(text), "next_char_offset": char_offset + len(text) if more else None,
-                    "truncated": more, "eof": not more})
+                    "truncated": more, "eof": not more, "encoding": encoding})
             if offset == 0 or limit is not None and limit < 1:
                 return "Error: offset is 1-based (or negative from end); limit must be positive."
             maximum = limit if limit is not None else 2000
             start_line = offset if offset is not None else 1
             from xuloom.context.file_state_cache import FileStateCache
-            snapshot,_start,content_slice,more=(cache or FileStateCache()).text_page(abs_path,start_line,maximum)
+            snapshot,_start,content_slice,more=(cache or FileStateCache()).text_page(abs_path,start_line,maximum,encoding=encoding)
             _end=_start+len(content_slice)-1
             entry=cache.get_entry(abs_path) if cache else None
-            if not force and entry and entry.get('sha256')==snapshot['sha256'] and cache._range_key(_start,_end) in entry.get('ranges',{}):
+            if not force and entry and entry.get('sha256')==snapshot['sha256'] and cache._range_key(_start,_end,encoding) in entry.get('ranges',{}):
                 return f"File '{abs_path}' is unchanged for this range. Skipping duplicate inline content; use force=true to read the original evidence again."
             output = f"File: {abs_path}\nLines: {_start} to {_end}\n" if content_slice else f"File: {abs_path}\nFile is empty.\n"
+            if encoding != 'utf-8':
+                output = f"Encoding: {encoding} (explicit; original bytes unchanged)\n" + output
             output += "\n".join(f"{_start+i}: {line.rstrip(chr(10))}" for i,line in enumerate(content_slice))
             output += f"\n[More content: next offset={_end+1}]" if more else "\n[End of file]"
 
             if cache is not None:
-                cache.record_read(abs_path, kind="text", start_line=_start, end_line=_end, chars=len(output),_snapshot=snapshot)
+                cache.record_read(abs_path, kind="text", start_line=_start, end_line=_end, chars=len(output),_snapshot=snapshot,encoding=encoding)
             self.context.setdefault("read_file_state", {})[abs_path] = True
             if tracker is not None:
                 tracker.record_prefetch(
@@ -276,7 +283,11 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
 
             return output
 
-        except UnicodeDecodeError:
-            return f"Error: '{abs_path}' is binary or unrecognized. Text decode failed."
+        except UnicodeDecodeError as error:
+            return build_tool_result(ok=False, is_error=True,
+                content=(f"File is not valid {encoding}; this alone does not establish that it is binary. "
+                         "Choose an explicit supported text encoding after inspecting its source; no read/version receipt was recorded."),
+                metadata={"path": abs_path, "code": "text_decode_error", "encoding": encoding,
+                          "reason": error.reason, "supported_encodings": list(TEXT_ENCODINGS)})
         except Exception as e:
             return f"Error reading file: {str(e)}"

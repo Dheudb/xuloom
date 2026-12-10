@@ -2,8 +2,9 @@ import asyncio
 import os
 import time
 import uuid
-from xuloom.utils.shell import decode_output, process_options, terminate_process_tree, reject_global_process_kill
+from xuloom.utils.shell import decode_output, terminate_process_tree, reject_global_process_kill
 from typing import Optional
+from xuloom.utils.owned_process import spawn_owned, tree_active, release_tree
 
 
 class ShellTaskManager:
@@ -26,8 +27,7 @@ class ShellTaskManager:
 
         log_handle = open(log_path, "ab")
         try:
-            process = await asyncio.create_subprocess_shell(command, cwd=normalized_cwd,
-                stdout=log_handle, stderr=log_handle, **process_options())
+            process = await spawn_owned(command=command, cwd=normalized_cwd, stdout=log_handle, stderr=log_handle)
         except BaseException:
             log_handle.close()
             raise
@@ -82,7 +82,7 @@ class ShellTaskManager:
 
         record = self.tasks[task_id]
         process = record.get("process")
-        if process and process.returncode is None:
+        if process and tree_active(process):
             await terminate_process_tree(process)
         self._refresh_task(task_id)
         return self._export_record(task_id)
@@ -125,10 +125,11 @@ class ShellTaskManager:
                 record["status"] = "detached"
             return
 
-        if process.returncode is None:
+        if tree_active(process):
             record["status"] = "running"
             return
 
+        release_tree(process)
         record["status"] = "completed" if process.returncode == 0 else "failed"
         record["exit_code"] = process.returncode
         log_handle = record.get("log_handle")

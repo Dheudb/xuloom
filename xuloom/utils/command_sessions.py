@@ -3,12 +3,11 @@ import asyncio
 import codecs
 import json
 import os
-import signal
-import subprocess
 import time
 import uuid
 from pathlib import Path
-from xuloom.utils.shell import output_encoding, reject_global_process_kill, validate_native_shell
+from xuloom.utils.shell import output_encoding, reject_global_process_kill, validate_native_shell, shell_reads_stdin, command_reads_stdin
+from xuloom.utils.owned_process import spawn_owned, tree_active, release_tree, stop_tree
 from xuloom.utils.process_guard import ProcessTerminationDenied
 
 
@@ -63,17 +62,13 @@ class CommandSessions:
         identity = "cmd-" + uuid.uuid4().hex
         options = {"cwd": cwd, "stdin": asyncio.subprocess.PIPE, "stdout": asyncio.subprocess.PIPE,
                    "stderr": asyncio.subprocess.PIPE, "env": {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}}
-        if os.name == "nt":
-            options["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-        else:
-            options["start_new_session"] = True
         launch = None
         try:
             if self.execution_sandbox and self.execution_sandbox.enabled:
                 launch = self.execution_sandbox.prepare(argv=argv, command=command, cwd=cwd, timeout_ms=timeout_ms)
-                process = await asyncio.create_subprocess_exec(*launch.argv, **options)
+                process = await spawn_owned(argv=launch.argv, **options)
             else:
-                process = await (asyncio.create_subprocess_exec(*argv, **options) if argv else asyncio.create_subprocess_shell(command, **options))
+                process = await spawn_owned(argv=argv, command=command, **options)
         except OSError as error:
             if launch:
                 launch.close()
@@ -125,8 +120,11 @@ class CommandSessions:
         pumps = [asyncio.create_task(pump(process.stdout, "stdout")), asyncio.create_task(pump(process.stderr, "stderr"))]
         async def wait_exit():
             # Process.wait() may wait for inherited pipes after the actual child has exited.
-            while process.returncode is None:
-                await asyncio.sleep(.01)
+            while tree_active(process):
+                if process.returncode is not None:
+                    row.setdefault("root_exited_at", int(time.time() * 1000))
+                    row["root_exit_code"] = process.returncode
+                await asyncio.sleep(.05)
         async def monitor():
             try:
                 await asyncio.wait_for(wait_exit(), None if timeout_ms is None else timeout_ms / 1000)
@@ -152,6 +150,7 @@ class CommandSessions:
                 if any(isinstance(error, BaseException) for error in failures):
                     row["status"] = "storage_error"
                     row["output_error"] = "; ".join(str(error) for error in failures if isinstance(error, BaseException))
+                release_tree(process)
                 row["exit_code"] = process.returncode
                 row["stdin_open"] = False
                 if row["status"] == "running":
@@ -184,31 +183,9 @@ class CommandSessions:
 
     async def _kill(self, row):
         process = row["process"]
-        if process.returncode is not None:
-            return
         if row.get("sandbox_launch"):
             row["sandbox_launch"].cancel()
-            try:
-                await asyncio.wait_for(asyncio.shield(process.wait()), 25)
-                return
-            except asyncio.TimeoutError:
-                pass
-        if os.name == "nt":
-            killer = await asyncio.create_subprocess_exec("taskkill", "/PID", str(process.pid), "/T", "/F",
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW)
-            await killer.wait()
-            if process.returncode is None:
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
-        else:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        await process.wait()
+        await stop_tree(process)
 
     async def write(self, identity, owner, text="", eof=False):
         row = self._get(identity, owner)
@@ -216,6 +193,12 @@ class CommandSessions:
             if row["status"] != "running" or not row["stdin_open"]:
                 raise ValueError("Command stdin is closed")
             stream = row["process"].stdin
+            if text and (shell_reads_stdin(row.get("argv")) or command_reads_stdin(row.get("command"))):
+                candidate = row.get("_shell_input", "") + text
+                if len(candidate) > 1024 * 1024:
+                    raise ValueError("Shell input check exceeds 1 MiB; use an explicit script file instead.")
+                reject_global_process_kill(argv=row.get("argv"), command=row.get("command"), stdin=candidate)
+                row["_shell_input"] = candidate
             try:
                 if text:
                     stream.write(text.encode("utf-8"))
@@ -311,7 +294,7 @@ class CommandSessions:
 
     async def cancel(self, identity, owner):
         row = self._get(identity, owner)
-        if row.get("process") and row["process"].returncode is None:
+        if row.get("process") and tree_active(row["process"]):
             if row["status"] == "running":
                 row["status"] = "cancelled"
             await self._kill(row)
@@ -321,7 +304,7 @@ class CommandSessions:
 
     @staticmethod
     def snapshot(row):
-        result = {k: v for k, v in row.items() if k not in {"process", "monitor", "input_lock", "sandbox_launch", "_output_notification_at"}}
+        result = {k: v for k, v in row.items() if k not in {"process", "monitor", "input_lock", "sandbox_launch", "_output_notification_at", "_shell_input"}}
         now = row.get("finished_at") or int(time.time() * 1000)
         started = row.get("started_at", now)
         result["activity"] = {"elapsed_ms": max(0, now - started),
@@ -371,13 +354,13 @@ class CommandSessions:
 
     def has_active(self, owner=None):
         return any((owner is None or row["owner"] == owner) and
-                   (row.get("process") and row["process"].returncode is None or
+                   (row.get("process") and tree_active(row["process"]) or
                     row.get("monitor") and not row["monitor"].done()) for row in self.records.values())
 
     async def close(self, owner=None):
         results = await asyncio.gather(*(self.cancel(row["id"], row["owner"]) for row in list(self.records.values())
             if (owner is None or row["owner"] == owner) and
-            (row.get("process") and row["process"].returncode is None or row.get("monitor") and not row["monitor"].done())), return_exceptions=True)
+            (row.get("process") and tree_active(row["process"]) or row.get("monitor") and not row["monitor"].done())), return_exceptions=True)
         for result in results:
             if isinstance(result, BaseException):
                 raise result

@@ -1,4 +1,5 @@
 import difflib
+from bisect import bisect_left
 import os
 import re
 from pydantic import BaseModel, Field
@@ -45,6 +46,8 @@ class FileEditTool(BaseAgenticTool):
         return offsets
 
     def _find_fuzzy_line_match(self, content: str, target_content: str):
+        if not target_content.strip():
+            return None  # Whitespace-only edits require an actual exact match.
         target_lines_raw = target_content.splitlines(keepends=True)
         content_lines_raw = content.splitlines(keepends=True)
         if not target_lines_raw or not content_lines_raw:
@@ -58,7 +61,7 @@ class FileEditTool(BaseAgenticTool):
         min_window = max(1, target_line_count - 2)
         max_window = min(len(content_lines_raw), target_line_count + 2)
         offsets = self._line_start_offsets(content)
-        candidates = []
+        candidates = {}
 
         for start in range(len(content_lines_raw)):
             for window_size in range(min_window, max_window + 1):
@@ -77,24 +80,50 @@ class FileEditTool(BaseAgenticTool):
                 ).ratio()
                 if ratio < 0.84:
                     continue
-                start_offset = offsets[start]
-                end_offset = offsets[end] if end < len(offsets) else len(content)
-                candidates.append({
+                # Windows of +/-2 lines often describe the same target. Project
+                # exact line anchors back to one span, rather than counting
+                # padding/shifted views as independent edit locations.
+                blocks = difflib.SequenceMatcher(None, target_lines, candidate_lines, autojunk=False).get_matching_blocks()
+                shifts = {block.b - block.a for block in blocks if block.size}
+                if len(shifts) == 1:
+                    aligned = start + next(iter(shifts))
+                    aligned_end = aligned + target_line_count
+                    if 0 <= aligned < aligned_end <= len(content_lines_raw):
+                        start_line, end_line = aligned, aligned_end
+                    else:
+                        start_line, end_line = start, end
+                else:
+                    start_line, end_line = start, end
+                aligned_lines = [self._normalize_text_for_fuzzy_match(line)
+                                 for line in content_lines_raw[start_line:end_line]]
+                ratio = difflib.SequenceMatcher(None, "\n".join(target_lines), "\n".join(aligned_lines)).ratio()
+                if ratio < 0.84:
+                    continue
+                start_offset = offsets[start_line]
+                end_offset = offsets[end_line] if end_line < len(offsets) else len(content)
+                if not target_content.endswith(('\r', '\n')):
+                    if content.endswith('\r\n', start_offset, end_offset):
+                        end_offset -= 2
+                    elif content.endswith(('\r', '\n'), start_offset, end_offset):
+                        end_offset -= 1
+                if end_offset <= start_offset:
+                    continue
+                candidates[(start_offset, end_offset)] = {
                     "ratio": ratio,
-                    "start_line": start + 1,
-                    "end_line": end,
+                    "start_line": start_line + 1,
+                    "end_line": end_line,
                     "start_offset": start_offset,
                     "end_offset": end_offset,
                     "matched_text": content[start_offset:end_offset],
-                })
+                }
 
         if not candidates:
             return None
 
-        candidates.sort(key=lambda item: item["ratio"], reverse=True)
-        best = candidates[0]
+        ranked = sorted(candidates.values(), key=lambda item: item["ratio"], reverse=True)
+        best = ranked[0]
         close_competitors = [
-            item for item in candidates
+            item for item in ranked
             if item["ratio"] >= max(0.84, best["ratio"] - 0.03)
         ]
         if best["ratio"] < 0.92:
@@ -164,10 +193,8 @@ class FileEditTool(BaseAgenticTool):
         cache = self._cache()
         
         # 1. THE BLIND-EDIT LOCK CHECK (Prior Read Required unless constructing new)
-        has_read = bool(
-            self.context.get("read_file_state", {}).get(abs_path, False)
-            or (cache is not None and cache.has_been_read(abs_path))
-        )
+        has_read = (cache.has_been_read(abs_path) if cache is not None else
+                    bool(self.context.get("read_file_state", {}).get(abs_path, False)))
         
         if not has_read:
             if not file_exists and old_string == "":
@@ -240,14 +267,17 @@ class FileEditTool(BaseAgenticTool):
             )
             
         def _perform_edit():
-            check_observed_file(self.context, abs_path)
+            expected = check_observed_file(self.context, abs_path)
             before_snapshot = cache.snapshot(abs_path) if cache is not None else None
-            with open(abs_path, "r", encoding="utf-8") as file:
-                content = file.read()
+            with open(abs_path, "r", encoding="utf-8-sig", newline="") as file:
+                original_content = file.read()
+            with open(abs_path, "rb") as file:
+                bom = file.read(3) == b'\xef\xbb\xbf'
+            content = original_content.replace('\r\n', '\n').replace('\r', '\n')
 
             if old_string == new_string:
                 # This still requires a prior read, current version and exact target.
-                matches = content.count(old_string)
+                matches = content.count(old_string.replace('\r\n', '\n').replace('\r', '\n'))
                 return build_tool_result(ok=bool(matches), is_error=not matches,
                     content=("Requested text already matches; no file changed." if matches
                         else "old_string not found in the file; no file changed."),
@@ -260,8 +290,8 @@ class FileEditTool(BaseAgenticTool):
             occurrences = content.count(old_string)
 
             if occurrences == 0:
-                target_norm = old_string.replace('\\r\\n', '\\n')
-                content_norm = content.replace('\\r\\n', '\\n')
+                target_norm = old_string.replace('\r\n', '\n').replace('\r', '\n')
+                content_norm = content.replace('\r\n', '\n').replace('\r', '\n')
 
                 occurrences = content_norm.count(target_norm)
                 if occurrences == 0:
@@ -299,7 +329,6 @@ class FileEditTool(BaseAgenticTool):
                         )
 
                     target_to_use = fuzzy_match["matched_text"]
-                    content_to_use = content
                     repl_to_use = new_string
                     os_fallback_used = False
                     match_strategy = "fuzzy_line_match"
@@ -312,13 +341,11 @@ class FileEditTool(BaseAgenticTool):
                     occurrences = 1
                 else:
                     target_to_use = target_norm
-                    content_to_use = content_norm
-                    repl_to_use = new_string.replace('\\r\\n', '\\n')
+                    repl_to_use = new_string.replace('\r\n', '\n').replace('\r', '\n')
                     os_fallback_used = True
                     match_strategy = "line_ending_normalized"
             else:
                 target_to_use = old_string
-                content_to_use = content
                 repl_to_use = new_string
                 os_fallback_used = False
 
@@ -335,8 +362,22 @@ class FileEditTool(BaseAgenticTool):
                 )
                 
             # Straight precise swap (either 1, or bulk all)
-            new_content = content_to_use.replace(target_to_use, repl_to_use)
-            revision = write_file_text(abs_path, new_content, context=self.context)
+            # Map normalized offsets back to the original file. Unchanged lines
+            # retain mixed CRLF/LF/CR endings; literal backslash escapes stay literal.
+            crlf = [match.start()-index for index, match in enumerate(re.finditer('\r\n', original_content))]
+            def raw_offset(offset):
+                return offset + bisect_left(crlf, offset)
+            needle = target_to_use.replace('\r\n', '\n').replace('\r', '\n')
+            replacement = repl_to_use.replace('\r\n', '\n').replace('\r', '\n')
+            ending = '\r\n' if '\r\n' in original_content else '\r' if '\r' in original_content else '\n'
+            replacement = replacement.replace('\n', ending)
+            spans = list(re.finditer(re.escape(needle), content))
+            new_content = original_content
+            for match in reversed(spans):
+                new_content = new_content[:raw_offset(match.start())] + replacement + new_content[raw_offset(match.end()):]
+            if bom:
+                new_content = '\ufeff' + new_content
+            revision = write_file_text(abs_path, new_content, context=self.context, expected_snapshot=expected)
             after_snapshot, write_metadata = record_written_file(self.context, abs_path, content, "edit",
                 before_snapshot=before_snapshot, target_preview=old_string, replacement_preview=new_string, revision=revision)
 

@@ -134,6 +134,7 @@ def compact_definition(definition, *, edition=None):
             "pages": "PDF page range, e.g. 1-5; separate from text offset/limit.", "limit": "Number of text lines, including extracted PDF text.",
             "offset": "Byte cursor." if result["name"] == "command_tool" else "1-based line; negative counts from end.",
             "char_offset": "0-based char cursor; excludes offset/limit.",
+            "encoding": "Explicit text codec; default UTF-8. Does not rewrite the file.",
             "force": "Re-deliver already-read evidence, including after compaction.",
             "pdf_mode": "auto: native PDF or text; text: extraction; image: selected page images (max 10).",
             "activate": "Tool names to activate, optionally with search."}

@@ -75,11 +75,14 @@ async def restore_revision(context, identity):
             return {"restored": True, "alreadyRestored": True, "path": str(path), "revisionId": identity}
         if current != record["after"]:
             raise ValueError("文件在这次写入后又被修改，拒绝覆盖；请先查看当前差异。")
+        def validate_restore():
+            if digest_file(path) != record["after"]:
+                raise ValueError("File changed before undo publication; no restore was performed.")
         if record["before"] is None:
             path.unlink()
         else:
             # atomic_copy verifies the original snapshot hash before publication.
-            atomic_copy(path, folder / "before.bin", record["before"], preserve_mode=True)
+            atomic_copy(path, folder / "before.bin", record["before"], preserve_mode=True, before_publish=validate_restore)
         cache = context.get("file_state_cache")
         if cache:
             cache.invalidate(str(path))

@@ -4,16 +4,18 @@ import io
 import re
 from typing import Dict, Optional
 
+TEXT_ENCODINGS = ('utf-8', 'utf-8-sig', 'ascii', 'gbk', 'cp936', 'gb18030', 'cp1252', 'latin-1')
+
 
 class FileStateCache:
     def __init__(self):
         self.entries: Dict[str, dict] = {}
 
     def _normalize_path(self, path: str) -> str:
-        return os.path.abspath(path)
+        return os.path.normcase(os.path.realpath(path))
 
-    def _range_key(self, start_line=None, end_line=None) -> str:
-        return f"{start_line or 1}:{end_line or '*'}"
+    def _range_key(self, start_line=None, end_line=None, encoding='utf-8') -> str:
+        return f"{start_line or 1}:{end_line or '*'}" + (f"@{encoding}" if encoding != 'utf-8' else '')
 
     def _safe_stat(self, abs_path: str):
         try:
@@ -42,23 +44,47 @@ class FileStateCache:
 
         try:
             sha256 = self._compute_sha256(abs_path)
-        except Exception:
-            sha256 = ""
+            after = os.stat(abs_path)
+            if (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) != (
+                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                return None
+        except OSError:
+            return None
+        return self._snapshot_info(abs_path, stat, sha256)
 
-        return {
-            "path": abs_path,
-            "size": int(getattr(stat, "st_size", 0) or 0),
-            "mtime": float(getattr(stat, "st_mtime", 0.0) or 0.0),
-            "sha256": sha256,
-        }
+    @staticmethod
+    def _snapshot_info(path, stat, digest):
+        return {"path": path, "size": stat.st_size, "mtime": stat.st_mtime,
+                "mtime_ns": stat.st_mtime_ns, "ctime_ns": stat.st_ctime_ns,
+                "file_id": f"{stat.st_dev}:{stat.st_ino}", "sha256": digest}
 
     def has_been_read(self, path: str) -> bool:
         abs_path = self._normalize_path(path)
         entry = self.entries.get(abs_path, {})
         return bool(entry.get("has_been_read"))
 
-    def text_page(self,path,start,maximum):
+    def char_page(self, path, offset, maximum, encoding='utf-8'):
+        """Bind character evidence to a stable full-file digest without retaining it."""
+        path = self._normalize_path(path)
+        before = self.snapshot(path)
+        with open(path, 'r', encoding=encoding, newline='') as stream:
+            remaining = offset
+            while remaining:
+                skipped = stream.read(min(remaining, 65536))
+                if not skipped:
+                    raise ValueError('requested character offset is beyond end of file')
+                remaining -= len(skipped)
+            text = stream.read(maximum)
+            more = bool(stream.read(1))
+        after = self.snapshot(path)
+        if before is None or not before.get('sha256') or before != after:
+            raise ValueError('File changed during reading; no read receipt was recorded')
+        return after, text, more
+
+    def text_page(self,path,start,maximum,encoding='utf-8'):
         """One integrity scan and sparse seek; no whole-file text/list allocation."""
+        if encoding not in TEXT_ENCODINGS:
+            raise ValueError('Unsupported text encoding')
         path=self._normalize_path(path)
         signature=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
         initial_path=os.stat(path)
@@ -82,7 +108,7 @@ class FileStateCache:
             if first>total and not (first==1 and not total):raise ValueError('requested offset is beyond end of file')
             block=(first-1)//512
             stream.seek(anchors[min(block,len(anchors)-1)])
-            text=io.TextIOWrapper(stream,encoding='utf-8',newline=None)
+            text=io.TextIOWrapper(stream,encoding=encoding,newline=None)
             selected=[]
             try:
                 for _ in range((first-1)%512):
@@ -98,7 +124,7 @@ class FileStateCache:
                 if signature(initial)!=signature(os.fstat(stream.fileno())) or signature(initial_path)!=signature(os.stat(path)):
                     raise ValueError('File changed during reading; no read receipt was recorded')
             finally:text.detach()
-        snapshot={'path':path,'size':initial.st_size,'mtime':initial.st_mtime,'sha256':digest.hexdigest()[:16]}
+        snapshot=self._snapshot_info(path,initial_path,digest.hexdigest()[:16])
         return snapshot,first,selected,first+len(selected)<=total
 
     def get_entry(self, path: str) -> Optional[dict]:
@@ -136,6 +162,7 @@ class FileStateCache:
         end_line=None,
         chars: int = 0,
         _snapshot: Optional[dict] = None,
+        encoding: str = 'utf-8',
     ) -> Optional[dict]:
         abs_path = self._normalize_path(path)
         snapshot = _snapshot if _snapshot is not None else self.snapshot(abs_path)
@@ -143,7 +170,7 @@ class FileStateCache:
             self.entries.pop(abs_path, None)
             return None
 
-        range_key = self._range_key(start_line, end_line)
+        range_key = self._range_key(start_line, end_line, encoding)
         previous = self.entries.get(abs_path, {})
         entry = {
             **snapshot,
@@ -194,7 +221,7 @@ class FileStateCache:
         payload = payload or {}
         entries = payload.get("entries", {})
         if isinstance(entries, dict):
-            self.entries = entries
+            self.entries = {self._normalize_path(path): entry for path, entry in entries.items()}
         else:
             self.entries = {}
 

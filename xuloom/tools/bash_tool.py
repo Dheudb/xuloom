@@ -1,6 +1,7 @@
 import os
-from xuloom.utils.shell import decode_output, process_options, shell_guidance, terminate_process_tree, reject_global_process_kill, validate_native_shell
+from xuloom.utils.shell import decode_output, shell_guidance, terminate_process_tree, reject_global_process_kill, validate_native_shell
 import asyncio
+from xuloom.utils.owned_process import spawn_owned, tree_active, release_tree
 import re
 from pydantic import BaseModel, Field
 from typing import Optional
@@ -43,14 +44,14 @@ class BashTool(BaseAgenticTool):
     async def _run_git_capture(self, git_command: str, cwd: str = None, timeout: float = 10.0) -> str:
         process = None
         try:
-            process = await asyncio.create_subprocess_shell(
-                git_command,
+            process = await spawn_owned(
+                command=git_command,
                 cwd=cwd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                **process_options(),
             )
             stdout_bytes, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
+            await terminate_process_tree(process)
             if process.returncode == 0 and stdout_bytes:
                 return decode_output(stdout_bytes).strip()
         except asyncio.CancelledError:
@@ -240,15 +241,20 @@ When the user asks you to create a new git commit:
             env = os.environ.copy()
             env["MPLBACKEND"] = "Agg"
 
-            process = await asyncio.create_subprocess_shell(
-                command,
+            process = await spawn_owned(
+                command=command,
                 cwd=cwd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
-                **process_options(),
             )
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(process.communicate(), timeout=effective_timeout)
+            async def collect():
+                result = await process.communicate()
+                while tree_active(process):
+                    await asyncio.sleep(.05)
+                release_tree(process)
+                return result
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(collect(), timeout=effective_timeout)
             
             output = ""
             if stdout_bytes:

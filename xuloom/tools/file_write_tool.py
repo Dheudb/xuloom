@@ -50,10 +50,8 @@ class FileWriteTool(BaseAgenticTool):
         abs_path = os.path.abspath(file_path)
         file_exists = os.path.exists(abs_path)
         cache = self._cache()
-        has_read = bool(
-            self.context.get("read_file_state", {}).get(abs_path, False)
-            or (cache is not None and cache.has_been_read(abs_path))
-        )
+        has_read = (cache.has_been_read(abs_path) if cache is not None else
+                    bool(self.context.get("read_file_state", {}).get(abs_path, False)))
 
         if file_exists and not os.path.isfile(abs_path):
             return build_tool_result(
@@ -77,14 +75,15 @@ class FileWriteTool(BaseAgenticTool):
             before_snapshot = cache.snapshot(abs_path) if cache is not None else None
 
         def _perform_write():
+            expected = None
             exists_now = os.path.exists(abs_path)
             if not file_exists and exists_now:
                 raise ValueError("File was created by another operation while waiting. Read it before overwriting; no write was performed.")
             if file_exists:
-                check_observed_file(self.context, abs_path)
+                expected = check_observed_file(self.context, abs_path)
             before_text = read_snapshot(abs_path) if os.path.isfile(abs_path) else ""
             os.makedirs(os.path.dirname(abs_path) or ".", exist_ok=True)
-            revision = write_file_text(abs_path, content, create_only=not file_exists, context=self.context)
+            revision = write_file_text(abs_path, content, create_only=not file_exists, context=self.context, expected_snapshot=expected)
             after_snapshot, write_metadata = record_written_file(self.context, abs_path, before_text, operation,
                 before_snapshot=before_snapshot, replacement_preview=content, revision=revision)
             success_verb = "created" if operation == "create" else "overwrote"

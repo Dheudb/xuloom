@@ -1,13 +1,61 @@
 """Native shell identity, output decoding and cleanup for owned processes."""
-import asyncio
 import codecs
 import locale
 import os
 import re
 import shlex
-import signal
 import subprocess
 from xuloom.utils.process_guard import ProcessTerminationDenied, reject_protected_termination
+
+
+def shell_reads_stdin(argv, _depth=0):
+    """Identify interpreter input, never scan stdin belonging to a normal program."""
+    if not argv or _depth > 8:
+        return False
+    name = os.path.basename(argv[0].strip("\"'").replace('\\', '/')).lower().removesuffix('.exe')
+    args = [arg.lower() for arg in argv[1:]]
+    if name in {'cmd', 'powershell', 'pwsh', 'sh', 'bash', 'zsh', 'dash', 'ksh'}:
+        for index, arg in enumerate(args, 1):
+            if arg in {'/c', '/k', '-command', '-c', '-lc', '-ic'} and index+1 < len(argv):
+                script = ' '.join(argv[index+1:])
+                if script == '-':
+                    return True
+                try:
+                    if len(script)>1 and script[0]==script[-1] and script[0] in "\"'":
+                        script = script[1:-1]
+                    return shell_reads_stdin(shlex.split(script, posix=False), _depth+1)
+                except ValueError:
+                    return False
+    if name in {'powershell', 'pwsh'}:
+        for flag in ('-command', '-c', '-file'):
+            if flag in args:
+                return args[args.index(flag)+1:] == ['-']
+        return not any(arg in {'-enc', '-encodedcommand', '-commandwithargs'} for arg in args)
+    if name in {'sh', 'bash', 'zsh', 'dash', 'ksh'}:
+        if any(arg.startswith('-') and 'c' in arg[1:] for arg in args):
+            return False
+        return not any(not arg.startswith('-') and arg != '-' for arg in args)
+    return name == 'cmd' and not any(arg in {'/c', '/k'} for arg in args)
+
+
+def command_reads_stdin(command):
+    try:
+        return shell_reads_stdin(shlex.split(command or '', posix=False))
+    except ValueError:
+        return False
+
+
+def shell_argv(command, executable=None):
+    """One platform command contract, shared by foreground and background tools."""
+    executable = executable or (os.environ.get('COMSPEC', 'cmd.exe') if os.name == 'nt' else '/bin/sh')
+    name = os.path.basename(executable.replace('\\', '/')).lower().removesuffix('.exe')
+    if name in {'powershell', 'pwsh'}:
+        import base64
+        return [executable, '-NoProfile', '-NonInteractive', '-EncodedCommand',
+                base64.b64encode(command.encode('utf-16-le')).decode('ascii')]
+    if name == 'cmd':
+        return [executable, '/d', '/s', '/c', command]
+    return [executable, '-c', command]
 
 
 def reject_global_process_kill(command=None, argv=None, stdin=None):
@@ -30,7 +78,9 @@ def reject_global_process_kill(command=None, argv=None, stdin=None):
         if executable == "stop-process" and (re.search(r"(?i)-name\b", arguments) or not re.search(r"(?i)-id\b", arguments)):
             return True
         reject_protected_termination(executable, tokens[1:])
-        if executable in {"cmd", "powershell", "pwsh", "sh", "bash"}:
+        if executable in {"cmd", "powershell", "pwsh", "sh", "bash", "zsh", "dash", "ksh"}:
+            if stdin and shell_reads_stdin(tokens):
+                return scan(stdin, depth + 1)
             for index, token in enumerate(tokens[1:], 1):
                 if executable in {"powershell", "pwsh"} and token.lower() in {"-enc", "-encodedcommand"}:
                     import base64
@@ -39,7 +89,7 @@ def reject_global_process_kill(command=None, argv=None, stdin=None):
                     except (ValueError, IndexError, UnicodeError) as error:
                         raise ProcessTerminationDenied("Encoded shell command could not be checked; nothing was started.") from error
                     return scan(script, depth + 1)
-                if token.lower() in {"/c", "/k", "-command", "-c"}:
+                if token.lower() in {"/c", "/k", "-command", "-c", "-lc", "-ic"}:
                     script = " ".join(tokens[index + 1:])
                     if script == "-":
                         script = stdin or ""
@@ -67,7 +117,7 @@ def reject_global_process_kill(command=None, argv=None, stdin=None):
         except ValueError:
             return False  # Invalid shell quoting is handled by the real shell.
 
-    if broad(list(argv)) if argv else scan(str(command or "")):
+    if (broad(list(argv)) if argv else scan(str(command or ""))) or (argv and shell_reads_stdin(argv) and scan(stdin or "")):
         raise PermissionError("Name/filter-wide process termination can stop other conversations or the host. "
             "Nothing was started. Stop your own job with command_tool action=cancel and its command_id.")
 
@@ -127,17 +177,6 @@ def decode_output(data):
 
 
 async def terminate_process_tree(process):
-    if process is None or process.returncode is not None:
-        return
-    if os.name == "nt":
-        killer = await asyncio.create_subprocess_exec("taskkill", "/PID", str(process.pid), "/T", "/F",
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW)
-        await killer.wait()
-        if process.returncode is None:
-            try: process.kill()
-            except ProcessLookupError: pass
-    else:
-        try: os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError: pass
-    await process.wait()
+    if process is not None:
+        from xuloom.utils.owned_process import stop_tree
+        await stop_tree(process)

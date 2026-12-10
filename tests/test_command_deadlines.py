@@ -64,7 +64,7 @@ class CommandDeadlineTests(unittest.IsolatedAsyncioTestCase):
                     observed.append(timeout)
                     return await original(awaitable, timeout)
 
-                with patch('xuloom.tools.bash_tool.asyncio.create_subprocess_shell', AsyncMock(return_value=process)), patch('xuloom.tools.bash_tool.asyncio.wait_for', side_effect=wait):
+                with patch('xuloom.tools.bash_tool.spawn_owned', AsyncMock(return_value=process)), patch('xuloom.tools.bash_tool.asyncio.wait_for', side_effect=wait):
                     result = await tool.execute(command='echo OK', timeout=timeout)
                 self.assertEqual(observed, [expected])
                 self.assertFalse(result.get('is_error'))

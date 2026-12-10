@@ -11,18 +11,31 @@ def check_observed_file(context, path):
     """Compare the agent's last observed version with disk inside the mutation queue."""
     cache = context.get("file_state_cache")
     entry = cache.get_entry(path) if cache is not None else None
+    from xuloom.context.file_state_cache import FileStateCache
+    current = (cache or FileStateCache()).snapshot(path)
     if entry:
-        current = cache.snapshot(path)
         if not current or not entry.get("sha256") or current.get("sha256") != entry["sha256"]:
             raise ValueError("File changed since this agent last read it. Read the current file before editing; no write was performed.")
+    return current
 
 
-def write_file_text(path, text, *, create_only=False, context=None):
+def write_file_text(path, text, *, create_only=False, context=None, expected_snapshot=None):
     from xuloom.core.storage import atomic_text
     from xuloom.features.file_revisions import prepare_revision
+    from xuloom.context.file_state_cache import FileStateCache
+    cache = FileStateCache()
+    target = os.path.realpath(path)
+    expected = expected_snapshot if expected_snapshot is not None else check_observed_file(context or {}, path)
+    def validate():
+        if os.path.normcase(os.path.realpath(path)) != os.path.normcase(target):
+            raise ValueError("File link target changed before publication; no write was performed.")
+        if not create_only:
+            current = cache.snapshot(path)
+            if not expected or not current or not expected.get('sha256') or current != expected:
+                raise ValueError("File changed before publication. Read the current file; no write was performed.")
     revision = prepare_revision(context or {}, path, text.encode("utf-8"))
     # Match normal write semantics for symlinks without replacing the link itself.
-    atomic_text(os.path.realpath(path), text, preserve_mode=True, create_only=create_only)
+    atomic_text(target, text, preserve_mode=True, create_only=create_only, before_publish=validate)
     return revision
 
 

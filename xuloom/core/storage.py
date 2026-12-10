@@ -50,9 +50,9 @@ def atomic_json(path, payload, *, ensure_ascii=False):
     atomic_text(path, json.dumps(payload, ensure_ascii=ensure_ascii, indent=2))
 
 
-def atomic_text(path, text, *, preserve_mode=False, create_only=False):
+def atomic_text(path, text, *, preserve_mode=False, create_only=False, before_publish=None):
     content = text.encode("utf-8")
-    _atomic_write(path, lambda stream: stream.write(content), preserve_mode=preserve_mode, create_only=create_only)
+    _atomic_write(path, lambda stream: stream.write(content), preserve_mode=preserve_mode, create_only=create_only, before_publish=before_publish)
 
 
 def atomic_bytes(path, content):
@@ -67,7 +67,7 @@ def file_hash(path):
     return digest.hexdigest()
 
 
-def atomic_copy(path, source, expected_hash, *, preserve_mode=False):
+def atomic_copy(path, source, expected_hash, *, preserve_mode=False, before_publish=None):
     """Publish a streamed copy only after verifying the complete source bytes."""
     def write(stream):
         digest = hashlib.sha256()
@@ -78,10 +78,10 @@ def atomic_copy(path, source, expected_hash, *, preserve_mode=False):
         if digest.hexdigest() != expected_hash:
             from xuloom.core.session_lock import SessionConflictError
             raise SessionConflictError("Source changed during a session operation; records were preserved")
-    _atomic_write(path, write, preserve_mode=preserve_mode)
+    _atomic_write(path, write, preserve_mode=preserve_mode, before_publish=before_publish)
 
 
-def _atomic_write(path, write, *, preserve_mode=False, create_only=False):
+def _atomic_write(path, write, *, preserve_mode=False, create_only=False, before_publish=None):
     path = IOPath(path); path.parent.mkdir(parents=True, exist_ok=True)
     mode = path.stat().st_mode & 0o7777 if preserve_mode and path.exists() else None
     fd, temporary = tempfile.mkstemp(prefix=".migration-", suffix=".tmp", dir=path.parent)
@@ -94,10 +94,14 @@ def _atomic_write(path, write, *, preserve_mode=False, create_only=False):
             os.chmod(temporary, mode)
         if create_only:
             # Linking a fully flushed sibling temp publishes without replacing a competing file.
+            if before_publish:
+                before_publish()
             os.link(temporary, path)
             return
         for attempt in range(6):
             try:
+                if before_publish:
+                    before_publish()
                 os.replace(temporary, path)
                 break
             except PermissionError as error:

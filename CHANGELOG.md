@@ -4,6 +4,21 @@
 
 ## [未发布]
 
+## [0.2.38] - 2026-12-10
+
+### 平台执行、进程归属与文件一致性
+- 前台、后台和 command_tool 共用启动/取消实现与 Shell 参数构造，保留 Windows cmd 与 POSIX sh 默认契约、精确 argv、原生 cmd 引号和 UTF-8 stdin。PowerShell 命令参数采用明确编码传递；不自动改写用户脚本或切换 Shell。
+- Windows 命令在执行用户代码前加入独立 Job Object，并确认归属就绪；根进程退出后继续追踪同 Job 后代，取消/关闭及宿主退出回收整个 Job。POSIX 使用独立进程组，Linux /proc 与 macOS ps 区分活进程和僵尸。只使用活句柄，不凭恢复的 PID 杀进程，不增加默认命令超时。
+- 隐式 Shell stdin、后续写入和跨写入拆分的常见结束进程命令经过已有宿主保护；普通程序 stdin 保持原样。这仍是误操作保护，不是任意脚本安全沙箱。
+- 文件读缓存与写队列统一使用解析后的路径身份；字符分页记录稳定版本，不再阻止合法后续编辑。写入及撤销在临时文件准备和 fsync 后、最终发布前重新检查版本/链接目标，拒绝已观测到的外部修改。
+- 编辑保留 UTF-8 BOM 与未修改区域的 CRLF/LF/CR；支持旧缓存键迁移，符号链接改指向不沿用旧目标的读取授权。补充 Windows 实测、Linux 开发机离线验证和 macOS 分支测试；macOS 未做实机验收。
+- 不增加依赖、默认 Prompt、默认模型调用或独立持久状态；本次没有重启科研题目或修改报告/评分。非协作外部写入在最终检查与系统 rename 之间仍存在极短竞争窗口，不能称为跨任意进程的文件系统事务。
+
+### 编辑定位与编码恢复
+- 修复模糊编辑将同一行锚点的重叠窗口计为多个候选的问题；真实多位置仍拒绝，匹配阈值不降低。保留不在目标中的后继换行，实际 CRLF 与代码中的字面转义分别处理。
+- 文本读取新增可选 encoding（默认仍严格 UTF-8），支持声明的 ASCII 兼容文本编码；明确返回 text_decode_error，不凭UTF-8失败直接认定二进制，不猜测或转换原字节。不同解码隔离重复读取范围，已有完整性与版本保护继续生效。
+- 新增10项本地回归和Energy_001的63次失败逐项审计；不修改科研代码、报告或评分，不续跑题目，不增加全局Prompt、依赖、默认模型调用或独立存储。
+
 ## [0.2.37] - 2026-12-10
 
 ### 引擎宿主进程误杀保护
@@ -512,7 +527,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.37...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.38...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -575,3 +590,5 @@
 [0.2.36]: https://github.com/Dheudb/xuloom/compare/v0.2.35...v0.2.36
 
 [0.2.37]: https://github.com/Dheudb/xuloom/compare/v0.2.36...v0.2.37
+
+[0.2.38]: https://github.com/Dheudb/xuloom/compare/v0.2.37...v0.2.38
