@@ -23,6 +23,9 @@ async function open() {
   await page.getByLabel('API 连接', { exact: true }).waitFor();
   assert.equal(await page.locator('.model-options').evaluate(node => node.open), false);
   assert(await page.getByLabel('连接名称', { exact: true }).isVisible(), 'Naming must be available without expanding advanced settings');
+  const spacing = await page.locator('.api-connection-row').evaluate(row =>
+    row.nextElementSibling.getBoundingClientRect().top - row.getBoundingClientRect().bottom);
+  assert(spacing >= 16 && spacing <= 20, `Connection name needs normal field spacing, got ${spacing}px`);
 }
 async function save() {
   await page.getByRole('button', { name: '保存配置', exact: true }).click();
