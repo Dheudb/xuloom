@@ -55,8 +55,8 @@ async function layout() {
     await page.getByRole('button', { name: '设置与模型', exact: true }).click();
     await page.getByRole('dialog', { name: '工作台设置' }).waitFor();
     await page.getByLabel('API 地址', { exact: true }).waitFor();
-    for (const label of ['API 地址', 'API Key', '模型 ID']) assert(await page.getByLabel(label, { exact: true }).isVisible(), label + ' should be visible');
-    for (const label of ['连接名称', '模型输入能力']) assert(!(await page.getByLabel(label, { exact: true }).isVisible()), 'Advanced fields start collapsed');
+    for (const label of ['连接名称', 'API 地址', 'API Key', '模型 ID']) assert(await page.getByLabel(label, { exact: true }).isVisible(), label + ' should be visible');
+    for (const label of ['模型输入能力']) assert(!(await page.getByLabel(label, { exact: true }).isVisible()), 'Advanced fields start collapsed');
     assert.equal(await page.getByLabel('可选模型列表').count(), 0, 'No redundant model list on the basic screen');
     await layout(); await capture('model-settings-simple');
     await page.getByLabel('模型 ID', { exact: true }).fill('new-model');

@@ -4,6 +4,16 @@
 
 ## [未发布]
 
+## [0.2.39] - 2026-12-11
+
+### 媒体 API 与默认模型
+- “生成模型”移入扩展，新增媒体 API 命名、重命名、复用已有连接及六类默认模型选择；保留多个 API，以连接名称、模型和地址区分同名模型。
+- 默认选择接入真实生成工具与 CLI，明确的连接/模型优先；批准前冻结实际目标，默认切换或重命名不改写已有任务。删除清除失效默认，拆分共享连接时迁移对应默认。
+- CLI 同步提供 rename/default 与 generate --kind，交互 /media 支持同一配置；不新增默认 Prompt、第三方依赖或模型调用，仅复用配置文件中的 media_defaults。
+
+### API 连接命名
+- 将连接名称从折叠的更多设置移到 API 连接选择框下方，新增与重命名直接可见；继续使用原有保存逻辑与连接 ID，不新增接口或默认模型调用。补充命名、取消、多个连接切换和重启保留的本地桌面回归。
+
 ## [0.2.38] - 2026-12-10
 
 ### 平台执行、进程归属与文件一致性
@@ -527,7 +537,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.38...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.39...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -592,3 +602,5 @@
 [0.2.37]: https://github.com/Dheudb/xuloom/compare/v0.2.36...v0.2.37
 
 [0.2.38]: https://github.com/Dheudb/xuloom/compare/v0.2.37...v0.2.38
+
+[0.2.39]: https://github.com/Dheudb/xuloom/compare/v0.2.38...v0.2.39

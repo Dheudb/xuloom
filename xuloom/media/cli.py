@@ -34,6 +34,7 @@ def configure(parent):
     model.add_argument("--api-url", required=True)
     model.add_argument("--model", required=True)
     model.add_argument("--api-key-env", help="Environment variable containing your key; otherwise ask privately on an interactive terminal")
+    model.add_argument("--name", help="Name for a new media API connection")
     model.add_argument("--connection", help="Existing internal connection for editing a listed model")
     model.add_argument("--id", help="Existing internal model ID for editing; otherwise add a new model")
     model.add_argument("--json", action="store_true")
@@ -43,8 +44,9 @@ def configure(parent):
     remove.add_argument("--yes", action="store_true")
     remove.add_argument("--json", action="store_true")
     generate = actions.add_parser("generate", help="Generate directly through the media tool; no chat model call")
-    generate.add_argument("--connection", required=True)
-    generate.add_argument("--model", required=True, help="Internal model entry ID from media models")
+    generate.add_argument("--kind", choices=sorted(config.KINDS), help="Use this generation type default")
+    generate.add_argument("--connection")
+    generate.add_argument("--model", help="Internal model entry ID from media models")
     generate.add_argument("--prompt", required=True, help="Generation prompt; - reads UTF-8 stdin")
     generate.add_argument("--inputs", default="{}", help="JSON object of standard generation controls")
     generate.add_argument("--image", action="append", default=[], help="Reference image path (repeatable)")
@@ -54,9 +56,20 @@ def configure(parent):
     generate.add_argument("--session")
     generate.add_argument("--permission", choices=("ask", "full"), default="ask")
     generate.add_argument("--json", action="store_true")
+    rename = actions.add_parser("rename", help="Rename a saved media API without changing its key or models")
+    rename.add_argument("--connection", required=True); rename.add_argument("--name", required=True); rename.add_argument("--json", action="store_true")
+    default = actions.add_parser("default", help="Set or clear the default generation target for one type")
+    default.add_argument("--kind", required=True, choices=sorted(config.KINDS)); default.add_argument("--connection"); default.add_argument("--model")
+    default.add_argument("--clear", action="store_true"); default.add_argument("--json", action="store_true")
 
 
 async def dispatch(args, emit):
+    if args.action == 'rename':
+        return {'models': config.rename_connection(args.connection, args.name)}
+    if args.action == 'default':
+        if args.clear and (args.connection or args.model) or not args.clear and not (args.connection and args.model):
+            raise ValueError('Use --clear or both --connection and --model')
+        return {'defaults': config.set_default(args.kind, args.connection, args.model)}
     if args.action == "remove-model":
         if not args.yes:
             raise ValueError("Use --yes to remove this model; existing provider jobs will not be cancelled")
@@ -65,7 +78,7 @@ async def dispatch(args, emit):
         from xuloom.cli import open_engine
         from xuloom.media.plugin import run_submit
         from xuloom.media.tool import MediaInput
-        values = MediaInput(action="submit", connection=args.connection, model=args.model,
+        values = MediaInput(action="submit", connection=args.connection, model=args.model, kind=args.kind,
             prompt=sys.stdin.read() if args.prompt == "-" else args.prompt, inputs=json.loads(args.inputs),
             image_paths=args.image, output_dir=args.output_dir, wait_ms=args.wait_ms).model_dump()
         engine = await open_engine(args, emit)
@@ -77,9 +90,9 @@ async def dispatch(args, emit):
         finally:
             await engine.aclose()
     if args.action == "models":
-        return {"models": config.public_models()}
+        return {"models": config.public_models(), "defaults": config.default_models()}
     if args.action == "add":
-        if bool(args.connection) != bool(args.id): raise ValueError("Editing requires both --connection and --id")
+        if args.id and not args.connection: raise ValueError("Editing requires --connection and --id")
         if args.api_key_env:
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", args.api_key_env) or not os.environ.get(args.api_key_env):
                 raise ValueError("The specified API key environment variable is invalid or empty")
@@ -90,6 +103,7 @@ async def dispatch(args, emit):
         elif args.connection: key = ""
         else: raise ValueError("Use --api-key-env in non-interactive mode; the key must not be a command argument")
         value = {"kind": args.kind, "base_url": args.api_url, "model": args.model, "apiKey": key}
+        if args.name: value["connectionName"] = args.name
         if args.connection: value.update(connectionId=args.connection, id=args.id)
         return {"models": config.save_model(value)}
     if args.action == "connections":

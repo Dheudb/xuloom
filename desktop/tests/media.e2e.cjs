@@ -62,7 +62,7 @@ async function launch() {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setBackgroundThrottling(false));
   await page.waitForFunction(() => !document.querySelector(".new-task")?.disabled);
 }
-async function settings() { await page.getByRole("button", { name: "设置与模型", exact: true }).click(); await page.getByRole("tab", { name: "生成模型", exact: true }).click(); await page.waitForFunction(() => document.querySelector('.media-settings')?.getAttribute('aria-busy') === 'false'); }
+async function settings() { await page.getByRole("button", { name: "扩展", exact: true }).click(); await page.getByRole("tab", { name: "生成模型", exact: true }).click(); await page.waitForFunction(() => document.querySelector('.media-settings')?.getAttribute('aria-busy') === 'false'); }
 async function run(kind) {
   await page.getByRole("textbox", { name: "任务输入", exact: true }).fill("MEDIA_" + kind.toUpperCase());
   await page.getByRole("button", { name: "发送任务", exact: true }).click(); await page.getByText("MEDIA_DONE_" + kind.toUpperCase(), { exact: true }).last().waitFor();
@@ -96,10 +96,10 @@ async function preview(extension) {
   for (const kind of ["图片", "视频", "语音", "音效", "音乐"]) {
     await page.getByRole("button", {name: "添加" + kind + "模型", exact: true}).click();
     const form = page.locator('.generation-model-form');
-    assert.equal(await form.locator('input').count(), 3);
+    assert.equal(await form.locator('input').count(), 4);
     for (const field of ["生成模型 API 地址", "生成模型 API Key", "生成模型名称"])
       assert.equal(await page.getByLabel(field, {exact: true}).inputValue(), "");
-    assert.equal(await form.locator('textarea, select').count(), 0);
+    assert.equal(await form.locator('textarea').count(), 0); assert.equal(await form.getByLabel('选择媒体 API').count(), 1);
     await form.getByRole('button', {name: '取消', exact: true}).click();
     await form.waitFor({state: 'hidden'});
   }
@@ -115,6 +115,7 @@ async function preview(extension) {
   await page.locator('.generation-model-form').waitFor({state:'hidden'});
   for (const [kind, label] of [["image", "图片"], ["speech", "语音"], ["video", "视频"]]) {
     await page.getByRole("button", {name: "添加" + label + "模型", exact: true}).click();
+    await page.locator('.generation-model-form').getByLabel('媒体 API 名称', {exact: true}).fill('本地测试 API');
     await page.getByLabel('生成模型 API 地址', {exact: true}).fill(base + '/q');
     await page.getByLabel('生成模型 API Key', {exact: true}).fill('MEDIA_FIXTURE_KEY');
     await page.getByLabel('生成模型名称', {exact: true}).fill('fixture-owner/' + kind);
@@ -203,7 +204,7 @@ async function preview(extension) {
   await imageSettings.getByRole("button", { name: "移除", exact: true }).click(); await imageSettings.getByRole("button", { name: "确认移除", exact: true }).click();
   await page.getByText("模型已移除；供应商已有任务没有被取消。", { exact: true }).waitFor(); assert.equal(posts.length, 5);
   assert.deepEqual(errors, []);
-  console.log("Media E2E passed: five type sections, three blank fields only + shared masked CLI config, deferred tool discovery, one key/multiple models, actual generated files, decoded PNG/WAV/WebM playback, source navigation, direct status without a chat-model call or draft loss, restart without re-submission and connection removal");
+  console.log("Media E2E passed: Extensions media, five type sections, named API + shared masked CLI config, deferred tool discovery, one key/multiple models, actual generated files, decoded PNG/WAV/WebM playback, source navigation, direct status without a chat-model call or draft loss, restart without re-submission and connection removal");
 } catch (error) { if (page) console.error((await page.locator("body").innerText().catch(() => "")).slice(-7000)); throw error; }
 finally { if (app) await app.close().catch(() => {}); server.closeAllConnections(); server.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

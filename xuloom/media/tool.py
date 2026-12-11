@@ -23,6 +23,7 @@ from xuloom.tools.base import BaseAgenticTool
 class MediaInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["capabilities", "list", "submit", "status", "cancel"]
+    kind: Optional[Literal['image', 'image-edit', 'video', 'speech', 'sound', 'music']] = Field(None, description="Generation type; uses its configured default when connection/model are omitted")
     connection: Optional[str] = Field(None, description="Configured media connection ID, returned by capabilities")
     model: Optional[str] = Field(None, description="Model entry ID within the connection, not an invented provider endpoint")
     prompt: Optional[str] = Field(None, min_length=1, max_length=20000)
@@ -35,11 +36,11 @@ class MediaInput(BaseModel):
 
     @model_validator(mode="after")
     def required_fields(self):
-        if self.action == "submit" and (not self.connection or not self.model or not self.prompt or not self.prompt.strip()):
-            raise ValueError("submit requires connection, model and a non-empty prompt; discover capabilities first")
+        if self.action == "submit" and (bool(self.connection)!=bool(self.model) or not (self.kind or self.connection and self.model) or not self.prompt or not self.prompt.strip()):
+            raise ValueError("submit requires a non-empty prompt and either kind or both connection/model IDs")
         if self.action in {"status", "cancel"} and not self.job_id:
             raise ValueError("status/cancel requires the existing job_id")
-        if self.action != "submit" and (self.image_paths or self.inputs or self.output_dir or self.prompt or self.connection or self.model or self.retry_unknown):
+        if self.action != "submit" and (self.image_paths or self.inputs or self.output_dir or self.prompt or self.connection or self.model or self.kind or self.retry_unknown):
             raise ValueError("Only submit accepts generation inputs; use job_id to inspect or cancel an existing task")
         return self
 
@@ -74,6 +75,7 @@ class MediaTool(BaseAgenticTool):
     def prepare_input(self, values):
         values = dict(values)
         if values.get("action") == "submit":
+            values['connection'], values['model'] = config.choose_target(values.get('kind'), values.get('connection'), values.get('model'))
             root = self.context.get("session_cwd") or os.getcwd()
             sandbox = self.context.get("sandbox_manager")
             resolve = sandbox.resolve_path if sandbox and sandbox.active_sandbox else lambda value: os.path.abspath(os.path.join(root, value))
@@ -122,19 +124,20 @@ class MediaTool(BaseAgenticTool):
             metadata={"job_id": record["id"], "phase": record["phase"], "output_files": record.get("files", []) if value["finished"] else []})
 
     async def execute(self, action, connection=None, model=None, prompt=None, inputs=None, image_paths=None,
-                      output_dir=None, job_id=None, wait_ms=30000, retry_unknown=False, _target_revision=None):
+                      output_dir=None, job_id=None, wait_ms=30000, retry_unknown=False, kind=None, _target_revision=None):
         isolation = self.context.get("execution_sandbox")
         if isolation and isolation.enabled:
             isolation.check_tool(self.name)  # Fail closed even when called outside the normal wrapper.
         if action == "capabilities":
             return build_tool_result(ok=True, content=json.dumps({"connections": config.public_connections(),
-                "models": config.public_models(), "protocols": list(adapters.PROTOCOLS), "protocol_selection": "automatic",
+                "models": config.public_models(), "defaults": config.default_models(), "protocols": list(adapters.PROTOCOLS), "protocol_selection": "automatic",
                 "max_wait_ms": 120000, "generation_requires_approval": True}, ensure_ascii=False))
         if action == "list":
             return build_tool_result(ok=True, content=json.dumps({"jobs": jobs.listing(self.context)}, ensure_ascii=False))
         record, key = None, ""
         try:
             if action == "submit":
+                connection, model = config.choose_target(kind, connection, model)
                 binding, key = config.resolve(connection, model)
                 if _target_revision is not None and config.revision(binding, key) != _target_revision:
                     raise ValueError("Media target or key changed while waiting for approval; no request was submitted")

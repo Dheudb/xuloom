@@ -18,7 +18,7 @@ xuloom media remove-model --connection CONNECTION_ID --model MODEL_ENTRY_ID --ye
 
 媒体生成由内置插件 `media` 提供（`xuloom/media/plugin.py`），默认开启。不需要时运行 `xuloom plugins disable media`：之后新会话不再提供 `media_tool`，`xuloom media` 命令与桌面端的生成模型设置接口也会停用；已保存的连接与任务记录保留，重新启用即可恢复。
 
-在 **设置 → 生成模型**，分别为图片、视频、语音、音效、音乐添加模型。每个模型只填写 **API 地址、API Key、模型名**。所有输入初始留空，不预填供应商，不需要创建“媒体服务”、填写连接 ID、选择协议、设置输入字段或编写参数 JSON。
+在 **扩展 → 生成模型**，分别为图片、图片编辑、视频、语音、音效、音乐配置模型。新建 API 时填写名称、地址、Key 和模型名；也可选择已有 API 复用已保存的地址和 Key。新建连接的输入初始留空，不预填供应商，不需要创建“媒体服务”、填写连接 ID、选择协议、设置输入字段或编写参数 JSON。
 
 保存不调用供应商，也不自动试生成。保存后直接在对话中描述需求，例如“生成一张横版图片”“把这段话读出来”“生成五秒雨声”。尺寸、时长、音色等由主 agent 使用统一工具参数表达，框架按已适配接口转换，校验不支持的参数后才提交。图片类别包含参考图编辑；必须使用支持编辑的模型。
 
@@ -92,3 +92,18 @@ MiniMax 官方连接内置允许图片 CDN `hailuo-image-algeng-data.oss-cn-wula
 中央会话产物保存任务回执，未写入项目 `.xuloom`；私人 Skill、模型 Key 和聊天记录不会打包进 EXE。单图限制 20 MiB、四千万像素，音视频 256 MiB；参考图最多四张、每张 5 MiB。类型与容器检查不能替代完整内容质量评估。播放取决于 Chromium 支持的实际编码。
 
 实现核对：[Images](https://developers.openai.com/api/reference/resources/images)、[Speech](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create)、[Videos](https://developers.openai.com/api/reference/resources/videos/methods/create)、[fal inference](https://fal.ai/docs/documentation/model-apis/inference)、[音效接口](https://elevenlabs.io/docs/api-reference/text-to-sound-effects/convert)、[音乐接口](https://elevenlabs.io/docs/api-reference/music/compose)。这些是框架适配依据，不是默认配置。
+
+## 命名、多 API 与默认模型
+
+媒体 API 连接区域可直接修改名称并保存，不修改连接 ID、Key、模型或旧任务冻结的绑定。同一供应商可保留多个 API；同名模型显示连接名称和地址，仍重名时用内部身份短后缀区分。
+
+图片、图片编辑、视频、语音、音效、音乐分别有一个可选默认模型。未指定具体目标的调用使用 kind 选择该类默认；只有一个候选时可直接使用；多个候选且没有默认则明确要求选择，不随机取第一项。显式 connection/model 始终优先。等待批准前解析并冻结实际目标，之后改变默认不会把待批准的请求换到其他供应商。删除模型清除指向它的默认；编辑拆分共享连接时，同类型默认随内部模型 ID 移动。
+
+```sh
+xuloom media rename --connection CONNECTION_ID --name "我的图像服务" --json
+xuloom media default --kind image --connection CONNECTION_ID --model MODEL_ENTRY_ID --json
+xuloom media generate --kind image --prompt "生成内容" --permission full --json
+xuloom media default --kind image --clear --json
+```
+
+`media add --name NAME` 命名新 API，`media add --connection ID` 可给已有 API 增加模型并保留 Key。交互终端 `/media rename` 与 `/media default` 使用同一配置。保存、重命名、设置默认只修改本地配置，不调用聊天模型或供应商。不增加聊天输入框控件，也不启用 Core 的媒体功能；实际生成仍取决于已支持协议及供应商权限。

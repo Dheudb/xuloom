@@ -117,6 +117,26 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unchanged, other)
         self.assertEqual(config.resolve(other["connectionId"], other["id"])[1], "OWNED_SECRET")
 
+    async def test_kind_default_routes_real_submission_and_rename_preserves_saved_job(self):
+        first = self.add()
+        second = config.save_model({'connectionName': 'Second API', 'kind': 'image', 'model': 'owned-model',
+                                    'base_url': self.base+'/second/v1', 'apiKey': 'SECOND_FIXTURE'})[-1]
+        config.set_default('image', second['connectionId'], second['id'])
+        result = await self.call(kind='image', prompt='Generate default fixture')
+        self.assertFalse(result['is_error'], result)
+        record = jobs.load(self.engine.tool_context, self.latest()['id'])
+        self.assertEqual(record['binding']['id'], second['connectionId'])
+        posts = [r for r in self.requests if r['method']=='POST']
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]['path'], '/second/v1/images/generations')
+        self.assertEqual(posts[0]['auth'], 'Bearer SECOND_FIXTURE')
+        config.rename_connection(second['connectionId'], 'Renamed provider')
+        config.set_default('image', first['connectionId'], first['id'])
+        result = await self.call(action='status', job_id=record['id'])
+        self.assertFalse(result['is_error'], result)
+        self.assertEqual(len([r for r in self.requests if r['method']=='POST']), 1)
+        self.assertEqual(jobs.load(self.engine.tool_context, record['id'])['binding'], record['binding'])
+
     async def test_standard_image_b64_and_reference_edit_publish_real_files(self):
         row = self.add()
         result = await self.call(row, inputs={"size": "1024x1024"})

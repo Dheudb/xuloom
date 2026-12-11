@@ -69,7 +69,7 @@ export function SettingsDialog({
   initialTab?: string;
 }) {
   const [tab, setTab] = useState(CORE && ["readiness", "media", "maintenance", "remote"].includes(initialTab || "") ? "model" : initialTab || "model");
-  const extensionView = ["skills", "agents", "mcp"].includes(initialTab || "");
+  const extensionView = ["skills", "agents", "mcp", "media"].includes(initialTab || "");
   const dialogRef = useRef<HTMLElement>(null);
   // Pages backed by plugins appear only while their plugin is loaded (e.g. media → 生成模型).
   const [pluginMethods, setPluginMethods] = useState<string[]>([]);
@@ -189,9 +189,9 @@ export function SettingsDialog({
               buttons[event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowUp" ? -1 : 1) + buttons.length) % buttons.length]?.click();
             }}>
             {(extensionView ? [
-              { heading: t("扩展"), items: [{ id: "skills", label: "Skills", icon: Puzzle }, { id: "agents", label: "Subagents", icon: Bot }, { id: "mcp", label: t("MCP 服务"), icon: Plug }] },
+              { heading: t("扩展"), items: [{ id: "skills", label: "Skills", icon: Puzzle }, { id: "agents", label: "Subagents", icon: Bot }, { id: "mcp", label: t("MCP 服务"), icon: Plug }, { id: "media", label: t("生成模型"), icon: ImagePlus }] },
             ] : [
-              { heading: t("日常使用"), items: [{ id: "model", label: t("模型连接"), icon: KeyRound }, { id: "search", label: t("网页搜索"), icon: Search }, { id: "media", label: t("生成模型"), icon: ImagePlus }, { id: "cost", label: t("费用"), icon: Coins }] },
+              { heading: t("日常使用"), items: [{ id: "model", label: t("模型连接"), icon: KeyRound }, { id: "search", label: t("网页搜索"), icon: Search }, { id: "cost", label: t("费用"), icon: Coins }] },
               { heading: t("工作区与数据"), items: [{ id: "workspace", label: t("工作区"), icon: FolderOpen }, { id: "archives", label: t("已归档会话"), icon: Archive }, { id: "maintenance", label: t("备份与维护"), icon: Archive }] },
               { heading: t("高级"), items: [{ id: "readiness", label: t("任务准备"), icon: Check }, { id: "remote", label: t("SSH 远程"), icon: Server }] },
             ]).map(group => ({ ...group, items: group.items.filter(({ id }) => (!CORE || !["readiness", "media", "maintenance", "remote"].includes(id)) && (id !== "media" || mediaAvailable)) })).filter(group => group.items.length).map(group => <div className="settings-nav-group" key={group.heading}>
@@ -231,6 +231,7 @@ export function SettingsDialog({
             }}><Plus size={14} />{t("新增")}</button>
             <button aria-label={t("删除 API")} title={t("删除此连接")} className="danger" disabled={!savedConnection || saving || discovering || deleting} onClick={() => { setDeleteId(form.connectionId); setError(""); }}><Trash2 size={15} /></button>
           </div>
+          <label>{t("连接名称")}<input aria-label={t("连接名称")} value={form.connectionName} onChange={(event) => setForm({ ...form, connectionName: event.target.value })} /></label>
           {deleteId === savedConnection?.connectionId && <div className="api-delete-confirm" role="group" aria-label={t("确认删除 API 连接")}>
             <p>{tx("删除「{value}」及其 {length} 个模型配置？保存的 Key 也会删除，聊天记录会保留。", { value: <span>{displayName(savedConnection.connectionName)}</span>, length: savedConnection.models.length })}</p>
             <div className="actions"><button onClick={() => setDeleteId("")}>{t("保留 API")}</button>
@@ -329,7 +330,7 @@ export function SettingsDialog({
           </div>
           <details className="model-options" open={searchOptionsOpen} onToggle={event => setSearchOptionsOpen(event.currentTarget.open)}><summary><span>{t("更多设置")}</span><small>{t("思考、上下文与连接")}</small><ChevronDown size={15} /></summary><div className="model-options-body">
             <ContextSettings provider={form.provider} value={form.modelContext[form.model]} spec={savedConnection?.baseUrl === form.baseUrl && savedConnection?.provider === form.provider ? savedConnection.modelSpecs?.[form.model] : undefined} change={value => setForm({ ...form, modelContext: { ...form.modelContext, [form.model]: value } })} />
-            <section className="model-option-section"><h4>{t("连接选项")}</h4><div className="model-options-grid">          <label>{t("连接名称")}<input aria-label={t("连接名称")} value={form.connectionName} onChange={(event) => setForm({ ...form, connectionName: event.target.value })} /></label>
+            <section className="model-option-section"><h4>{t("连接选项")}</h4><div className="model-options-grid">
           <label>{t("连接方式")}<select aria-label={t("连接方式")} value={form.networkMode}
               onChange={(e) => setForm({ ...form, networkMode: e.target.value as NonNullable<ModelConfig["networkMode"]> })}>
               <option value="auto">{t("自动（记住可用线路）")}</option>

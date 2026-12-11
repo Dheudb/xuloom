@@ -10,7 +10,7 @@ import uuid
 
 NAME = "media"
 
-_CONFIG_METHODS = ("media.connections", "media.save", "media.remove", "media.models", "media.saveModel", "media.removeModel")
+_CONFIG_METHODS = ("media.connections", "media.save", "media.remove", "media.models", "media.saveModel", "media.removeModel", "media.renameConnection", "media.setDefault")
 
 
 def register(api):
@@ -31,14 +31,20 @@ def _config_rpc(method):
         if method == "media.connections":
             return {"connections": config.public_connections()}
         if method == "media.models":
-            return {"models": config.public_models()}
+            return {"models": config.public_models(), "defaults": config.default_models()}
         context.require_idle()
+        if method == 'media.renameConnection':
+            models = await asyncio.to_thread(config.rename_connection, params.get('connectionId'), params.get('name'))
+            return {'models': models, 'defaults': config.default_models()}
+        if method == 'media.setDefault':
+            defaults = await asyncio.to_thread(config.set_default, params.get('kind'), params.get('connectionId'), params.get('modelId'))
+            return {'models': config.public_models(), 'defaults': defaults}
         if method == "media.saveModel":
-            return {"models": await asyncio.to_thread(config.save_model, params.get("model"))}
+            return {"models": await asyncio.to_thread(config.save_model, params.get("model")), "defaults": config.default_models()}
         if method == "media.removeModel":
             if params.get("confirm") is not True:
                 raise ValueError("请确认移除生成模型")
-            return {"models": await asyncio.to_thread(config.remove_model, params.get("connectionId"), params.get("modelId"))}
+            return {"models": await asyncio.to_thread(config.remove_model, params.get("connectionId"), params.get("modelId")), "defaults": config.default_models()}
         if method == "media.remove" and params.get("confirm") is not True:
             raise ValueError("请确认移除媒体连接；这不会取消供应商已有任务")
         if method == "media.save":

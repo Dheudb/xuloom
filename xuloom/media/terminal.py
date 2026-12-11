@@ -3,7 +3,7 @@ from getpass import getpass
 
 from xuloom.media import config, jobs
 
-KINDS = {"image": "图片 / Image", "video": "视频 / Video", "speech": "语音 / Speech", "sound": "音效 / Sound", "music": "音乐 / Music"}
+KINDS = {"image": "图片 / Image", "image-edit": "图片编辑 / Image edit", "video": "视频 / Video", "speech": "语音 / Speech", "sound": "音效 / Sound", "music": "音乐 / Music"}
 
 
 def choose(tui, title, rows):
@@ -19,7 +19,7 @@ def model(tui):
     rows = [row for row in config.public_models() if row["kind"] == kind or kind == "image" and row["kind"] == "image-edit"]
     if not rows:
         raise ValueError("No model configured for this type; use /media add / 此用途尚未配置模型")
-    identity = choose(tui, "选择生成模型 / Select media model", [(str(index), row["model"] + " · " + row["base_url"])
+    identity = choose(tui, "选择生成模型 / Select media model", [(str(index), row["connectionName"] + " · " + row["model"] + " · " + row["base_url"] + " (" + row["connectionId"][-8:] + "/" + row["id"][-8:] + ")")
         for index, row in enumerate(rows)])
     return rows[int(identity)] if identity else None
 
@@ -36,12 +36,12 @@ async def command(engine, text, tui, console):
     if not action:
         action = choose(tui, "媒体 / Media", [(key, label) for key, label in (
             ("generate", "选择模型并生成 / Generate"), ("list", "模型列表 / Models"), ("add", "添加模型 / Add model"),
-            ("edit", "编辑模型 / Edit model"), ("remove", "移除模型 / Remove model"), ("jobs", "本会话任务 / Session jobs"),
+            ("edit", "编辑模型 / Edit model"), ("rename", "重命名 API / Rename API"), ("default", "设置默认模型 / Set default"), ("remove", "移除模型 / Remove model"), ("jobs", "本会话任务 / Session jobs"),
             ("status", "查询任务 / Query job"), ("cancel", "请求取消任务 / Request cancellation"))])
     if not action:
         return
     if action == "list":
-        console.print_json(data={"models": config.public_models()})
+        console.print_json(data={"models": config.public_models(), "defaults": config.default_models()})
         return
     if action in {"jobs", "status", "cancel"}:
         records = jobs.listing(engine.tool_context)
@@ -53,8 +53,21 @@ async def command(engine, text, tui, console):
             receipt, record = await run_control(engine, action, identity)
             console.print_json(data={"job": record, "receipt": receipt})
         return
+    if action == 'rename':
+        rows=config.public_connections()
+        selected=choose(tui, '重命名 API / Rename API', [(r['id'],r['name']+' · '+r['base_url']) for r in rows])
+        if selected:
+            name=console.input('新名称 / New name (empty cancels): ').strip()
+            if name:config.rename_connection(selected,name)
+        return
+    if action == 'default':
+        selected=model(tui)
+        if selected:
+            config.set_default(selected['kind'],selected['connectionId'],selected['id'])
+            console.print('默认模型已保存 / Default model saved', markup=False)
+        return
     if action not in {"add", "edit", "remove", "generate"}:
-        raise ValueError("Use /media generate|list|add|edit|remove|jobs|status|cancel")
+        raise ValueError("Use /media generate|list|add|edit|rename|default|remove|jobs|status|cancel")
     row = None if action == "add" else model(tui)
     if action != "add" and row is None:
         return
@@ -70,6 +83,9 @@ async def command(engine, text, tui, console):
         name = console.input("Model (Enter to keep): ").strip() or (row["model"] if row else "")
         key = getpass("API Key (leave blank to keep saved key): ")
         value = {"kind": kind, "base_url": base, "model": name, "apiKey": key}
+        if not row:
+            api_name=console.input('API 名称 / API name (Enter: host name): ').strip()
+            if api_name:value['connectionName']=api_name
         if row:
             value.update(connectionId=row["connectionId"], id=row["id"])
         if choose(tui, "保存配置，不发起生成 / Save without generation", [("yes", "保存 / Save")]):
