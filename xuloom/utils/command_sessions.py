@@ -66,6 +66,8 @@ class CommandSessions:
         try:
             if self.execution_sandbox and self.execution_sandbox.enabled:
                 launch = self.execution_sandbox.prepare(argv=argv, command=command, cwd=cwd, timeout_ms=timeout_ms)
+                if launch.environment is not None:
+                    options["env"] = launch.environment
                 process = await spawn_owned(argv=launch.argv, **options)
             else:
                 process = await spawn_owned(argv=argv, command=command, **options)

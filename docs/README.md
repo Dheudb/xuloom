@@ -32,3 +32,5 @@
 完整 ZIP 的体积精简和依赖保留：[打包体积](packaging-size.md)。
 
 - [Local backup, restore, diagnostics and Windows updates](maintenance.md)
+
+Linux x86_64 预览包的安装、限制和构建见 [Linux 桌面](linux-desktop.md)。

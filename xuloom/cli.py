@@ -67,6 +67,9 @@ def parser():
     mcp.add_argument("--client-auth", choices=("auto","none","client_secret_basic","client_secret_post"), default="auto")
     mcp.add_argument("--no-browser", action="store_true")
     mcp.add_argument("--json", action="store_true")
+    check = sub.add_parser("sandbox-check", help="Probe execution isolation without a model request or changing settings")
+    check.add_argument("--cwd", default=os.getcwd())
+    check.add_argument("--json", action="store_true")
     cleanup = sub.add_parser("sandbox-cleanup", help="Inspect or explicitly retry owned Windows isolation cleanup; no model request")
     cleanup.add_argument("--cwd", default=os.getcwd())
     cleanup.add_argument("--id", help="Retry the specified saved cleanup record; omitted lists pending records")
@@ -480,6 +483,10 @@ async def dispatch(args, emit):
                 store.migrate()
             output["mcp"] = storage_status(data)
         return output
+    if args.command == "sandbox-check":
+        from xuloom.security.execution import ExecutionSandbox
+        state = await asyncio.to_thread(ExecutionSandbox(args.cwd).status, probe=True, refresh=True)
+        return {"ok": state["available"], "reason": "completed" if state["available"] else "blocked", **state}
     if args.command == "sandbox-cleanup":
         from xuloom.security.sandbox_cleanup import pending, retry
         report = retry(args.cwd, args.id) if args.id else None

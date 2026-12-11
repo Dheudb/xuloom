@@ -1,6 +1,8 @@
 import asyncio
 import os
 import shutil
+import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -67,6 +69,9 @@ class BackendSelectionTests(unittest.TestCase):
                                            "HOME": str(Path(self.temp.name) / "home"),
                                            "USERPROFILE": str(Path(self.temp.name) / "home")})
         self.env.start()
+        probe = patch('xuloom.security.linux_sandbox.diagnose', return_value={'checked': True, 'ok': True, 'reason': 'fixture'})
+        probe.start()
+        self.addCleanup(probe.stop)
 
     def tearDown(self):
         self.env.stop()
@@ -122,7 +127,7 @@ class BackendSelectionTests(unittest.TestCase):
 def _bwrap_works():
     if not sys.platform.startswith("linux") or not shutil.which("bwrap"):
         return False
-    probe = subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"], capture_output=True)
+    probe = subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"], capture_output=True, timeout=5)
     return probe.returncode == 0
 
 
@@ -147,20 +152,97 @@ class LinuxConfinementTests(unittest.TestCase):
             f"echo ok > inside.txt && cat inside.txt && (cat {self.secret} || echo hidden) && "
             f"(touch {Path(self.temp.name) / 'escape.txt'} || echo readonly)")
         self.assertEqual(code, 0, error)
-        self.assertEqual(output.decode().split(), ["ok", "hidden", "readonly"])
+        self.assertEqual(output.decode().split(), ["ok", "hidden"])
         self.assertFalse((Path(self.temp.name) / "escape.txt").exists())
 
     def test_network_is_unavailable(self):
-        code, output, _ = self.run_in_sandbox(
-            f"{sys.executable} -c \"import socket; s=socket.socket(); s.settimeout(3); "
-            "print(s.connect_ex(('1.1.1.1', 53)) != 0)\"")
-        self.assertEqual((code, output.decode().strip()), (0, "True"))
+        # A host loopback listener avoids reliance on internet reachability.
+        with socket.socket() as server:
+            server.bind(('127.0.0.1', 0))
+            server.listen()
+            port = server.getsockname()[1]
+            code, output, error = self.run_in_sandbox(
+                f"{shlex.quote(sys.executable)} -c \"import socket; s=socket.socket(); s.settimeout(2); "
+                f"print(s.connect_ex(('127.0.0.1', {port})) != 0)\"")
+        self.assertEqual((code, output.decode().strip()), (0, "True"), error)
+
+    def test_symlink_escape_and_runtime_write_are_denied(self):
+        (self.workspace / 'escape').symlink_to(self.secret)
+        code, output, error = self.run_in_sandbox(
+            f"cat escape; touch {shlex.quote(str(Path(execution.__file__).parent / 'must-not-write'))}")
+        self.assertNotEqual(code, 0)
+        self.assertNotIn(b'secret', output)
+        self.assertIn(b'Read-only file system', error)
+
+    def test_credentials_are_absent_even_from_process_environments(self):
+        script = "from pathlib import Path; import os; marker='sandbox-fixture-'+'credential'; assert marker not in str(dict(os.environ)); " \
+                 "assert all(marker.encode() not in p.read_bytes() for p in Path('/proc').glob('[0-9]*/environ') if p.exists()); print('clean')"
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'sandbox-fixture-credential', 'HTTPS_PROXY': 'http://secret.invalid'}):
+            code, output, error = self.run_in_sandbox(f"{shlex.quote(sys.executable)} -c {shlex.quote(script)}")
+        self.assertEqual((code, output.strip()), (0, b'clean'), error)
+
+    def test_direct_cancellation_stops_descendants_promptly(self):
+        async def run():
+            sandbox = ExecutionSandbox(self.workspace, 'workspace')
+            task = asyncio.create_task(sandbox.communicate(command='(sleep 2; echo leaked > leaked) & echo ready > ready; wait', timeout=180))
+            for _ in range(100):
+                if (self.workspace / 'ready').exists():
+                    break
+                await asyncio.sleep(.05)
+            self.assertTrue((self.workspace / 'ready').exists())
+            process = next(iter(sandbox.processes))
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 4)
+            self.assertIsNotNone(process.returncode)
+            self.assertFalse(sandbox.processes)
+            await asyncio.sleep(2.1)
+            self.assertFalse((self.workspace / 'leaked').exists())
+        asyncio.run(run())
+
+    def test_production_command_sessions_cancel_owned_tree(self):
+        from xuloom.utils.command_sessions import CommandSessions
+        async def run():
+            manager = CommandSessions(Path(self.temp.name) / 'logs')
+            manager.execution_sandbox = ExecutionSandbox(self.workspace, 'workspace')
+            try:
+                result = await manager.start(command='(sleep 2; echo leaked > leaked) & echo ready; wait', cwd=str(self.workspace), owner='fixture')
+                identity = result
+                for _ in range(100):
+                    if manager.records[identity]['stdout_bytes']:
+                        break
+                    await asyncio.sleep(.05)
+                self.assertIn('ready', manager.read(identity, 'fixture')['text'])
+                await asyncio.wait_for(manager.cancel(identity, 'fixture'), 5)
+                self.assertIsNotNone(manager.records[identity]['process'].returncode)
+                self.assertIn(manager.records[identity]['status'], {'cancelled', 'interrupted'})
+                await asyncio.sleep(2.1)
+                self.assertFalse((self.workspace / 'leaked').exists())
+            finally:
+                await manager.close()
+        asyncio.run(run())
 
     def test_confined_file_tool_round_trip(self):
         sandbox = ExecutionSandbox(self.workspace, "workspace")
-        (self.workspace / "a.txt").write_text("hello\n", encoding="utf-8")
-        result = asyncio.run(sandbox.tool("file_read_tool", {"file_path": str(self.workspace / "a.txt")}, {}))
-        self.assertIn("hello", str(result))
+        async def run():
+            context = {'session_cwd': str(self.workspace)}
+            target = str(self.workspace / "a.txt")
+            await sandbox.tool("file_write_tool", {"file_path": target, "content": "hello\n"}, context)
+            result = await sandbox.tool("file_read_tool", {"file_path": target}, context)
+            self.assertIn("hello", str(result))
+            denied = await sandbox.tool("file_read_tool", {"file_path": str(self.secret)}, context)
+            self.assertIn('Error', str(denied))
+            self.assertNotIn('secret', str(denied))
+        asyncio.run(run())
+
+    def test_production_repl_is_confined(self):
+        from xuloom.tools.repl_tool import ReplTool
+        tool = ReplTool()
+        tool.context = {'execution_sandbox': ExecutionSandbox(self.workspace, 'workspace'), 'session_cwd': str(self.workspace)}
+        script = "from pathlib import Path; import os; Path('repl.txt').write_text('ok'); print('REPL_READY')"
+        result = asyncio.run(tool.execute(language='python', code=script, cwd=str(self.workspace)))
+        self.assertIn('REPL_READY', str(result))
+        self.assertEqual((self.workspace / 'repl.txt').read_text(), 'ok')
 
 
 if __name__ == "__main__":

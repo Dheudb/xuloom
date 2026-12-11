@@ -1,4 +1,5 @@
 """Local terminal controls. No model requests or additional system instructions."""
+import asyncio
 import base64
 import hashlib
 import json
@@ -62,8 +63,8 @@ async def session_setting(engine, name, value):
     elif name == "sandbox":
         from xuloom.security.execution import ExecutionSandbox
         candidate = ExecutionSandbox(engine.session_cwd, value)
-        if candidate.enabled and not candidate.status()["available"]:
-            raise ValueError(candidate.status()["message"])
+        if candidate.enabled and not (await asyncio.to_thread(candidate.status, probe=True))["available"]:
+            raise ValueError((await asyncio.to_thread(candidate.status, probe=True))["message"])
         if engine.sandbox_manager.active_sandbox:
             raise ValueError("Exit the workspace copy before changing execution isolation / 请先退出工作区副本隔离")
         previous = engine.execution_sandbox.mode
@@ -100,6 +101,10 @@ async def settings_command(engine, text, tui, console):
     choices["mode"] = tuple(profile(engine.config.edition)["collaborationModes"])
     argument = argument.strip().lower()
     if argument == "status":
+        if name == "sandbox":
+            result = await asyncio.to_thread(engine.execution_sandbox.status, probe=True, refresh=True)
+            console.print(json.dumps(result, ensure_ascii=False, indent=2), markup=False)
+            return
         console.print({"mode": engine.collaboration_mode, "permissions": engine.permission_manager.approval_policy.mode,
                        "sandbox": engine.execution_sandbox.mode}[name], markup=False)
         return

@@ -97,10 +97,11 @@ def seatbelt_profile(*, workspace, read_roots, temporary):
 
 
 class PreparedLaunch:
-    def __init__(self, argv, directory, api=None, event=None, finished=None):
+    def __init__(self, argv, directory, api=None, event=None, finished=None, environment=None):
         self.argv, self.directory, self.api, self.event = argv, directory, api, event
         self.finished = finished
         self.cleanup_issues = []
+        self.environment = environment
 
     def cancel(self):
         if self.event:
@@ -138,19 +139,31 @@ class ExecutionSandbox:
         "macos-seatbelt": "macOS seatbelt (experimental): deny-by-default profile, writable workspace and temp only, no network",
     }
 
-    def status(self):
+    def status(self, *, probe=False, refresh=False):
         backend = detect_backend()
         from xuloom.security.sandbox_cleanup import pending
+        diagnostic = {'checked': False, 'ok': None, 'reason': 'not_applicable'}
+        if backend == 'linux-bwrap':
+            from xuloom.security.linux_sandbox import diagnose
+            diagnostic = diagnose(run=probe, refresh=refresh)
+        elif backend is None and sys.platform.startswith('linux'):
+            diagnostic = {'checked': bool(probe), 'ok': False, 'reason': 'missing_dependency'}
+        available = backend is not None and diagnostic.get('ok') is not False
         if backend:
             message = self.BACKEND_MESSAGES[backend]
+            if not available:
+                message = 'Linux sandbox self-check failed (' + diagnostic['reason'] + '); no host fallback. ' + diagnostic.get('detail', '')
         elif sys.platform.startswith("linux"):
             message = "Install bubblewrap (bwrap) to enable workspace isolation on Linux; workspace mode fails closed"
         elif sys.platform == "darwin":
             message = "sandbox-exec is unavailable; workspace mode fails closed"
         else:
             message = "This platform has no validated system execution backend; workspace mode fails closed"
-        return {"mode": self.mode, "available": backend is not None, "backend": backend,
+        return {"mode": self.mode, "available": available, "backend": backend,
             "experimental": backend in {"linux-bwrap", "macos-seatbelt"},
+            "probe": diagnostic,
+            "network_policy": {"workspace_commands": "blocked", "model_requests": "host-configured",
+                "web_tools": "blocked", "mcp_browser_lsp": "blocked", "automatic_host_fallback": False},
             "cleanup_issues": pending(self.workspace) if backend == "windows-lpac" else [],
             "network": "blocked-in-tool-processes" if self.enabled else "host",
             "message": message,
@@ -163,7 +176,7 @@ class ExecutionSandbox:
     def prepare(self, *, argv=None, command=None, cwd=None, timeout_ms=None, read_roots=()):
         if not self.enabled:
             raise ValueError("A sandbox launch requires workspace execution mode")
-        status = self.status()
+        status = self.status(probe=True)
         if not status["available"]:
             raise SandboxUnavailable(status["message"])
         if status["cleanup_issues"]:
@@ -252,7 +265,7 @@ class ExecutionSandbox:
         if backend == "linux-bwrap":
             launch_argv = bwrap_argv(argv, workspace=root, cwd=cwd, read_roots=roots, timeout_ms=timeout_ms,
                                      bwrap=shutil.which("bwrap") or "bwrap", timeout_program=shutil.which("timeout"))
-            return PreparedLaunch(launch_argv, None)
+            return PreparedLaunch(launch_argv, None, environment=restricted_posix_environment("/tmp"))
         directory = tempfile.TemporaryDirectory(prefix="xuloom-launch-")
         temporary = Path(directory.name).resolve()
         profile = seatbelt_profile(workspace=root, read_roots=roots, temporary=temporary)
@@ -271,13 +284,16 @@ class ExecutionSandbox:
         try:
             options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
             process = await asyncio.create_subprocess_exec(*launch.argv, stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **options)
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=launch.environment, **options)
             self.processes.add(process)
             output, error = await asyncio.wait_for(process.communicate(data), timeout + 30)
             return process.returncode, output, error
         finally:
             if process and process.returncode is None:
                 launch.cancel()
+                if os.name != "nt":
+                    from xuloom.utils.owned_process import stop_tree
+                    await stop_tree(process)
                 try:
                     await asyncio.wait_for(process.wait(), 25)
                 except asyncio.TimeoutError:

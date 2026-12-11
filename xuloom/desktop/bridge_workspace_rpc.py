@@ -271,8 +271,8 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
             bridge.require_idle()
             mode = params.get("mode")
             candidate = ExecutionSandbox(str(bridge.cwd), mode)
-            if candidate.enabled and not candidate.status()["available"]:
-                raise ValueError(candidate.status()["message"])
+            if candidate.enabled and not (await asyncio.to_thread(candidate.status, probe=True))["available"]:
+                raise ValueError((await asyncio.to_thread(candidate.status, probe=True))["message"])
             if bridge.engine:
                 bridge.engine.require_writer()
                 if bridge.engine.sandbox_manager.active_sandbox:
@@ -301,7 +301,7 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
                     if not manager.save_session_state(bridge.resume_id, raw["messages"], raw["metadata"]):
                         raise OSError("执行隔离设置保存失败")
             bridge.execution_mode = mode
-        result = ExecutionSandbox(str(bridge.cwd), bridge.execution_mode).status()
+        result = await asyncio.to_thread(ExecutionSandbox(str(bridge.cwd), bridge.execution_mode).status, probe=True, refresh=bool(params.get("refresh")))
         return True, {"executionMode": bridge.execution_mode, **result}
 
     if method == "collaboration.set":

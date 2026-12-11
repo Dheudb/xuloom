@@ -14,6 +14,7 @@ test("portable app uses its runtime and ignores developer/system overrides", () 
     assert.equal(
       resolveEnginePython({
         packaged: true,
+        platform: "win32",
         resourcesPath: root,
         projectRoot: "missing",
         env: { XULOOM_PYTHON: "missing-system-python" },
@@ -30,6 +31,7 @@ test("missing portable runtime reports a damaged package without a system fallba
     () =>
       resolveEnginePython({
         packaged: true,
+        platform: "win32",
         resourcesPath: path.join(os.tmpdir(), "xuloom-missing-runtime"),
         env: { XULOOM_PYTHON: "python" },
       }),
@@ -46,4 +48,19 @@ test("source development retains an explicit interpreter override", () => {
     }),
     "developer-python",
   );
+});
+
+test("Linux portable runtime is bundled and never falls back to system Python", () => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"xuloom-linux-runtime-"));
+  try {
+    const executable=path.join(root,"python/bin/python3");
+    fs.mkdirSync(path.dirname(executable),{recursive:true});fs.writeFileSync(executable,"fixture");
+    assert.equal(resolveEnginePython({packaged:true,platform:"linux",resourcesPath:root,env:{XULOOM_PYTHON:"system-python"}}),executable);
+  } finally {fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test("Linux edition metadata does not assume the Windows Python layout", () => {
+  const {editionManifestPath}=require('../electron/runtime.cjs');
+  assert.equal(editionManifestPath({packaged:true,resourcesPath:'/app/resources',platform:'linux'}),path.join('/app/resources','app','editions.json'));
+  assert.equal(editionManifestPath({packaged:true,resourcesPath:'/app/resources',platform:'win32'}),path.join('/app/resources','python/Lib/site-packages/xuloom/editions.json'));
 });

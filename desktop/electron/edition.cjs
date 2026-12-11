@@ -4,8 +4,7 @@ const { dataDirectory } = require("./workspace.cjs");
 function initializeEdition(app) {
   const metadata = JSON.parse(fs.readFileSync(path.join(__dirname, "../package.json"), "utf8"));
   const id = metadata.edition || process.env.XULOOM_EDITION || "full";
-  const file = app.isPackaged ? path.join(process.resourcesPath, "python/Lib/site-packages/xuloom/editions.json")
-    : path.resolve(__dirname, "../../xuloom/editions.json");
+  const file = require('./runtime.cjs').editionManifestPath({packaged: app.isPackaged, resourcesPath: process.resourcesPath});
   const profiles = JSON.parse(fs.readFileSync(file, "utf8"));
   if (!profiles[id]) throw new Error("Unknown Xuloom edition");
   process.env.XULOOM_EDITION = id;

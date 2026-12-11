@@ -4,6 +4,12 @@
 
 ## [未发布]
 
+## [0.2.43] - 2026-12-11
+
+- Linux 隔离默认保持关闭。桌面和 CLI 增加实际 bubblewrap 自检与显式重新检测，区分缺少依赖、命名空间拒绝和探测超时，失败不回退宿主执行；明确工具断网与宿主模型连接的边界。
+- 修复 Linux 启动器外层环境变量未过滤、直接沙箱工作进程取消等待过久的问题，实测文件/软链接边界、凭据环境、命令断网和进程树取消。无新增默认 Prompt、持久状态或模型调用。
+- 增加 Linux x86_64 Debian/Ubuntu 预览包的构建入口，内置 Python；修正桌面按平台定位内置解释器，缺失时仍拒绝回退系统 Python。Windows Full/Core 继续共用原安装路径。
+
 ## [0.2.42] - 2026-12-11
 
 - 从 API 获取模型时同步识别接口声明的推理档位（含 xj 的 x_features.reasoning_efforts / reasoning_none），一次导入全部模型的配置；已手动设置的模型保持优先，不根据模型别名切换协议，不默认提高推理强度，不发起生成探测。
@@ -549,7 +555,8 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.42...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.43...HEAD
+[0.2.43]: https://github.com/Dheudb/xuloom/compare/v0.2.42...v0.2.43
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13

@@ -6,9 +6,10 @@ function resolveEnginePython({
   resourcesPath,
   projectRoot,
   env = process.env,
+  platform = process.platform,
 }) {
   if (packaged) {
-    const executable = path.join(resourcesPath, "python", "python.exe");
+    const executable = path.join(resourcesPath, "python", ...(platform === "win32" ? ["python.exe"] : ["bin", "python3"]));
     if (!fs.existsSync(executable))
       throw new Error("应用内置运行时缺失，请重新解压完整的 Xuloom 程序包。");
     return executable;
@@ -24,4 +25,8 @@ function resolveEnginePython({
   }
   return "python";
 }
-module.exports = { resolveEnginePython };
+function editionManifestPath({packaged, resourcesPath, platform=process.platform}) {
+  if (!packaged) return path.resolve(__dirname, '../../xuloom/editions.json');
+  return path.join(resourcesPath, platform === 'win32' ? 'python/Lib/site-packages/xuloom/editions.json' : 'app/editions.json');
+}
+module.exports = { resolveEnginePython, editionManifestPath };

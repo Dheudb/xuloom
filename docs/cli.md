@@ -121,3 +121,5 @@ Skills、子代理和 MCP 与桌面端共用引擎实现。CLI 在启动时读�
 非交互方式：`xuloom search-config --default --service brave --key-env BRAVE_API_KEY`；`--connection my-api --service jina` 单独指定；`--connection my-api --backend auto` 恢复自动；`--default --json` 查看默认配置。旧的 `search-config --service ...` 继续设置全局默认。设置过程不发起搜索或模型请求。
 
 Core 与完整版共享这些配置菜单；配置搜索不会向 Core 自动增加未安装的搜索工具。运行中的任务、子代理或命令必须先停止或结束，再切换。
+
+`xuloom sandbox-check --cwd /path/to/project --json` 可在不创建引擎、不请求模型和不修改执行设置的情况下检测隔离后端。Linux 会实际启动 bubblewrap；详见[执行隔离](queue-and-isolation.md#linux-自检与联网边界)。
