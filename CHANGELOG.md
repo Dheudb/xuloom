@@ -4,6 +4,10 @@
 
 ## [未发布]
 
+## [0.2.42] - 2026-12-11
+
+- 从 API 获取模型时同步识别接口声明的推理档位（含 xj 的 x_features.reasoning_efforts / reasoning_none），一次导入全部模型的配置；已手动设置的模型保持优先，不根据模型别名切换协议，不默认提高推理强度，不发起生成探测。
+
 ## [0.2.41] - 2026-12-11
 
 - 媒体 API 名称输入框与“保存名称”按钮统一高度、上下对齐；添加或编辑生成模型时自动聚焦并滚动到表单，避免表单在视区外看起来无响应。补充禁用/可用按钮、多窗口尺寸及各类添加模型的本地回归。
@@ -545,7 +549,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.41...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.42...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -614,3 +618,4 @@
 [0.2.39]: https://github.com/Dheudb/xuloom/compare/v0.2.38...v0.2.39
 [0.2.40]: https://github.com/Dheudb/xuloom/compare/v0.2.39...v0.2.40
 [0.2.41]: https://github.com/Dheudb/xuloom/compare/v0.2.40...v0.2.41
+[0.2.42]: https://github.com/Dheudb/xuloom/compare/v0.2.41...v0.2.42

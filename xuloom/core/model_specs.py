@@ -34,6 +34,24 @@ def metadata_window(row):
     return min(values) if values else None
 
 
+def metadata_reasoning(row, provider):
+    """Read declared Chat effort levels, independently of model names/transport."""
+    if provider != 'openai':
+        return None
+    from xuloom.core.reasoning import EFFORTS, normalize_profile
+    features = row.get('x_features')
+    features = features if isinstance(features, dict) else {}
+    values = features.get('reasoning_efforts', row.get('reasoning_efforts'))
+    if (not isinstance(values, list) or not values or len(values) > 32
+            or any(not isinstance(value, str) or value not in EFFORTS for value in values)):
+        return None
+    selected = set(values)
+    if features.get('reasoning_none') is True:
+        selected.add('none')
+    return normalize_profile({'adapter': 'openai', 'efforts': [value for value in EFFORTS if value in selected],
+                              'effort': 'default'}, provider)
+
+
 def context_spec(provider, model, base_url):
     """Context defaults do not imply a model transport or reasoning adapter."""
     spec = official(provider, model, base_url)

@@ -60,7 +60,7 @@ export function SettingsDialog({
   saveDirectory: (value: string) => Promise<string>;
   catalog: SessionCatalog;
   workspaceAction: (method: string, params: Record<string, unknown>) => Promise<void>;
-  discoverModels: (value: Record<string, unknown>) => Promise<{ models: string[]; modelContext?: ModelConfig["modelContext"] }>;
+  discoverModels: (value: Record<string, unknown>) => Promise<{ models: string[]; modelContext?: ModelConfig["modelContext"]; modelReasoning?: ModelConfig["modelReasoning"] }>;
   deleteConnection: (connectionId: string) => Promise<ModelConfig>;
   extensions?: { busy: boolean; invoke: (method: string, params?: Record<string, unknown>) => Promise<any>; changed: (value: Capabilities) => void; assign?: (name: string) => void };
   openMcp: () => void;
@@ -318,9 +318,9 @@ export function SettingsDialog({
                 for (const [name, context] of Object.entries(value.modelContext || {})) {
                   if (!modelContext[name]?.window) modelContext[name] = { ...context, ...modelContext[name], window: context.window };
                 }
-                return { ...previous, model: previous.model || models[0] || "", modelContext };
+                return { ...previous, model: previous.model || models[0] || "", modelContext, modelReasoning: { ...value.modelReasoning, ...previous.modelReasoning } };
               });
-              setDiscoveryStatus(t("已读取 {length} 个模型，识别 {count} 个上下文窗口；已有设置保留。", { length: value.models.length, count: Object.keys(value.modelContext || {}).length }));
+              setDiscoveryStatus(t("已读取 {length} 个模型，识别 {count} 个上下文窗口、{reasoning} 个推理配置；已有设置保留。", { length: value.models.length, count: Object.keys(value.modelContext || {}).length, reasoning: Object.keys(value.modelReasoning || {}).length }));
             } catch (e) { setError(String(e)); } finally { setDiscovering(false); }
           }}>{discovering ? t("正在获取…") : t("从 API 获取模型")}</button>
           {discoveryStatus && <span role="status">{discoveryStatus}</span>}</div>

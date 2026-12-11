@@ -1095,6 +1095,7 @@ export const english: Record<string, string> = {
   "推理强度": "Reasoning effort",
   "仅显示当前模型声明支持的档位；关闭 Thinking 时不发送强度参数": "Only levels the current model declares are shown; no effort is sent when Thinking is off",
   "思考设置": "Reasoning settings",
+  "已读取 {length} 个模型，识别 {count} 个上下文窗口、{reasoning} 个推理配置；已有设置保留。": "Loaded {length} models; detected {count} context windows and {reasoning} reasoning profiles; existing settings kept.",
   "接口格式": "API format",
   "推理参数格式": "Reasoning parameter format",
   "模型支持关闭 Thinking": "Model can turn Thinking off",

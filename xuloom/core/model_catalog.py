@@ -298,6 +298,7 @@ async def discover_models(cfg, params):
     url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path.rstrip("/") + "/models", parsed.query, ""))
     names = []
     contexts = {}
+    reasoning = {}
     from xuloom.core.network import model_http_client, model_error_message
     from xuloom.core.network_routes import RoutesUnavailable
     from xuloom.core.request_flow import connection_id
@@ -315,9 +316,12 @@ async def discover_models(cfg, params):
                     raise ValueError("此服务未返回标准模型列表，请手动填写模型 ID")
                 names.extend(row["id"] for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
                              and row.get("type", "chat") not in {"embedding", "embeddings", "rerank", "image", "audio"})
-                from xuloom.core.model_specs import metadata_window
+                from xuloom.core.model_specs import metadata_window, metadata_reasoning
                 for row in rows:
                     if not isinstance(row, dict) or row.get('id') not in names: continue
+                    profile = metadata_reasoning(row, provider)
+                    if profile:
+                        reasoning[row['id']] = profile
                     window = metadata_window(row)
                     if window:
                         previous_window = contexts.get(row['id'], {}).get('window', window)
@@ -336,4 +340,4 @@ async def discover_models(cfg, params):
         raise ValueError("无法连接模型列表接口，请检查连接方式和 API 地址；也可以手动填写模型 ID") from None
     except json.JSONDecodeError:
         raise ValueError("此服务未返回 JSON 模型列表，请手动填写模型 ID") from None
-    return {"models": model_ids(names), "modelContext": contexts}
+    return {"models": model_ids(names), "modelContext": contexts, "modelReasoning": reasoning}
