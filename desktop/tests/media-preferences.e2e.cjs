@@ -17,9 +17,27 @@ async function open(){
  await page.waitForFunction(()=>document.querySelector('.media-settings')?.getAttribute('aria-busy')==='false');
 }
 async function configView(){return page.evaluate(()=>window.xuloom.invoke('media.models'));}
+async function nameLayout(){
+ const rows=await page.locator('.media-api-name').evaluateAll(nodes=>nodes.map(row=>{
+  const input=row.querySelector('input').getBoundingClientRect(),button=row.querySelector('button').getBoundingClientRect();
+  return {inputTop:input.top,inputBottom:input.bottom,buttonTop:button.top,buttonBottom:button.bottom};
+ }));
+ assert(rows.length>0);
+ for(const row of rows){
+  assert(Math.abs(row.inputTop-row.buttonTop)<=1,`Media name input/button tops differ: ${JSON.stringify(row)}`);
+  assert(Math.abs(row.inputBottom-row.buttonBottom)<=1,`Media name input/button bottoms differ: ${JSON.stringify(row)}`);
+ }
+}
 async function add(name,kind='图片',model='same-model',existing){
  await page.getByRole('button',{name:'添加'+(kind==='图片编辑'?'图片':kind)+'模型',exact:true}).click();
  const form=page.locator('.generation-model-form');
+ await form.waitFor();
+ await page.waitForFunction(()=>{
+  const form=document.querySelector('.generation-model-form'),field=form?.querySelector('input,select'),panel=document.querySelector('.settings-content');
+  if(!field||!panel)return false;
+  const r=field.getBoundingClientRect(),p=panel.getBoundingClientRect();
+  return r.top>=p.top&&r.bottom<=p.bottom&&form.contains(document.activeElement);
+ },null,{timeout:3000});
  if(kind==='图片编辑') await form.getByLabel('图片用途',{exact:true}).selectOption('image-edit');
  if(existing) await form.getByLabel('选择媒体 API',{exact:true}).selectOption(existing);
  else{
@@ -36,6 +54,12 @@ async function add(name,kind='图片',model='same-model',existing){
  assert.equal(await page.getByRole('tab',{name:'生成模型',exact:true}).count(),0,'Media management belongs to Extensions');
  await page.getByRole('button',{name:'关闭设置',exact:true}).click();await open();
  await add('供应商甲');await add('供应商乙');
+ const originalSize=await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].getSize());
+ for(const size of [originalSize,[850,700]]){
+  await app.evaluate(({BrowserWindow},value)=>BrowserWindow.getAllWindows()[0].setSize(...value),size);
+  await nameLayout();
+ }
+ await app.evaluate(({BrowserWindow},value)=>BrowserWindow.getAllWindows()[0].setSize(...value),originalSize);
  let view=await configView();assert.equal(view.models.length,2);
  const first=view.models.find(m=>m.connectionName==='供应商甲'),second=view.models.find(m=>m.connectionName==='供应商乙');
  assert.notEqual(first.connectionId,second.connectionId);
@@ -45,7 +69,7 @@ async function add(name,kind='图片',model='same-model',existing){
  await picker.selectOption(JSON.stringify([second.connectionId,second.id]));
  await page.getByRole('status').filter({hasText:'默认模型已保存。'}).waitFor();
  const row=page.locator(`[data-connection-id="${second.connectionId}"]`);
- await row.getByLabel('媒体 API 名称',{exact:true}).fill('供应商乙改名');await row.getByRole('button',{name:'保存名称',exact:true}).click();
+ await row.getByLabel('媒体 API 名称',{exact:true}).fill('供应商乙改名');await nameLayout();await row.getByRole('button',{name:'保存名称',exact:true}).click();
  await page.getByRole('status').filter({hasText:'连接名称已保存。'}).waitFor();
  assert((await picker.locator('option:checked').innerText()).includes('供应商乙改名'));
  for(const [kind,label] of [['video','视频'],['speech','语音'],['sound','音效'],['music','音乐']]){

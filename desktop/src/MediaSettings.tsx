@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AudioLines, ImagePlus, Music2, Plus, Video } from "lucide-react";
 import { t, tServer, tx } from "./i18n";
 
@@ -23,6 +23,12 @@ export default function MediaSettings({ invoke, busy = false, hasSession, contro
   control?: (action: "status" | "cancel", identity: string) => Promise<void>;
 }) {
   const [rows, setRows] = useState<Model[]>([]), [draft, setDraft] = useState<Draft | null>(null);
+  const draftForm = useRef<HTMLFormElement>(null);
+  const [editorRequest, setEditorRequest] = useState(0);
+  function openDraft(value: Draft) { setDraft(value); setEditorRequest(request => request + 1); }
+  useEffect(() => {
+    if (editorRequest) draftForm.current?.querySelector<HTMLElement>("input:not([readonly]), select, textarea")?.focus();
+  }, [editorRequest]);
   const [defaults, setDefaults] = useState<Defaults>({});
   const [names, setNames] = useState<Record<string, string>>({});
   const connections = [...new Map(rows.map(row => [row.connectionId, row])).values()];
@@ -60,7 +66,7 @@ export default function MediaSettings({ invoke, busy = false, hasSession, contro
     setSaving(true); setError(""); setStatus("");
     try { await work(); } catch (error) { setError(String(error)); } finally { setSaving(false); }
   }
-  function edit(row: Model) { const { connectionId, id, kind, model, base_url, hasKey } = row; setDraft({ connectionId, id, kind, model, base_url, hasKey, apiKey: "" }); setDeleting(""); setError(""); setStatus(""); }
+  function edit(row: Model) { const { connectionId, id, kind, model, base_url, hasKey } = row; openDraft({ connectionId, id, kind, model, base_url, hasKey, apiKey: "" }); setDeleting(""); setError(""); setStatus(""); }
   return <div className="media-settings" aria-busy={loading}>
     <h3>{t("生成模型")}</h3>
     <p className="fine-print">{t("选择用途，填写 API 地址、Key 和模型名，然后直接在对话里描述你想生成的内容。")}</p>
@@ -82,7 +88,7 @@ export default function MediaSettings({ invoke, busy = false, hasSession, contro
     {categories.map(({ kind, icon: Icon, hint }) => <section className="generation-category" key={kind} aria-label={t("{value}生成模型", { value: labels[kind] })}>
       <header><div><h4><Icon size={17} />{tx("{value}生成模型", { value: labels[kind] })}</h4><p className="fine-print">{hint}</p></div>
         <button type="button" disabled={busy || saving || loading} aria-label={t("添加{value}模型", { value: labels[kind] })} onClick={() => {
-          setDraft({ kind, connectionName: "", base_url: "", apiKey: "", model: "" }); setError(""); setStatus("");
+          openDraft({ kind, connectionName: "", base_url: "", apiKey: "", model: "" }); setError(""); setStatus("");
         }}><Plus size={14} />{t("添加模型")}</button></header>
       {defaultPicker(kind)}
       {kind === "image" && defaultPicker("image-edit")}
@@ -98,7 +104,7 @@ export default function MediaSettings({ invoke, busy = false, hasSession, contro
             {deleting === identity && <button onClick={() => setDeleting("")}>{t("取消")}</button>}</div>
         </article>;
       })}
-      {draft && (draft.kind === kind || kind === "image" && draft.kind === "image-edit") && <form className="generation-model-form" onSubmit={event => {
+      {draft && (draft.kind === kind || kind === "image" && draft.kind === "image-edit") && <form ref={draftForm} className="generation-model-form" onSubmit={event => {
         event.preventDefault(); void action(async () => {
           const { hasKey: _, ...value } = draft;
           apply(await invoke("media.saveModel", { model: { ...value, model: value.model.trim(), base_url: value.base_url.trim() } }));

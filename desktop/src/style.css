@@ -2250,7 +2250,9 @@ body.panel-resizing iframe { pointer-events: none; }
 
 .media-api-list { margin: 18px 0 24px; }
 .media-api-name { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; align-items: end; margin: 12px 0; }
-.media-api-name button { margin: 0; height: 40px; }
+.media-api-name > label { margin: 0; min-width: 0; }
+.media-api-name input { height: 40px; }
+.media-api-name button { margin: 0; height: 40px; white-space: nowrap; }
 .media-api-name p { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
 .generation-default { display: block; margin: 12px 0; }
 .generation-default select, .media-api-name input { width: 100%; min-width: 0; }

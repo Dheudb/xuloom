@@ -4,6 +4,10 @@
 
 ## [未发布]
 
+## [0.2.41] - 2026-12-11
+
+- 媒体 API 名称输入框与“保存名称”按钮统一高度、上下对齐；添加或编辑生成模型时自动聚焦并滚动到表单，避免表单在视区外看起来无响应。补充禁用/可用按钮、多窗口尺寸及各类添加模型的本地回归。
+
 ## [0.2.40] - 2026-12-11
 
 - 模型设置中 API 选择框与连接名称增加 17px 间距，与其他表单项保持一致；补充实际布局回归。
@@ -541,7 +545,7 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.40...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.41...HEAD
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Dheudb/xuloom/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Dheudb/xuloom/compare/v0.2.12...v0.2.13
@@ -609,3 +613,4 @@
 
 [0.2.39]: https://github.com/Dheudb/xuloom/compare/v0.2.38...v0.2.39
 [0.2.40]: https://github.com/Dheudb/xuloom/compare/v0.2.39...v0.2.40
+[0.2.41]: https://github.com/Dheudb/xuloom/compare/v0.2.40...v0.2.41
