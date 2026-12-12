@@ -95,7 +95,8 @@ class CommandTool(BaseAgenticTool):
                 "stdin sends exact UTF-8 and closes by default; keep_stdin_open=true enables later write/eof. "
                 "Omit wait_ms to await foreground exit; 0 yields background, 1..120000 bounds waiting. Open stdin yields for interaction. Omit timeout_ms for no deadline. "
                 "If running, poll the same command_id; never restart a command just to wait. "
-                "Read stdout/stderr with next_offset until eof=true; require completed and exit_code=0 before parsing control JSON. "
+                "Page output with next_offset while has_more=true; running with no more bytes means wait, not EOF. "
+                "Parse control JSON only after completed, exit_code=0 and the full output is read. "
                 "capabilities reports platform support; command IDs belong to their agent; no PTYs.")
 
     async def execute(self, action="start", argv=None, command=None, cwd=None, command_id=None, stdin=None,

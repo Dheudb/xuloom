@@ -12,17 +12,20 @@ from pydantic import BaseModel, ConfigDict, Field
 from xuloom.core.messages import create_assistant_message, create_tool_result_message
 from xuloom.core.run_result import PersistenceError
 from xuloom.protocols.dsml import ToolProtocolError
-from xuloom.tools.tool_sequence import LiteralStep, digest, observation
+from xuloom.tools.tool_sequence import LiteralStep, ReceiptGuard, digest, observation
 
 FIELD = "__xuloom_continuation"
 KEY = "native_continuation"
-PROTOCOL = ("Optional __xuloom_continuation={nodes:[{id,tool,arguments,depends_on,when}]}. "
-    "Predeclare only known literal actions, never duplicate them. depends_on defaults to ['root'] (this call); use earlier IDs. "
-    "when=[{step:ancestor ID,path:[JSON keys],equals:JSON value}] defaults to []. "
-    "The runtime checks real receipts and permissions; missing evidence or new input returns control. Omit when interpretation is needed.")
+PROTOCOL = ("Optional __xuloom_continuation: an object with nodes (literal follow-up calls). "
+    "Each node has id, tool, arguments; depends_on defaults to ['root'] (this call), or earlier node IDs. "
+    "when is an array of {step, path:[JSON keys], equals:value} checks; [] means no extra condition. "
+    "False skips that branch; missing evidence returns control. Real receipts and permissions are checked. "
+    "No result substitutions. Omit the entire continuation when later arguments need interpretation; never duplicate declared calls.")
 
 
 class Decision(LiteralStep):
+    when: list[ReceiptGuard] = Field(default_factory=list,
+        description="All checks must match; false skips this branch and its dependents, missing evidence returns control")
     depends_on: list[str] = Field(default_factory=lambda: ["root"], min_length=1, max_length=128)
 
 
@@ -160,6 +163,7 @@ def observe(engine, tool_id, raw, receipt):
     name = graph["root"]["name"] if node_id == "root" else next(node["tool"] for node in graph["plan"]["nodes"] if node["id"] == node_id)
     if name == "command_tool" and (not isinstance(value, dict) or value.get("status") != "completed" or type(value.get("exit_code")) is not int or value["exit_code"] != 0):
         graph.update(status="deferred", reason="command_not_successful")
+    return node_id
 
 
 def restore(engine, value):
@@ -210,18 +214,8 @@ def restore(engine, value):
 def reconcile_messages(engine, graph):
     """Close the save-after-execution/before-message gap without replaying effects."""
     identities = {graph["id"], *(call_id(graph, node["id"]) for node in graph["plan"]["nodes"])}
-    present = {block.get("tool_use_id") for message in engine.messages for block in message.get("content", [])
-               if isinstance(block, dict) and block.get("type") == "tool_result"}
-    for message in list(engine.messages):
-        blocks = [block for block in message.get("content", []) if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id") in identities and block.get("id") not in present]
-        receipts = []
-        for block in blocks:
-            row = next((row for row in engine.recent_tool_activity if row.get("tool_use_id") == block["id"] and row.get("tool_result")), None)
-            if row:
-                receipts.append(copy.deepcopy(row["tool_result"]))
-                present.add(block["id"])
-        if receipts:
-            engine.messages.append(create_tool_result_message(receipts, source_assistant_uuid=message["_uuid"]))
+    from xuloom.core.tool_execution import reconcile_tool_results
+    reconcile_tool_results(engine, identities)
 
 
 def evaluate(guard, observations):

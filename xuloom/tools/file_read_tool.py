@@ -18,7 +18,7 @@ class FileReadToolInput(BaseModel):
     file_path: str = Field(..., description="The absolute path of the file to read.")
     offset: int = Field(None, description="The line number to start reading from (1-indexed). Negative values count from end.")
     limit: int = Field(None, ge=1, description="Number of lines; defaults to 2000. Continue at the returned next line.")
-    pages: str = Field(None, description="Page range for PDFs (e.g. '1-5'). Only used for PDF files.")
+    pages: str = Field(None, description="PDF page selection; text offset/limit is relative to this selection (e.g. '1-5'). Only used for PDF files.")
     force: bool = Field(False, description="Return original content again even when this range was previously read.")
     pdf_mode: Literal["auto", "text", "image"] = Field("auto", description="PDF: auto uses compatible native document transport or extracted text; image renders selected pages for figures/scans.")
     char_offset: int = Field(None, ge=0, description="Zero-based character offset for paging long text lines or archived tool output. Do not combine with line offset/limit.")
@@ -48,7 +48,7 @@ class FileReadTool(BaseAgenticTool):
     def prompt(self) -> str:
         return """Read authorized files; use command_tool to list directories.
 Text defaults to 2000 lines; negative offsets count from the end. Follow the next-line cursor, or use char_offset for long lines. force=true re-delivers evidence after compaction.
-PDF pages accepts a single page (2), closed range (2-5), or open range (2-). pdf_mode=image renders at most 10 selected pages for figures/scans and requires image input. Extracted text is not proof that figures were read. Missing text and truncation are explicit.
+PDF pages selects pages (2, 2-5, 2-); text offset/limit counts lines within that selection. Keep pages unchanged when following its cursor. pdf_mode=image renders at most 10 selected pages for figures/scans and requires image input. Extracted text is not proof that figures were read. Missing text and truncation are explicit.
 Images are delivered visually. Notebook JSON is read as text; discover notebook tools for cell operations."""
 
     def _cache(self):
@@ -78,8 +78,6 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
                              "(PyMuPDF, AGPL-3.0 licensed)") from None
         if mode not in {"auto", "text", "image"}:
             raise ValueError("pdf_mode must be auto, text or image")
-        if pages and (offset is not None or limit is not None):
-            raise ValueError("Use pages or offset/limit, not both")
         with pymupdf.open(path) as doc:
             total = len(doc)
             if pages:

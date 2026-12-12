@@ -213,7 +213,7 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
                 httpx.Response(200, text="<html><body>Verified</body></html>", headers={"content-type": "text/html"})))
         for mode, expected in [("direct", False), ("system", True)]:
             tool = WebFetchTool()
-            tool.context = {"native_search_options": lambda mode=mode: {"network_mode": "direct", "web_network_mode": mode, "profile": {"backend": "builtin"}}}
+            tool.context = {"native_search_options": lambda mode=mode: {"network_mode": "direct", "web_network_mode": mode, "profile": {"backend": "builtin", "service": "builtin"}}}
             with patch("xuloom.tools.web_network.getproxies", return_value={"https":"http://127.0.0.1:7897"}), patch("xuloom.tools.web_network.web_client", side_effect=client):
                 result = await tool.execute("https://example.invalid/doc")
             self.assertTrue(result["ok"], result)

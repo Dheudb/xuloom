@@ -21,12 +21,18 @@ def registered_tool_name(name, names):
     return matches[0] if len(matches) == 1 else name
 
 
+def _human_turn(message):
+    return (message.get("role") == "user" and message.get("_origin", "human") == "human"
+        and not message.get("_is_meta") and not message.get("_is_tool_result"))
+
+
+def _input_digest(tool_name, tool_inputs):
+    return hashlib.sha256(json.dumps([tool_name, tool_inputs], sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
 def tool_identity(engine, tool_name, tool_inputs):
-    turn_id = next((m.get("_uuid", "") for m in reversed(engine.messages)
-        if m.get("role") == "user" and m.get("_origin", "human") == "human"
-        and not m.get("_is_meta") and not m.get("_is_tool_result")), "")
-    digest = hashlib.sha256(json.dumps([tool_name, tool_inputs], sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
-    return turn_id, digest
+    turn_id = next((m.get("_uuid", "") for m in reversed(engine.messages) if _human_turn(m)), "")
+    return turn_id, _input_digest(tool_name, tool_inputs)
 
 
 def restore_tool_catalog(engine, metadata):
@@ -44,41 +50,98 @@ def restore_tool_catalog(engine, metadata):
     engine.activate_tools(names)
 
 
+def reconcile_tool_results(engine, identities=None):
+    """Repair missing result blocks only for the owning call. IDs can repeat across turns."""
+    from collections import Counter, defaultdict
+    from xuloom.core.continuation import FIELD
+    from xuloom.core.messages import create_tool_result_message
+
+    recent = defaultdict(list)
+    for row in engine.recent_tool_activity:
+        if row.get("tool_result"):
+            recent[row.get("tool_use_id")].append(row)
+    calls = []
+    counts = Counter()
+    owner = ""
+    by_source = {}
+    for index, message in enumerate(engine.messages):
+        content = message.get("content")
+        if message.get("_source_assistant_uuid") and isinstance(content, list):
+            by_source[message["_source_assistant_uuid"]] = message
+        if _human_turn(message):
+            owner = message.get("_uuid", "")
+        if message.get("role") == "assistant" and isinstance(content, list):
+            blocks = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_use"
+                      and (identities is None or b.get("id") in identities)]
+            if blocks:
+                counts.update(b.get("id") for b in blocks)
+                calls.append((index, message, owner, blocks))
+
+    linked = set()
+    # Reverse order keeps insertion points stable. Older transcripts lack source UUIDs.
+    for index, message, owner, blocks in reversed(calls):
+        source = message.get("_uuid")
+        target = by_source.get(source)
+        if target is None and index + 1 < len(engine.messages):
+            following = engine.messages[index + 1]
+            if following.get("_is_tool_result") and not following.get("_source_assistant_uuid"):
+                target = following
+        present = {r.get("tool_use_id") for r in target["content"] if isinstance(r, dict)} if target else set()
+        recovered = []
+        for block in blocks:
+            tool_id = block.get("id")
+            candidates = recent.get(tool_id, ())
+            pending = engine.in_progress_tools.get(tool_id) if identities is None else None
+            if not candidates and not pending:
+                continue
+            inputs = block.get("input") or {}
+            if isinstance(inputs, dict) and FIELD in inputs:
+                inputs = {k: v for k, v in inputs.items() if k != FIELD}
+            digest = _input_digest(block.get("name"), inputs)
+
+            def matches(row):
+                if not row.get("user_turn_id") and counts[tool_id] > 1:
+                    return False
+                return (row.get("user_turn_id", owner) == owner and row.get("input_digest", digest) == digest)
+
+            rows = [row for row in candidates if matches(row)]
+            if len(rows) == 1:
+                linked.add(id(rows[0]))
+            if tool_id in present:
+                continue
+            if len(rows) == 1:
+                recovered.append(copy.deepcopy(rows[0]["tool_result"]))
+            elif pending and matches(pending):
+                recovered.append({"type": "tool_result", "tool_use_id": tool_id, "is_error": True,
+                    "content": "Interrupted before dispatch. The tool was not executed." if pending.get("phase") == "preparing" else
+                    "Interrupted during execution. Effects are uncertain; this operation was not replayed. Inspect existing state before requesting approval for a new attempt."})
+            present.add(tool_id)
+        if recovered:
+            if target:
+                target["content"].extend(recovered)
+            else:
+                engine.messages.insert(index + 1, create_tool_result_message(recovered, source_assistant_uuid=source))
+    return [row for row in engine.recent_tool_activity if row.get("tool_result") and id(row) not in linked]
+
+
 def restore_tool_activity(engine, metadata):
+    from xuloom.core.messages import create_user_message
     activity = metadata.get("tool_activity", {})
     engine.in_progress_tools = copy.deepcopy(activity.get("in_progress", {}))
     for row in engine.in_progress_tools.values():
         if row.get("phase") == "executing":
             row["recovery_uncertain"] = True
     engine.recent_tool_activity = copy.deepcopy(activity.get("recent", []))
-    results = {b.get("tool_use_id") for m in engine.messages for b in m.get("content", [])
-        if isinstance(b, dict) and b.get("type") == "tool_result"}
-    from xuloom.core.messages import create_tool_result_message, create_user_message
-    linked = set()
-    for message in list(engine.messages):
-        if message.get("role") != "assistant" or not isinstance(message.get("content"), list):
-            continue
-        recovered = []
-        for block in message["content"]:
-            if not isinstance(block, dict) or block.get("type") != "tool_use" or block.get("id") in results:
-                continue
-            tool_id = block.get("id")
-            linked.add(tool_id)
-            row = next((row for row in engine.recent_tool_activity if row.get("tool_use_id") == tool_id and row.get("tool_result")), None)
-            if row:
-                recovered.append(copy.deepcopy(row["tool_result"]))
-            elif tool_id in engine.in_progress_tools:
-                recovered.append({"type": "tool_result", "tool_use_id": tool_id, "is_error": True,
-                    "content": "Interrupted during execution. Effects are uncertain; this operation was not replayed. Inspect existing state before requesting approval for a new attempt."})
-        if recovered:
-            position = engine.messages.index(message)
-            engine.messages.insert(position + 1, create_tool_result_message(recovered, source_assistant_uuid=message.get("_uuid")))
-            results.update(r["tool_use_id"] for r in recovered)
-    unlinked = [row for row in engine.recent_tool_activity if row.get("tool_result") and row.get("tool_use_id") not in linked | results]
+    unlinked = reconcile_tool_results(engine)
+    for key, row in list(engine.in_progress_tools.items()):
+        if row.get("phase") == "preparing":
+            del engine.in_progress_tools[key]
     uncertain = list(engine.in_progress_tools.values())
     if unlinked or uncertain:
-        engine.messages.append(create_user_message("Recovery checkpoint: completed results are saved; uncertain operations were NOT replayed. Inspect current state before any new mutation.\n" +
-            json.dumps({"saved_results": unlinked, "uncertain_operations": uncertain}, ensure_ascii=False), is_meta=True, origin="tool_recovery"))
+        text = ("Recovery checkpoint: completed results are saved; uncertain operations were NOT replayed. Inspect current state before any new mutation.\n" +
+            json.dumps({"saved_results": unlinked, "uncertain_operations": uncertain}, ensure_ascii=False))
+        if not any(m.get("_is_meta") and m.get("_origin") == "tool_recovery" and m.get("content") == text for m in reversed(engine.messages)):
+            engine.messages.append(create_user_message(text, is_meta=True, origin="tool_recovery"))
 
 
 def _stop_pending(engine):
@@ -89,6 +152,35 @@ def _stop_pending(engine):
 
 
 async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int = 0, event_callback=None, result_callback=None):
+    tool_id = self._tb_get(tool_block, "id", "")
+    prior = self.in_progress_tools.get(tool_id)
+    if prior is not None and not prior.get("recovery_uncertain"):
+        return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True,
+            "content": "This tool call ID is already in progress. The duplicate was not executed."}
+    try:
+        return await _execute_tool(self, tool_block, sys_print_callback, turn=turn,
+            event_callback=event_callback, result_callback=result_callback)
+    except BaseException:
+        # Hooks and approval can suspend before dispatch. Only an invoked handler can have effects.
+        row = self.in_progress_tools.get(tool_id)
+        if prior is None and row is not None:
+            if row.get("phase") == "executing":
+                row["recovery_uncertain"] = True
+            else:
+                self.in_progress_tools.pop(tool_id, None)
+        raise
+
+
+def _checkpoint(engine, detail):
+    try:
+        if engine.persist_session_state():
+            return
+    except Exception as exc:
+        raise PersistenceError(detail) from exc
+    raise PersistenceError(detail + " " + (engine.session_manager.last_save_error or ""))
+
+
+async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_callback, result_callback):
     from xuloom.core.session_lock import SessionBusyError, SessionConflictError
     try:
         self.require_writer()
@@ -137,6 +229,7 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
 
     sys_print_callback(f"  [dim cyan]↳ calling {tool_name}[/dim cyan]")
     self._record_tool_start(tool_name, tool_id, tool_inputs)
+    self.in_progress_tools[tool_id].update(user_turn_id=user_turn_id, input_digest=digest, phase="preparing")
     before_tool_decision = self.hook_manager.evaluate_before_tool_hooks({
         "tool_name": tool_name,
         "tool_use_id": tool_id,
@@ -319,9 +412,12 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
                 res_text = serialize_tool_result(build_tool_result(ok=False, is_error=True,
                     content=deferred_result(tool_id)['content'], metadata={'executed':False,'code':'user_input_pending'}))
             else:
-                self.in_progress_tools[tool_id].update(user_turn_id=user_turn_id, input_digest=digest, phase="executing")
-                if not self.persist_session_state():
-                    raise PersistenceError("Could not persist execution intent; tool was not executed. " + self.session_manager.last_save_error)
+                self.in_progress_tools[tool_id]["phase"] = "executing"
+                try:
+                    _checkpoint(self, "Could not persist execution intent; tool was not executed.")
+                except PersistenceError:
+                    self.in_progress_tools.pop(tool_id, None)
+                    raise
                 if not self.permission_manager._is_read_only(handler, tool_inputs):
                     for row in uncertain_operations:
                         if row.get("tool_use_id") != tool_id:
@@ -432,7 +528,6 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
     media_owner = artifact_owner(self.tool_context)
     media = archive_images(native_content, artifact_directory(self.session_cwd) / media_owner,
         name=os.path.basename(str(tool_inputs.get("file_path") or tool_inputs.get("path") or ""))) if native_content is not None else []
-    self.in_progress_tools.pop(tool_id, None)
     observation = {}
     from xuloom.agents.progress import EVIDENCE_TOOLS
     if self.agent_depth and tool_name in EVIDENCE_TOOLS and handler_invoked:
@@ -441,10 +536,11 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
         content = raw_result.get("content", "") if isinstance(raw_result, dict) else raw_result
         observation["observation_digest"] = hashlib.sha256(
             json.dumps(content, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
-    self.recent_tool_activity.insert(0, {"tool_name": tool_name, "tool_use_id": tool_id, "status": status,
-        "result_preview": str(res_text)[:280], "tool_result": receipt, "user_turn_id": user_turn_id, "input_digest": digest, "media": media, **observation})
+    previous_activity = self.recent_tool_activity
+    result_row = {"tool_name": tool_name, "tool_use_id": tool_id, "status": status,
+        "result_preview": str(res_text)[:280], "tool_result": receipt, "user_turn_id": user_turn_id, "input_digest": digest, "media": media, **observation}
     # Retain every receipt in the active turn, including batches larger than the UI preview limit.
-    current = [row for row in self.recent_tool_activity if row.get("user_turn_id") == user_turn_id]
+    current = [result_row] + [row for row in previous_activity if row.get("user_turn_id") == user_turn_id]
     older = [row for row in self.recent_tool_activity if row.get("user_turn_id") != user_turn_id]
     self.recent_tool_activity = current + older[:12]
     from xuloom.features.session_summary import record_receipt
@@ -453,14 +549,25 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
         agent_id=self.agent_id, tool_name=tool_name, tool_use_id=tool_id,
         result=raw_result, status=status)
     self.session_memory_manager.record_tool_call()
-    observe(self, tool_id, raw_result, receipt)
+    node_id = observe(self, tool_id, raw_result, receipt)
+    intent = self.in_progress_tools.pop(tool_id)
     self._sync_message_context()
-    if not self.persist_session_state():
-        # Keep the pre-execution checkpoint authoritative. Recovery must not assume absence of effects.
-        self.recent_tool_activity = [row for row in self.recent_tool_activity if row.get("tool_use_id") != tool_id]
-        self.in_progress_tools[tool_id] = {"tool_name": tool_name, "tool_use_id": tool_id,
-            "status": "running", "phase": "executing", "recovery_uncertain": True, "user_turn_id": user_turn_id, "input_digest": digest}
-        raise PersistenceError("Tool may have executed but its result could not be persisted; do not replay it automatically. " + self.session_manager.last_save_error)
+    try:
+        _checkpoint(self, "Tool may have executed but its result could not be persisted; do not replay it automatically."
+            if handler_invoked else "Tool was not executed and its error could not be persisted.")
+    except PersistenceError:
+        self.recent_tool_activity = previous_activity
+        if handler_invoked:
+            intent["recovery_uncertain"] = True
+            self.in_progress_tools[tool_id] = intent
+        if node_id is not None:
+            graph = self.tool_context[KEY]
+            graph["states"][node_id] = "failed"
+            graph["receipts"].pop(node_id, None)
+            graph["observations"].pop(node_id, None)
+            graph.update(status="deferred", reason="receipt_not_saved")
+        self._sync_message_context()
+        raise
     self.attachment_collector.track_tool_use(tool_name)
     self._emit_tool_activity("tool_result", tool_name, tool_id, result=str(res_text)[:16000], is_error=receipt["is_error"], status=status, media=media)
     sys_print_callback(f"    [dim]{tool_name} -> {status}[/dim]")
@@ -505,9 +612,14 @@ async def execute_tool_batches(self, tool_calls, sys_print_callback=print, *, tu
                         sibling_cancel.set()
                     return res
 
-            batch_results = await asyncio.gather(
-                *(_run_with_sibling_cancel(tc) for tc in blocks)
-            )
+            tasks = [asyncio.create_task(_run_with_sibling_cancel(tc)) for tc in blocks]
+            try:
+                batch_results = await asyncio.gather(*tasks)
+            except BaseException:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
             results.extend(batch_results)
         else:
             sys_print_callback(

@@ -15,18 +15,12 @@ class NotebookEditToolInput(BaseModel):
     )
     cell_id: Optional[str] = Field(
         None,
-        description=(
-            "The ID of the cell to edit. When inserting a new cell, the new cell will be inserted "
-            "after the cell with this ID, or at the beginning if not specified."
-        ),
+        description="Existing ID or zero-based index. Insert after it, or omit only to insert at the start.",
     )
     new_source: str = Field(..., description="The new source for the cell.")
     cell_type: Optional[str] = Field(
         None,
-        description=(
-            "The type of the cell ('code' or 'markdown'). Defaults to the current cell type. "
-            "Required when using edit_mode='insert'."
-        ),
+        description="code or markdown. Required for insert. Omit on replace to keep the current type.",
     )
     edit_mode: Optional[str] = Field(
         None,
@@ -64,6 +58,8 @@ class NotebookEditTool(BaseAgenticTool):
             return "notebook_path must point to a .ipynb file."
         if edit_mode and edit_mode not in ("replace", "insert", "delete"):
             return f"edit_mode must be 'replace', 'insert', or 'delete', got '{edit_mode}'."
+        if edit_mode != "insert" and not cell_id:
+            return "cell_id is required to replace or delete a cell. Use '0' for the first cell."
         if edit_mode == "insert" and not cell_type:
             return "cell_type is required when using edit_mode='insert'."
         if cell_type and cell_type not in ("code", "markdown"):
@@ -100,6 +96,9 @@ class NotebookEditTool(BaseAgenticTool):
 
     async def execute(self, notebook_path: str, new_source: str, cell_id: str = None,
                       cell_type: str = None, edit_mode: str = None, **kwargs) -> str:
+        error = self.validate_input(notebook_path, new_source, cell_id, cell_type, edit_mode)
+        if error:
+            return build_tool_result(ok=False, content=error, is_error=True)
         abs_path = os.path.abspath(notebook_path)
         queue = self._write_queue()
         mutate = lambda: self._edit_notebook(abs_path, new_source, cell_id, cell_type, edit_mode)
@@ -144,11 +143,6 @@ class NotebookEditTool(BaseAgenticTool):
                 parsed = self._parse_cell_index(cell_id)
                 if parsed is not None and 0 <= parsed < len(cells):
                     cell_index = parsed
-                elif parsed is not None and parsed == len(cells) and mode == "replace":
-                    mode = "insert"
-                    if not cell_type:
-                        cell_type = "code"
-                    cell_index = len(cells)
                 else:
                     return build_tool_result(ok=False, content=f"Error: Cell '{cell_id}' not found in notebook with {len(cells)} cells.", is_error=True)
         else:
@@ -184,14 +178,18 @@ class NotebookEditTool(BaseAgenticTool):
                 return build_tool_result(ok=False, content=f"Error: Cell index {cell_index} out of range (notebook has {len(cells)} cells).", is_error=True)
             target = cells[cell_index]
             target["source"] = new_source
+            if cell_type:
+                target["cell_type"] = cell_type
             if target.get("cell_type") == "code":
+                if target.get("attachments"):
+                    return build_tool_result(ok=False, is_error=True,
+                        content="Preserve or move cell attachments before converting this cell to code.")
+                target.pop("attachments", None)
                 target["execution_count"] = None
                 target["outputs"] = []
-            if cell_type and cell_type != target.get("cell_type"):
-                target["cell_type"] = cell_type
-                if cell_type == "code":
-                    target.setdefault("execution_count", None)
-                    target.setdefault("outputs", [])
+            else:
+                target.pop("execution_count", None)
+                target.pop("outputs", None)
             result_msg = f"Replaced cell {cell_index} ({target.get('cell_type', 'unknown')})."
 
         notebook["cells"] = cells

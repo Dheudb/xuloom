@@ -350,9 +350,9 @@ class ContextManagementMixin(EngineState):
 
         return stats
 
-    async def _apply_layered_compaction_if_needed(self, sys_print_callback=print, *, force=False, aggressive=False, focus="", event_callback=None):
+    async def _apply_layered_compaction_if_needed(self, sys_print_callback=print, *, force=False, aggressive=False, focus="", model=None, event_callback=None):
         from xuloom.context.compaction import compact
-        compacted = await compact(self, sys_print_callback, force=force, aggressive=aggressive, focus=focus, event_callback=event_callback)
+        compacted = await compact(self, sys_print_callback, model=model, force=force, aggressive=aggressive, focus=focus, event_callback=event_callback)
         if compacted:
             await self._dispatch_hook("PostCompact", self._hook_payload("PostCompact", aggressive=aggressive, focus=focus))
         return compacted

@@ -63,7 +63,7 @@ These are deterministic framework and protocol tests. They do not establish univ
 
 ## Command activity and local long-task acceptance
 
-For PDFs, `pages` selects PDF pages; `offset/limit` always selects extracted **text lines**, matching text-file reads. Returned line ranges and continuation offsets refer to that extraction, including page headings. Page ranges cannot be mixed with line parameters; image delivery uses `pages`. On native document transports, requesting a text line window selects text extraction. PDF failures are structured `ok=false / is_error=true` receipts, preserved in model results, events and checkpoints. This replaces the earlier ambiguous interpretation of PDF `offset/limit` as page numbers; callers needing page selection should use `pages`. Text character pages cap oversized integer limits at 4000 and return the actual cursor.
+For PDFs, `pages` selects PDF pages; `offset/limit` always selects extracted **text lines**, matching text-file reads. Returned line ranges and continuation offsets refer to that extraction, including page headings. Text line windows may be combined with `pages`; keep that selection unchanged when following its returned cursor. Image delivery uses `pages` and rejects line parameters. On native document transports, requesting a text line window selects text extraction. PDF failures are structured `ok=false / is_error=true` receipts, preserved in model results, events and checkpoints. This replaces the earlier ambiguous interpretation of PDF `offset/limit` as page numbers; callers needing page selection should use `pages`. Text character pages cap oversized integer limits at 4000 and return the actual cursor.
 
 On Windows, raw shell `command` strings containing CR/LF are rejected before a process starts, with `unsupported_multiline_shell` and `executed=false`. This also covers the legacy shell/background entry points. cmd may otherwise ignore a quoted program's later lines yet exit 0. Use literal `argv` for a multiline program argument or `argv=[python, "-"]` with UTF-8 stdin; neither path is rewritten. POSIX shell multiline input remains supported. Successful process exit still does not establish domain delivery or correctness.
 
@@ -130,3 +130,56 @@ On Windows a minimal isolated Python launcher joins a kill-on-close Job before s
 Read cache and write leases use resolved, normcase paths. Successful character pages record a stable full-file hash and version without claiming that every line was shown; failed or changing reads do not authorize mutations. Legacy saved cache keys are canonicalized on load. A changed symlink target does not inherit the previous target's read permission.
 
 Text edits compare normalized line endings while publishing edits back into the original text, preserving its BOM and untouched mixed separators. File writes and undo copies validate the expected version immediately before publication, after revision preparation, temporary writes and fsync, and on Windows sharing-violation retries. Detected conflicts leave external bytes intact and return failure; create-only publication still cannot replace a competing file. Existing per-file OS leases coordinate cooperating harness writers. These are optimistic checks: an uncooperative writer can still race the final check/rename gap, so this is not a universal filesystem compare-and-swap transaction. No default prompt, dependency, model call or independent persistent registry is added.
+
+## Long-task boundary checks
+
+Local child messages are persisted in the existing parent registry before waking the child's existing input event. A foreground command wait yields its live command ID; the process is not cancelled or restarted. The next model boundary consumes and durably acknowledges the message, then clears the event. Waiting for owned child workers also yields to a delegated message. Before starting a tool, including after approval returns, actual pending parent instructions defer the old call. A settlement-only nudge still allows the current operation to finish safely. The send receipt rechecks worker liveness after saving; a worker that ended during the save requires explicit followup, with its queued message retained. Remote workers keep their existing transport inbox.
+
+Cancellation is checked after final memory extraction and before the completion checkpoint. A late stop preserves generated text and tool receipts but returns `cancelled`, not `completed`.
+
+Every request, including truncated-output recovery and fallback-model requests, respects the existing model output limit (`XULOOM_MODEL_MAX_OUTPUT_TOKENS` or the model limit table), in addition to remaining context and explicit task/delegation budgets. This does not add a cumulative retry or task time limit. The model table is not provider capability discovery: unknown models still require accurate configuration.
+
+Command output cursors count bytes. `has_more=false` while `status=running` means there are currently no more bytes, not that the command finished. Use the same command ID to wait. Success requires `status=completed` and `exit_code=0`; reading complete JSON also requires every output page. These rules apply equally to Windows and POSIX commands.
+
+
+## Five-pass lifecycle and recovery review
+
+Cancelling `run()` or abandoning an active `submit_message()` consumer drains the same owned work as explicit stop, including foreground and background commands. Cleanup retains the busy boundary; it does not target unrelated host processes. A stop already draining that run is not awaited recursively from the cancelled run itself.
+
+Command restoration validates saved identifiers and timestamp fields, skips malformed receipts with a diagnostic, and keeps the original files. Valid history still loads. Runtime process, monitor, lock and sandbox-launch objects are excluded from restoration; a saved running command becomes interrupted and never acquires authority to kill a stored PID.
+
+Cancelling a child before its coroutine starts awaits an asynchronous cancellation-receipt callback. Receipt failures propagate through cancel/close; IDs with unsettled or failed receipts cannot be relaunched. Batch admission checks every ID before allocating any new worker. This uses transient task bookkeeping, not another persistent queue.
+
+Reactive context-overflow recovery stages belong to one consecutive failure incident. A successful model response resets them; a later overflow can recover again. Continuous overflow still exhausts the existing staged recovery. Completed tools are not replayed, and existing cost/token budgets remain enforced.
+
+## Continuation and worker delivery
+
+The engine checks storage acknowledgements before continuing from grouped tool results, delegated messages and recovery requests for empty output, truncation or invalid tool calls. A rejected checkpoint ends the run with `persistence_error`. A write that already took effect on disk remains in place. Inspect existing effects before resuming. A worker only acknowledges a settlement nudge after saving the reply.
+
+Cancellation covers workers waiting for a slot and workers cancelled before their first coroutine step. Until the callback and its write settle, the runtime withholds the cancellation report and blocks ID reuse. Final synthesis waits for pending writes. A failed write blocks completion, and an explicit cancel or close retries only that receipt. A failed child cleanup still allows the owner to drain its shell and active turn.
+
+When changing sessions, live tasks, unresolved cancellation writes and open worker transports block the switch. A successful switch creates fresh runtime delivery queues and keeps the target session's saved worker registry. For `wait` and `resume_queue`, send either one `agent_id` or a nonempty `agent_ids` list. Omit both to select all eligible workers. Only never-started queued work is eligible for queue recovery.
+
+Context compaction checks the active model's window on fallback. Native Responses state remains bound to the original model. A cyclic exception chain cannot keep the fallback error scan running indefinitely.
+
+## Notebook edit targets
+
+Read the notebook first. Replace and delete require an existing cell ID or a zero-based index string. To append, use `edit_mode=insert` with the last cell as the target and supply `cell_type`. Omitting the ID on insert places the new cell first. Converting a code cell to Markdown drops its execution count and outputs. Move any embedded attachments before converting a Markdown cell to code.
+
+## Resuming compacted work
+
+A summary checkpoint keeps the latest actual task and, if newer, its last steering message. When these fall outside the retained tail, they stay before the summary boundary in the local transcript. This preserves task IDs, review scope and receipt ownership across restarts without sending a second copy of the original message blocks. The existing summary references include the current task even when the session began with another task. Recovery uses real messages and never treats text in a summary as user authorization.
+
+A native Responses worker followup restores the opaque context, compaction record and calibration. It validates the backend, route and anchor before replacing the saved worker transcript. A failed validation stops that invocation.
+
+For an idle queued worker, `send` reports `awaiting_resume=true` and `requires_followup=false`. Use `resume_queue` to run the original assignment with its pending messages. A new followup clears the prior invocation's result and receipt in the active registry. A result check or cancellation of a never-submitted or closed worker stays local.
+
+The engine checkpoints delivered team and background messages before sampling. Late cancellation keeps the generated response with a cancelled run status. A local exception while handling an existing assistant message returns `execution_error` and leaves paired tool results intact. An unpaired tool request may be removed without truncating unrelated history. Recording I/O errors return `persistence_error` after usage accounting. Neither path triggers model fallback.
+
+## Tool ownership during streaming and recovery
+
+OpenAI Chat streams can interleave argument fragments. An incomplete earlier call holds back later calls until assembly finishes. At the end of a stream, each missing call ID gets a local identifier shared by the assistant block and its result. Invalid JSON still follows normal validation. Concurrent requests with an ID already in use on the same engine do not start a second handler.
+
+The stream reader, usage accounting and turn loop each own the tool tasks until handoff. Cancellation or an escaping exception cancels outstanding sibling coroutines and waits for their cleanup. Tools can already have changed files or contacted external systems. Cancellation cannot undo those effects.
+
+The existing tool checkpoint distinguishes preparation from execution. Failure to save intent prevents dispatch. A failed receipt write after dispatch keeps the effect uncertain, restores the previous receipt list and defers any dependent native continuation. On recovery, saved owner IDs and input digests must match the corresponding call. A legacy receipt without owner metadata can only match a unique call ID. Missing results join their original assistant's result group. Repeated recovery with identical evidence does not insert another copy of the same recovery notice.

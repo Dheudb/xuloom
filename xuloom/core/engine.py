@@ -708,12 +708,22 @@ class QueryEngine(
         await asyncio.gather(*(task for task in memory_jobs if task is not None), return_exceptions=True)
         workers = self.tool_context.get("subagent_tasks")
         had_workers = bool(workers and any(not task.done() for task in workers.tasks.values()))
-        if workers:
-            await workers.close()
-        await self.shell_task_manager.close(owner=self.agent_id if self.agent_depth else None)
+        # A failed worker receipt must not strand other owned work. Report
+        # the cleanup error only after the shell and active turn have drained.
+        try:
+            try:
+                if workers:
+                    await workers.close()
+            finally:
+                await self.shell_task_manager.close(owner=self.agent_id if self.agent_depth else None)
+        finally:
+            stopped_turn = await self._stop_active_turn()
+        return stopped_turn or had_workers
+
+    async def _stop_active_turn(self) -> bool:
         if (not getattr(self, "_context_compacting", False) and not getattr(self, "_stream_cleanup_active", False)
                 and (self.active_run_task is None or self.active_run_task.done())):
-            return had_workers
+            return False
 
         self.abort_event.set()
 
@@ -832,6 +842,13 @@ class QueryEngine(
         try:
             return await self._run_loop(user_input, sys_print_callback=sys_print_callback, selected_skills=selected_skills)
         except asyncio.CancelledError:
+            # A caller cancelling run() owns the same stop boundary as the UI.
+            # An existing abort owner may already be waiting for this task;
+            # never await it from the task it is draining.
+            stopping = getattr(self, "_abort_task", None)
+            if stopping is None or stopping.done():
+                self.active_run_task = None
+                await self.request_abort()
             finish_run(self, "Execution was cancelled; completed effects are retained.", "cancelled")
             raise
         finally:
@@ -908,9 +925,11 @@ class QueryEngine(
                         self.abort_event.set()
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
-                    if owns_turn:
-                        await self.tool_context["subagent_tasks"].close()
                 if owns_turn and task.cancelled():
+                    # The model task is settled, so shared abort cleanup cannot
+                    # wait on its own caller. Keep the engine busy until done.
+                    self.active_run_task = None
+                    await self.request_abort()
                     finish_run(self, "Event consumer cancelled execution; completed effects and uncertain tool receipts are retained.", "cancelled")
             finally:
                 if owns_turn:

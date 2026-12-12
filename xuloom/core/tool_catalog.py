@@ -22,6 +22,18 @@ BRIEFS = {
 # Short, complete descriptions for known built-in fields. None removes wording
 # already conveyed by the name/schema. Keep native contracts and custom tools intact.
 FIELD_BRIEFS = {
+    "agent_tool": {"request_id": "Reuse for identical spawn retries. Changed arguments are rejected."},
+    "ultra_prepare": {
+        "task_type": "research for evidence, multi_path for distinct approaches, sequential for dependent steps.",
+        "rationale": "Explain the approach in the user's language. For sequential work, explain dependencies.",
+    },
+    "notebook_tool": {"title": "Notebook title or filename. Saved as Markdown."},
+    "browser_tool": {"action": "Use render for an image of a URL or a local HTML file."},
+    "send_message_tool": {"to": "Team member name or '*' to broadcast to all active members."},
+    "brief_tool": {
+        "attachments": "Files to show the user. Paths may be absolute or relative to cwd.",
+        "status": "Use normal for replies and proactive for unsolicited updates.",
+    },
     "grep_tool": {
         "pattern": "Ripgrep regular expression.",
         "path": "File/directory; defaults to cwd.",
@@ -131,7 +143,7 @@ def compact_definition(definition, *, edition=None):
             "wait_ms": "Omit/null: await foreground exit; 0: background; positive: wait capped at 120000ms per response.",
             "timeout_ms": "Total runtime deadline in ms; omit/null for none. Independent of wait_ms.",
             "stdin": "Exact UTF-8 input.",
-            "pages": "PDF page range, e.g. 1-5; separate from text offset/limit.", "limit": "Number of text lines, including extracted PDF text.",
+            "pages": "PDF pages, e.g. 1-5; text offset/limit is within this selection. Keep pages when paging.", "limit": "Number of text lines, including extracted PDF text.",
             "offset": "Byte cursor." if result["name"] == "command_tool" else "1-based line; negative counts from end.",
             "char_offset": "0-based char cursor; excludes offset/limit.",
             "encoding": "Explicit text codec; default UTF-8. Does not rewrite the file.",

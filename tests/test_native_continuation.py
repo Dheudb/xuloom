@@ -217,6 +217,21 @@ class NativeContinuationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [1, 2])
         self.assertEqual(len(self.requests), 1)
 
+    async def test_failed_root_result_write_blocks_in_memory_continuation(self):
+        save = self.engine.persist_session_state
+        def fail_result():
+            if self.engine.recent_tool_activity:
+                return False
+            return save()
+        with patch.object(self.engine, "persist_session_state", fail_result):
+            with self.assertRaises(PersistenceError):
+                await self.execute_root()
+        self.engine.available_tools["sequence_probe"].is_read_only = True
+        await self.advance()
+        self.assertEqual(self.calls, [1])
+        self.assertEqual(self.engine.tool_context[native.KEY]["status"], "deferred")
+        self.assertTrue(self.engine.in_progress_tools["owned-native-root"]["recovery_uncertain"])
+
     async def test_checkpoint_with_missing_result_evidence_cannot_resume_plan(self):
         await self.execute_root()
         saved = copy.deepcopy(self.engine.tool_context[native.KEY])

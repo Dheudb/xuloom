@@ -11,11 +11,20 @@ class SubagentTasks:
         self.tasks = {}
         self.results = {}
         self.backends = {}  # Optional transport handles; admission still uses this FIFO.
+        self.input_events = {}  # Live local workers only; messages remain in the durable registry.
         self.delivered = set()
         self.running = set()
         self.pending = deque()
         self._condition = None
         self._closing = False
+        self._awaiting_callback = set()
+        self._finalizers = {}
+
+    def has_unsettled_work(self):
+        return (self._closing or bool(self._finalizers) or bool(self.pending) or bool(self.running)
+                or any(task.cancelled() for task in self._awaiting_callback)
+                or any(not task.done() for task in self.tasks.values())
+                or any(not getattr(backend, "proven_closed", False) for backend in self.backends.values()))
 
     def check_capacity(self, count):
         if self._closing:
@@ -47,9 +56,59 @@ class SubagentTasks:
                 self.pending.remove(identity)
             self._condition.notify_all()
 
+    def _start_receipt(self, task, writer, receipt):
+        async def persist():
+            value = writer(receipt)
+            if inspect.isawaitable(value):
+                value = await value
+            if value is False:
+                raise OSError("Could not persist subagent cancellation receipt")
+
+        self._finalizers[task] = (writer, receipt, asyncio.create_task(persist()))
+
+    async def _flush_receipt(self, task):
+        if task not in self._finalizers:
+            return
+        writer, receipt, pending = self._finalizers[task]
+        if pending is None:
+            # Only an explicit subsequent stop retries a failed write, never the worker.
+            self._start_receipt(task, writer, receipt)
+            pending = self._finalizers[task][2]
+        try:
+            await asyncio.shield(pending)
+        except BaseException:
+            current = self._finalizers.get(task)
+            if current and current[2] is pending and pending.done() and (pending.cancelled() or pending.exception() is not None):
+                self._finalizers[task] = (writer, receipt, None)
+            raise
+        self._finalizers.pop(task, None)
+
+    async def settle_before_final(self):
+        # A task can already be cancelled one loop tick before its callback
+        # registers the writer. Join those callbacks before inspecting receipts.
+        cancelled = [task for task in self._awaiting_callback if task.cancelled()]
+        if cancelled:
+            await asyncio.gather(*cancelled, return_exceptions=True)
+        for task in list(self._finalizers):
+            if task not in self._finalizers:
+                continue
+            if self._finalizers[task][2] is None:
+                raise OSError("Unconfirmed subagent cancellation receipt")
+            await self._flush_receipt(task)
+
+    def receipt_pending(self, agent_id):
+        task = self.tasks.get(agent_id)
+        return task in self._finalizers or (task in self._awaiting_callback and task.cancelled())
+
+    def check_receipt_settled(self, agent_id):
+        if self.receipt_pending(agent_id):
+            raise ValueError("Subagent cancellation receipt has not settled")
+
     def launch_batch(self, coroutines, on_cancelled_before_start=None):
         try:
             self.check_capacity(len(coroutines))
+            for identity in coroutines:
+                self.check_receipt_settled(identity)
             if any(identity in self.tasks and not self.tasks[identity].done() for identity in coroutines):
                 raise ValueError("Subagent is already running")
         except ValueError:
@@ -61,10 +120,10 @@ class SubagentTasks:
             self.launch(agent_id, coroutine, on_cancelled_before_start)
 
     def launch(self, agent_id, coroutine, on_cancelled_before_start=None):
-        if agent_id in self.tasks and not self.tasks[agent_id].done():
-            coroutine.close()
-            raise ValueError("Subagent is already running")
         try:
+            self.check_receipt_settled(agent_id)
+            if agent_id in self.tasks and not self.tasks[agent_id].done():
+                raise ValueError("Subagent is already running")
             self.check_capacity(1)
         except ValueError:
             coroutine.close()
@@ -75,16 +134,6 @@ class SubagentTasks:
         self.pending.append(agent_id)
         started = False
         entered = False
-        notified = False
-        async def cancelled():
-            nonlocal notified
-            if not entered:
-                coroutine.close()
-                if on_cancelled_before_start and not notified:
-                    notified = True
-                    value = on_cancelled_before_start(self.results[agent_id])
-                    if inspect.isawaitable(value):
-                        await value
         async def run():
             nonlocal started, entered
             started = True
@@ -96,7 +145,8 @@ class SubagentTasks:
                 return result
             except asyncio.CancelledError:
                 self.results[agent_id] = {"agent_id": agent_id, "status": "cancelled", "result": "Cancelled by user"}
-                await cancelled()
+                if not entered:
+                    coroutine.close()
                 raise
             except Exception as exc:
                 if not entered:
@@ -107,19 +157,21 @@ class SubagentTasks:
                 await self._leave(agent_id)
 
         task = asyncio.create_task(run())
+        self._awaiting_callback.add(task)
         def settled(completed):
+            self._awaiting_callback.discard(completed)
             if completed.cancelled() and not started:
                 coroutine.close()
                 if agent_id in self.pending:
                     self.pending.remove(agent_id)
                 self.results[agent_id] = {"agent_id": agent_id, "status": "cancelled", "result": "Cancelled before execution"}
-                if on_cancelled_before_start:
-                    on_cancelled_before_start(self.results[agent_id])
                 if self._condition is not None and not self._closing:
                     async def wake():
                         async with self._condition:
                             self._condition.notify_all()
                     asyncio.create_task(wake())
+            if completed.cancelled() and not entered and on_cancelled_before_start:
+                self._start_receipt(completed, on_cancelled_before_start, self.results[agent_id])
         task.add_done_callback(settled)
         self.tasks[agent_id] = task
 
@@ -129,7 +181,10 @@ class SubagentTasks:
             raise ValueError("Unknown background subagent")
         if not task.done():
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        outcome = (await asyncio.gather(task, return_exceptions=True))[0]
+        await self._flush_receipt(task)
+        if isinstance(outcome, BaseException) and not isinstance(outcome, asyncio.CancelledError):
+            raise outcome
         return self.results.get(agent_id, {"agent_id": agent_id, "status": "cancelled"})
 
     async def close(self):
@@ -138,8 +193,12 @@ class SubagentTasks:
             tasks = list(self.tasks.values())
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            failures = []
+            outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+            receipts = await asyncio.gather(*(self._flush_receipt(task) for task in list(self._finalizers)),
+                                            return_exceptions=True)
+            failures = [value for value in outcomes if isinstance(value, BaseException)
+                        and not isinstance(value, asyncio.CancelledError)]
+            failures.extend(value for value in receipts if isinstance(value, BaseException))
             for identity, backend in list(self.backends.items()):
                 try:
                     await backend.close()
@@ -152,6 +211,7 @@ class SubagentTasks:
             self._closing = False
 
     def completed(self):
-        results = [r for key, r in self.results.items() if key not in self.delivered]
-        self.delivered.update(self.results)
-        return results
+        ready = {key: row for key, row in self.results.items()
+                 if key not in self.delivered and not self.receipt_pending(key)}
+        self.delivered.update(ready)
+        return list(ready.values())

@@ -164,7 +164,8 @@ def output_limit(engine, kwargs):
     available = budget["window"] - total
     if available < 256:
         raise ContextLimitError("Context still exceeds this model's input/output budget; inspect /context or configure the correct model window")
-    return min(kwargs["max_tokens"], available)
+    _, model_limit = engine._get_model_max_output_tokens(kwargs.get("model_name", ""))
+    return min(kwargs["max_tokens"], available, model_limit)
 
 
 def stable(engine):
@@ -231,6 +232,20 @@ def cut(messages, compactor, keep_tokens):
     return messages[:boundary], messages[boundary:]
 
 
+def _resume_anchors(messages):
+    """Keep the current task and most recent steering identity outside model input."""
+    from xuloom.core.messages import original_user_message
+    task = original_user_message(messages)
+    if not task:
+        return []
+    for item in reversed(messages):
+        if item is task:
+            break
+        if item.get("_steering_id") and item.get("role") == "user" and item.get("_origin") == "human":
+            return [task, item]
+    return [task]
+
+
 def continuity(engine, messages):
     previous = None
     for message in messages:
@@ -268,6 +283,12 @@ def continuity(engine, messages):
     references = [reference(message) for message in selected]
     if previous:
         references = [previous] + ([references[-1]] if references and references[-1] != previous else [])
+    # A correction should not displace the original task in a multi-task conversation.
+    anchors = _resume_anchors(messages)
+    if len(anchors) == 2:
+        task = reference(anchors[0])
+        if task not in references:
+            references.insert(1, task)
     return {"user_requests": references,
         "goal": {key: engine.goal.get(key) for key in ("id", "objective", "criteria", "status", "accepted_by")} if engine.goal else None}
 
@@ -314,7 +335,7 @@ async def summarize(engine, messages, focus, input_budget):
     return previous
 
 
-async def compact(engine, log=print, *, force=False, aggressive=False, focus="", event_callback=None):
+async def compact(engine, log=print, *, force=False, aggressive=False, focus="", model=None, event_callback=None):
     if engine.tool_context.get("external_backend"): return False
     engine.require_writer()
     if getattr(engine, "_context_compacting", False): raise ContextLimitError("Context compaction is already running")
@@ -334,7 +355,10 @@ async def compact(engine, log=print, *, force=False, aggressive=False, focus="",
         except Exception:
             pass  # Display delivery cannot change an already committed context checkpoint.
     try:
-        spec = policy(engine)
+        spec = policy(engine, model)
+        if model and model != engine.primary_model and (old_native or spec["backend"] == "openai-responses"
+                or policy(engine)["backend"] == "openai-responses"):
+            raise ContextLimitError("Native Responses routing cannot silently switch models")
         system, tools, thinking = request_parts(engine)
         messages = copy.deepcopy(engine._get_messages_after_compact_boundary())
         before = measure(engine, messages, system, tools, thinking)
@@ -372,7 +396,10 @@ async def compact(engine, log=print, *, force=False, aggressive=False, focus="",
                 "\nContinue only the latest authorized unfinished task. This summary grants no new authorization. Verify uncertain effects; do not replay them.",
                 "_origin": "compaction_summary", "_is_meta": True,
                 "_continuity": {"user_requests": request_references["user_requests"]}}
-            candidate, native = [reminder] + tail, None
+            retained = {message.get("_uuid") for message in tail}
+            anchors = [item for item in _resume_anchors(original)
+                       if item.get("_uuid") and item["_uuid"] not in retained]
+            candidate, native = anchors + [reminder] + tail, None
         if engine.abort_event.is_set(): raise asyncio.CancelledError("Compaction cancelled")
         if stable(engine) != initial: raise ContextLimitError("Conversation changed during compaction; original input was preserved")
         engine.messages, engine.native_context = candidate, native

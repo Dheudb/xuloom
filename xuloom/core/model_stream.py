@@ -2,6 +2,7 @@
 from typing import Any, Dict, List, Optional
 import asyncio
 import inspect
+import uuid
 import os
 from types import SimpleNamespace
 from xuloom.core.reasoning import configured_profile, request_options
@@ -70,29 +71,33 @@ class ModelStream(EngineState):
                 empty_response_retryable = True
                 text_filter = ToolTextFilter()
                 tool_calls: Dict[int, Any] = {}
-                dispatched_indices = set()
+                dispatched_indices: set[int] = set()
                 emitted_tool_ids = set()
                 finish_reason = "end_turn"
                 usage_payload = self._make_usage_block()
 
                 openai_sibling_cancel = asyncio.Event()
 
-                def _dispatch_tool_if_ready(idx):
-                    """Dispatch a tool call as soon as its arguments are fully received."""
-                    if idx in dispatched_indices:
+                def _dispatch_tool_if_ready(idx, *, final=False):
+                    # A later index can arrive before earlier argument fragments.
+                    # Never let it pass an incomplete call or trigger a premature error.
+                    if idx in dispatched_indices or (not final and idx != len(dispatched_indices)):
                         return
-                    record = tool_calls.get(idx)
-                    if not record or not record["id"] or not record["name"]:
+                    record = tool_calls[idx]
+                    if not final and (not record["id"] or not record["name"]):
                         return
-                    dispatched_indices.add(idx)
-
+                    if not record["id"]:
+                        record["id"] = "call_" + uuid.uuid4().hex
                     tool_id = record["id"]
                     raw_args = "".join(record.get("arguments", []) or [])
                     argument_error = ""
                     try:
                         parsed_args = parse_tool_arguments(raw_args)
                     except ToolProtocolError as exc:
+                        if not final:
+                            return
                         parsed_args, argument_error = {}, str(exc)
+                    dispatched_indices.add(idx)
 
                     tool_block = SimpleNamespace(
                         type="tool_use",
@@ -265,13 +270,13 @@ class ModelStream(EngineState):
                 if tool_calls:
                     finish_reason = "tool_use"
                 for idx in sorted(tool_calls.keys()):
-                    _dispatch_tool_if_ready(idx)
+                    _dispatch_tool_if_ready(idx, final=True)
 
                 content_blocks = []
                 if full_text:
                     content_blocks.append(self._make_text_block(full_text))
                 for record in [tool_calls[idx] for idx in sorted(tool_calls.keys())]:
-                    tool_id = record.get("id") or f"call_{len(content_blocks) + 1}"
+                    tool_id = record["id"]
                     raw_arguments = "".join(record.get("arguments", []) or [])
                     argument_error = ""
                     try:
@@ -514,15 +519,24 @@ class ModelStream(EngineState):
                 openai_watch.metrics["error"] = str(exc)
                 await openai_watch.status("error", force=True)
             raise
+        except BaseException:
+            # Ownership passes to the turn loop only on a successful return.
+            await self._cancel_streaming_tool_tasks(tool_entries)
+            raise
         finally:
-            if self.model_provider == "openai" and self.active_stream is not None:
-                close = getattr(self.active_stream, "close", None) or getattr(self.active_stream, "aclose", None)
-                if close:
-                    try:
-                        result = close()
-                        if inspect.isawaitable(result):
-                            await result
-                    except Exception:
-                        pass
-            self.active_stream = None
-            self.active_streaming_tool_entries = []
+            try:
+                if self.model_provider == "openai" and self.active_stream is not None:
+                    close = getattr(self.active_stream, "close", None) or getattr(self.active_stream, "aclose", None)
+                    if close:
+                        try:
+                            result = close()
+                            if inspect.isawaitable(result):
+                                await result
+                        except asyncio.CancelledError:
+                            await self._cancel_streaming_tool_tasks(tool_entries)
+                            raise
+                        except Exception:
+                            pass
+            finally:
+                self.active_stream = None
+                self.active_streaming_tool_entries = []

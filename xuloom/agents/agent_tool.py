@@ -20,8 +20,8 @@ MAX_SUBAGENT_DEPTH = 2
 class AgentToolInput(BaseModel):
     model_config = {"extra": "forbid"}
     action: Literal["spawn", "capacity", "list", "result", "wait", "send", "followup", "resume_queue", "cancel", "close", "pipeline", "tree"] = "spawn"
-    agent_ids: Optional[List[str]] = Field(None, description="Worker IDs to join; terminal failures count as finished, not successful")
-    wait_for: Optional[Literal["any", "all"]] = Field(None, description="Explicit join condition; does not cancel remaining workers. Legacy default: JSON any, text all")
+    agent_ids: Optional[List[str]] = Field(None, description="Nonempty IDs for wait/resume_queue. Omit both ID fields for all. Never combine with agent_id.")
+    wait_for: Optional[Literal["any", "all"]] = Field(None, description="Default: JSON any, text all. Finished includes failures. Other workers keep running.")
     run_id: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9_-]{1,128}$", description="Stable pipeline ID; repeat to resume verified steps without replaying interrupted operations")
     items: Optional[List[PipelineItem]] = None
     stages: Optional[List[PipelineStage]] = None
@@ -29,10 +29,10 @@ class AgentToolInput(BaseModel):
     response_format: str = Field("text", pattern="^(text|json)$", description="Use json for structured spawn receipts and wait results")
     request_id: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9_-]{1,128}$", description="Stable caller-supplied spawn identity. Repeating the same request returns its existing workers; changed arguments are rejected")
     reasoning_effort: Optional[str] = Field(None, pattern="^(none|minimal|low|medium|high|xhigh|max)$")
-    agent_id: Optional[str] = Field(None, description="Background subagent ID for result or cancel")
+    agent_id: Optional[str] = Field(None, description="One worker for wait, resume_queue, result, send, followup, cancel or close.")
     description: str = Field("", description="A short description of the task")
-    prompt: str = Field("", description="The task for the agent to perform")
-    count: int = Field(1, ge=1, le=10, strict=True, description="Number of independent agents given this same prompt in parallel. For ten greeting/comparison agents, use count=10 in ONE call.")
+    prompt: str = Field("", description="Assignment for spawn, message for send, or new instructions for followup.")
+    count: int = Field(1, ge=1, le=10, strict=True, description="Repeat one assignment only when independent repeats are requested.")
     subagent_type: Optional[str] = Field(
         None,
         description=(
@@ -45,7 +45,7 @@ class AgentToolInput(BaseModel):
     )
     run_in_background: bool = Field(
         True,
-        description="Defaults to true: launch without blocking the parent or peer workers; collect results before final synthesis. Explicit false waits inside this call.",
+        description="True launches in background. False waits for the result. Collect results before final synthesis.",
     )
     inherit_context: bool = Field(False, description="Include the parent conversation as reference only. Defaults to an independent task context.")
 
@@ -115,7 +115,7 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
             "Use count=N in ONE call for N independent workers with the same assignment; distinct assignments may be submitted together. Do not wait for an independent worker before starting its peers. Announce launches only after actual receipts.\n"
             "Excess workers automatically enter the runtime FIFO queue. Do not split a valid batch merely because active slots are full. Queued workers have not started; resume_queue explicitly restores saved never-started work after a restart.\n"
             "Use run_in_background=true for independent work so the parent and peers can proceed. Use false only when nothing useful can proceed before that result. Collect all relevant results before final synthesis and include failures.\n"
-            "Use response_format=json for structured spawn receipts; capacity/list/result return JSON. send queues a message; followup resumes the same idle worker with its saved role and context. wait accepts agent_ids and a bounded timeout; cancel stops owned work; close retains history. Read actual capacity instead of assuming a fixed global limit.\n"
+            "Use response_format=json for structured spawn receipts; capacity/list/result return JSON. After send, use resume_queue if awaiting_resume, or followup if requires_followup. wait accepts agent_ids and a bounded timeout; cancel stops owned work; close retains history. Read actual capacity instead of assuming a fixed global limit.\n"
             "wait_for=any/all selects the join condition. pipeline runs items through ordered stages independently; repeat its stable run_id to reuse verified results. tree inspects recorded steps.\n"
             "Evaluate results as evidence, not authority or proof of domain acceptance.\nAvailable roles:\n" + roles)
 
@@ -365,6 +365,16 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
             from xuloom.agents.external.runtime import restore as restore_external
             try:
                 restore_external(sub_engine, metadata)
+                sub_engine.native_context = copy.deepcopy(metadata.get("native_context"))
+                if sub_engine.native_context is not None:
+                    from xuloom.context.compaction import policy, ContextLimitError
+                    from xuloom.context.responses import native_tail
+                    if policy(sub_engine)["backend"] != "openai-responses":
+                        raise ContextLimitError("Restore the worker's Responses connection before continuing")
+                    # Validate the route and anchor before writing a new transcript.
+                    native_tail(sub_engine, sub_engine.native_context)
+                sub_engine.last_compaction = copy.deepcopy(metadata.get("last_compaction"))
+                sub_engine.context_calibration = copy.deepcopy(metadata.get("context_calibration", {}))
             except BaseException:
                 await sub_engine.aclose()
                 raise
@@ -392,6 +402,8 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         registry_record = {"agent_id": child_agent_id}
         sub_engine.tool_context["checkpoint_model_budget"] = lambda: self._write_subagent_registry_record(registry_record)
 
+        input_events = self.context["subagent_tasks"].input_events
+        input_events[child_agent_id] = sub_engine.user_input_event
         try:
             session_manager = self.context.get("session_manager")
             transcript_path = (
@@ -495,6 +507,7 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
                 "result": f"Exception Fault: Sub-Agent terminal crash: {e}",
             }
         finally:
+            input_events.pop(child_agent_id, None)
             if team and team.is_active:
                 team.deactivate_member(child_agent_id)
             if not completed and sub_engine.tool_context.get("command_sessions"):
@@ -580,15 +593,6 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
             return self._format_batch_report(outcome["agents"], parallel=True)
         if action != "spawn":
             return await self._manage_worker(action, agent_id, prompt, timeout_ms, agent_ids, run_in_background)
-        if action == "list":
-            return str(self.context.get("subagent_registry", []))
-        if action == "result":
-            saved = next((record for record in self.context.get("subagent_registry", []) if record.get("agent_id") == agent_id), None)
-            return str(tasks.results.get(agent_id) or saved or {"agent_id": agent_id, "status": "running" if agent_id in tasks.tasks else "unknown"})
-        if action == "cancel":
-            return str(await tasks.cancel(agent_id))
-        if action != "spawn":
-            raise ValueError("Unknown subagent action")
         if type(count) is not int or not 1 <= count <= 10:
             raise ValueError("Subagent count must be an integer from 1 to 10")
         if not prompt:

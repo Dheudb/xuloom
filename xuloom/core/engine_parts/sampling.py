@@ -150,23 +150,30 @@ class ModelSamplingMixin(EngineState):
         from xuloom.core.output_limits import model_reservation
         from xuloom.context.compaction import output_limit, policy
         kwargs["max_tokens"] = output_limit(self, kwargs)
-        async with model_reservation(self, kwargs["max_tokens"]) as grant:
-            kwargs["max_tokens"] = grant["maximum"]
-            from xuloom.core.model_specs import official
-            adapter = self._model_adapter()
-            if adapter is not None and not adapter.native:
-                response, entries, fallback = await self._receive_adapter_response(adapter, **kwargs)
-            elif policy(self)["backend"] == "openai-responses" or official(self.model_provider, kwargs['model_name'], self.api_base_url):
-                from xuloom.context.responses import receive
-                response, entries, fallback = await receive(self, **kwargs)
-            else:
-                if self.native_context: raise ValueError("Native compacted history requires its declared Responses connection")
-                response, entries, fallback = await self._receive_model_response(**kwargs)
-            usage = self._serialize_response_usage(response)
-            from xuloom.context.compaction import calibrate
-            calibrate(self, kwargs, usage)
-            grant["reported"] = int(self._serialize_response_usage(response).get("output_tokens", 0) or 0)
-            return response, entries, fallback
+        entries = []
+        try:
+            async with model_reservation(self, kwargs["max_tokens"]) as grant:
+                kwargs["max_tokens"] = grant["maximum"]
+                from xuloom.core.model_specs import official
+                adapter = self._model_adapter()
+                if adapter is not None and not adapter.native:
+                    response, entries, fallback = await self._receive_adapter_response(adapter, **kwargs)
+                elif policy(self)["backend"] == "openai-responses" or official(self.model_provider, kwargs['model_name'], self.api_base_url):
+                    from xuloom.context.responses import receive
+                    response, entries, fallback = await receive(self, **kwargs)
+                else:
+                    if self.native_context: raise ValueError("Native compacted history requires its declared Responses connection")
+                    response, entries, fallback = await self._receive_model_response(**kwargs)
+                usage = self._serialize_response_usage(response)
+                from xuloom.context.compaction import calibrate
+                calibrate(self, kwargs, usage)
+                grant["reported"] = int(usage.get("output_tokens", 0) or 0)
+                return response, entries, fallback
+        except BaseException:
+            # Calibration and budget settlement still own the entries until the caller receives them.
+            if entries:
+                await self._cancel_streaming_tool_tasks(entries)
+            raise
 
     async def _receive_adapter_response(self, adapter, *, system_prompt, api_messages, tools_schema, turn_count,
                                         model_name, max_tokens, thinking_config=None, sys_print_callback=print,

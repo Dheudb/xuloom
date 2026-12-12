@@ -503,3 +503,132 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests), 1)
         self.assertIn('saved:once', str(self.engine.messages[-1]))
         self.assertEqual(self.engine.messages[-1]['_origin'], 'stream_interrupted')
+
+    async def _parallel_chunks(self, pieces):
+        async def create(**request):
+            async def stream():
+                for index, identity, name, fragment in pieces:
+                    delta = NS(content=None, tool_calls=[NS(index=index, id=identity, function=NS(name=name, arguments=fragment))])
+                    yield NS(choices=[NS(delta=delta, finish_reason=None)], usage=None)
+                yield NS(choices=[NS(delta=NS(content=None, tool_calls=[]), finish_reason='tool_calls')],
+                         usage=NS(prompt_tokens=10, completion_tokens=5))
+            return stream()
+        self.engine.client.chat.completions.create = create
+        response, entries, _ = await self.engine._receive_model_response(system_prompt='test', api_messages=[],
+            tools_schema=[], turn_count=1, model_name='fixture', max_tokens=128, sys_print_callback=lambda _: None)
+        receipts = await asyncio.gather(*(item['task'] for item in entries))
+        self.assertEqual([r['tool_use_id'] for r in receipts], [b.id for b in response.content])
+        self.assertFalse(any(r['is_error'] for r in receipts))
+
+    async def test_interleaved_arguments_are_completed_before_dispatch(self):
+        await self._parallel_chunks([(0, 'first', 'record_tool', '{"value":'),
+                                     (1, 'second', 'record_tool', '{"value":"second"}'),
+                                     (0, None, None, '"first"}')])
+        self.assertEqual(self.tool.calls, ['first', 'second'])
+
+    async def test_missing_stream_id_is_paired_with_its_own_receipt(self):
+        await self._parallel_chunks([(0, None, 'record_tool', '{"value":"first"}'),
+                                     (1, 'second', 'record_tool', '{"value":"second"}')])
+        self.assertEqual(self.tool.calls, ['first', 'second'])
+
+    async def test_cancellation_during_stream_settles_already_dispatched_tool(self):
+        entered, release, settled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        async def slow(**kwargs):
+            try:
+                entered.set()
+                await release.wait()
+            finally:
+                settled.set()
+        async def create(**request):
+            async def stream():
+                for i in range(2):
+                    delta = NS(content=None, tool_calls=[NS(index=i, id=str(i), function=NS(name='record_tool', arguments='{}'))])
+                    yield NS(choices=[NS(delta=delta, finish_reason=None)], usage=None)
+                await release.wait()
+            return stream()
+        self.tool.execute = slow
+        self.engine.client.chat.completions.create = create
+        task = asyncio.create_task(self.run_task())
+        try:
+            await asyncio.wait_for(entered.wait(), 4)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertTrue(settled.is_set())
+            self.assertTrue(self.engine.in_progress_tools['0']['recovery_uncertain'])
+        finally:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+            await asyncio.sleep(0)
+
+    async def test_cancelling_after_end_marker_drains_parallel_handlers(self):
+        ready, release = asyncio.Event(), asyncio.Event()
+        running = set()
+        async def read(file_path, **kwargs):
+            running.add(file_path)
+            try:
+                if len(running) == 2:
+                    ready.set()
+                await release.wait()
+            finally:
+                running.discard(file_path)
+        async def create(**request):
+            async def stream():
+                delta = NS(content=None, tool_calls=[NS(index=i, id=str(i), function=NS(name='file_read_tool',
+                    arguments=json.dumps({'file_path': str(i)}))) for i in range(2)])
+                yield NS(choices=[NS(delta=delta, finish_reason='tool_calls')], usage=NS(prompt_tokens=10, completion_tokens=5))
+            return stream()
+        self.engine.client.chat.completions.create = create
+        with patch.object(self.engine.available_tools['file_read_tool'], 'execute', read):
+            task = asyncio.create_task(self.run_task())
+            try:
+                await asyncio.wait_for(ready.wait(), 4)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                self.assertEqual(running, set())
+            finally:
+                release.set()
+                await asyncio.gather(task, return_exceptions=True)
+                await asyncio.sleep(0)
+
+    async def _check_stream_handoff(self, cancel_close):
+        entered, release, settled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        async def slow(**kwargs):
+            try:
+                entered.set()
+                await release.wait()
+            finally:
+                settled.set()
+        class ResponseStream:
+            async def __aiter__(self):
+                delta = NS(content=None, tool_calls=[NS(index=0, id='owned', function=NS(name='record_tool', arguments='{}'))])
+                yield NS(choices=[NS(delta=delta, finish_reason='tool_calls')], usage=NS(prompt_tokens=10, completion_tokens=5))
+            async def close(self):
+                await entered.wait()
+                if cancel_close:
+                    await release.wait()
+        self.tool.execute = slow
+        self.engine.client.chat.completions.create = AsyncMock(return_value=ResponseStream())
+        with patch('xuloom.context.compaction.calibrate', side_effect=ValueError('invalid usage')):
+            task = asyncio.create_task(self.engine._stream_model_response(system_prompt='test', api_messages=[],
+                tools_schema=[], turn_count=1, model_name='fixture', max_tokens=128, sys_print_callback=lambda _: None))
+            try:
+                await asyncio.wait_for(entered.wait(), 4)
+                if cancel_close:
+                    task.cancel()
+                with self.assertRaises(asyncio.CancelledError if cancel_close else ValueError):
+                    await task
+                self.assertTrue(settled.is_set())
+                self.assertIsNone(self.engine.active_stream)
+                self.assertFalse(self.engine.active_streaming_tool_entries)
+            finally:
+                release.set()
+                await asyncio.gather(task, return_exceptions=True)
+                await asyncio.sleep(0)
+
+    async def test_cancel_while_closing_stream_still_settles_tools(self):
+        await self._check_stream_handoff(True)
+
+    async def test_calibration_exception_settles_tools_before_handoff(self):
+        await self._check_stream_handoff(False)

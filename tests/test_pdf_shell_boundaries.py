@@ -80,9 +80,9 @@ class PdfShellBoundaries(AdapterFixture):
         self.assertTrue(result['is_error'])
         self.assertFalse(result['ok'])
 
-    async def test_pdf_line_page_conflicts_and_image_line_offsets_are_errors(self):
+    async def test_pdf_image_line_offsets_and_invalid_text_cursors_are_errors(self):
         path=self.pdf();tool=FileReadTool();tool.context={'model_input_modalities':['text','image']}
-        for values in ({'pages':'1','offset':1},{'pdf_mode':'image','offset':1},{'offset':0},{'char_offset':0}):
+        for values in ({'pages':'1','pdf_mode':'image','offset':1},{'pdf_mode':'image','offset':1},{'offset':0},{'char_offset':0}):
             result=await tool.execute(str(path),**values)
             self.assertIsInstance(result,dict)
             self.assertTrue(result['is_error'],values)

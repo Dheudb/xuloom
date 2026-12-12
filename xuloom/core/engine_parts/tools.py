@@ -348,7 +348,8 @@ class ToolOrchestrationMixin(EngineState):
             input_ready = asyncio.create_task(self.user_input_event.wait())
             try:
                 while pending:
-                    if self.user_inbox: return True
+                    mailbox = self.tool_context.get("delegated_mailbox")
+                    if self.user_inbox or callable(mailbox) and mailbox(): return True
                     if input_ready.done(): input_ready = asyncio.create_task(self.user_input_event.wait())
                     if self.abort_event.is_set():
                         raise AbortRequestedError("Abort requested while waiting for subagents.")
@@ -368,6 +369,10 @@ class ToolOrchestrationMixin(EngineState):
                 await asyncio.gather(stopped, input_ready, return_exceptions=True)
         # Include workers that finished while the model was streaming its answer,
         # even if no worker remains active by the time this gate is reached.
+        try:
+            await workers.settle_before_final()
+        except Exception as error:
+            raise PersistenceError("Could not confirm subagent cancellation before completion.") from error
         reports = workers.completed()
         if not waited and not reports:
             return False

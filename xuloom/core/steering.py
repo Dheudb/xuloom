@@ -7,7 +7,9 @@ from xuloom.core.run_result import PersistenceError
 
 
 def pending(engine):
-    return bool(getattr(engine, 'user_inbox', []))
+    mailbox = engine.tool_context.get('delegated_mailbox')
+    return bool(getattr(engine, 'user_inbox', [])) or (callable(mailbox) and
+        any(item.get('kind') != 'settle' for item in mailbox()))
 
 
 def restore(items):
@@ -142,7 +144,7 @@ def enqueue(engine, text, request_id=None):
 
 
 async def consume(engine, event_callback=None):
-    if not pending(engine) or engine.abort_event.is_set(): return []
+    if not engine.user_inbox or engine.abort_event.is_set(): return []
     items = copy.deepcopy(engine.user_inbox)
     original = list(engine.messages)
     previous_receipts = engine.applied_user_inputs

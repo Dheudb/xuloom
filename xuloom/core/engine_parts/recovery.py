@@ -3,9 +3,9 @@ import asyncio
 import json
 import uuid
 from types import SimpleNamespace
-from xuloom.core.messages import create_assistant_message, create_user_message, get_msg_uuid, rollback_incomplete_turn
+from xuloom.core.messages import create_assistant_message, create_user_message, get_msg_uuid
 from xuloom.core.model_stream import AbortRequestedError
-from xuloom.core.run_result import PersistenceError, finish_run
+from xuloom.core.run_result import PersistenceError, checkpoint_for_continuation, finish_run
 from xuloom.core.storage import artifact_directory
 from xuloom.protocols.dsml import ToolProtocolError
 from xuloom.protocols.stream_watch import StreamInterrupted
@@ -20,34 +20,22 @@ class TurnRecoveryMixin(EngineState):
         if not assistant_message or not self.messages:
             return False
 
-        target_uuid = get_msg_uuid(assistant_message)
-        if target_uuid:
-            from xuloom.core.messages import rollback_to_uuid
-            removed = rollback_to_uuid(self.messages, target_uuid)
-            if removed:
+        # Roll back only the current unpaired tool request. An exception in
+        # finalization must not remove a valid answer or an applied tool receipt.
+        content = assistant_message.get("content")
+        if not isinstance(content, list) or not any(
+                isinstance(block, dict) and block.get("type") == "tool_use" for block in content):
+            return False
+        target = get_msg_uuid(assistant_message)
+        if target and any(m.get("_source_assistant_uuid") == target and m.get("_is_tool_result")
+                          for m in self.messages):
+            return False
+        for index in range(len(self.messages) - 1, -1, -1):
+            if self.messages[index] is assistant_message:
+                del self.messages[index]
                 self._sync_message_context()
                 self.persist_session_state()
                 return True
-
-        if self.messages and self.messages[-1] is assistant_message:
-            content = assistant_message.get("content")
-            if isinstance(content, list):
-                has_tool_use = any(
-                    (block.get("type") if isinstance(block, dict) else getattr(block, "type", None)) == "tool_use"
-                    for block in content
-                )
-                if has_tool_use:
-                    self.messages.pop()
-                    self._sync_message_context()
-                    self.persist_session_state()
-                    return True
-
-        removed = rollback_incomplete_turn(self.messages)
-        if removed:
-            self._sync_message_context()
-            self.persist_session_state()
-            return True
-
         return False
 
     async def _wait_empty_response_retry(self, delay):
@@ -76,7 +64,7 @@ class TurnRecoveryMixin(EngineState):
             is_meta=True, is_continuation=True, origin="empty_response_recovery"))
         self._sync_message_context()
         # Checkpoint before notifying or sending another paid request.
-        self.persist_session_state()
+        checkpoint_for_continuation(self)
         await self._record_loop_transition("empty_response_recovery", turn=turn_count,
             event_callback=event_callback, attempt=attempt, delay_seconds=delay)
         await self._emit_stream_event(event_callback, {"type": "model_retry", "reason": "empty_response",
@@ -115,7 +103,8 @@ class TurnRecoveryMixin(EngineState):
             loop_state["max_tokens_recovery_attempts"] >= 2
             and loop_state["max_tokens_escalations"] < 1
         ):
-            loop_state["max_tokens"] = 64000
+            _, model_limit = self._get_model_max_output_tokens(loop_state["active_model"])
+            loop_state["max_tokens"] = min(model_limit, max(loop_state["max_tokens"], 64000))
             loop_state["max_tokens_escalations"] += 1
             transition_reason = "max_output_tokens_escalate"
         if remaining_output_budget is not None:
@@ -126,7 +115,7 @@ class TurnRecoveryMixin(EngineState):
             origin="system_continuation",
         ))
         self._sync_message_context()
-        self.persist_session_state()
+        checkpoint_for_continuation(self)
         await self._record_loop_transition(
             transition_reason,
             turn=turn_count,
@@ -150,10 +139,12 @@ class TurnRecoveryMixin(EngineState):
         from xuloom.core.output_limits import ModelBudgetError
         from xuloom.observability.cost import CostLimitError
         cause = e
-        while cause is not None and not isinstance(cause, CostLimitError):
+        seen = set()
+        while cause is not None and id(cause) not in seen:
+            if isinstance(cause, CostLimitError):
+                return await self._stop_for_cost(str(cause), turn_count, event_callback)
+            seen.add(id(cause))
             cause = cause.__cause__ or cause.__context__
-        if cause is not None:  # e.g. raised by compaction, possibly wrapped
-            return await self._stop_for_cost(str(cause), turn_count, event_callback)
         if isinstance(e, (ExternalExecutionError, ModelBudgetError)):
             return finish_run(self, str(e), e.reason if isinstance(e, ExternalExecutionError) else "budget_exhausted")
         if isinstance(e, ToolProtocolError):
@@ -193,6 +184,12 @@ class TurnRecoveryMixin(EngineState):
         from xuloom.core.model_inputs import UnsupportedInput
         if isinstance(e, UnsupportedInput):
             return finish_run(self, str(e), 'unsupported_input')
+        if assistant_message is not None:
+            # The model already replied. A local observer or finalization error
+            # must not cause fallback sampling or another execution attempt.
+            self._rollback_incomplete_tool_turn(assistant_message)
+            return finish_run(self, f"处理模型回复时发生异常（{type(e).__name__}）。请核对已有操作和回执后继续。",
+                              "execution_error")
         if (
             self._is_model_fallback_error(e)
             and loop_state["active_model"] != self.fallback_model
@@ -215,13 +212,10 @@ class TurnRecoveryMixin(EngineState):
         if self._is_context_overflow_error(e):
             if await self._recover_context_overflow(loop_state, turn_count, sys_print_callback, event_callback):
                 return _CONTINUE
-        rolled_back = self._rollback_incomplete_tool_turn(assistant_message)
         from xuloom.core.network import model_error_message, model_error_diagnostic
         diagnostic = model_error_diagnostic(e)
         await self._emit_stream_event(event_callback, {"type": "model_error", "turn": turn_count,
             "message": model_error_message(e), "diagnostic": diagnostic})
-        if rolled_back:
-            return finish_run(self, model_error_message(e) + " 未完成的工具调用记录已回退；已完成操作保留。", 'api_error', diagnostic=diagnostic)
         return finish_run(self, model_error_message(e), 'api_error', diagnostic=diagnostic)
 
     async def _repair_tool_protocol(self, e, request, tools_schema, loop_state, counters, turn_count,
@@ -265,7 +259,7 @@ class TurnRecoveryMixin(EngineState):
             "Do not repeat completed commands, submissions or agent launches. Do not substitute an ordinary answer for the requested workflow.")
         self.messages.append(create_user_message(repair_feedback, is_meta=True, origin="tool_protocol"))
         self._sync_message_context()
-        self.persist_session_state()
+        checkpoint_for_continuation(self)
         return _CONTINUE
 
     async def _recover_context_overflow(self, loop_state, turn_count, sys_print_callback, event_callback) -> bool:
@@ -298,6 +292,7 @@ class TurnRecoveryMixin(EngineState):
             compacted = await self._apply_layered_compaction_if_needed(
                 sys_print_callback,
                 force=True,
+                model=loop_state["active_model"],
                 aggressive=aggressive,
                 event_callback=event_callback,
             )

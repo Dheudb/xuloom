@@ -8,7 +8,7 @@ from typing import Any, List, Optional
 from xuloom.core.messages import create_assistant_message, create_tool_result_message, create_user_message, get_msg_uuid
 from xuloom.core.model_stream import AbortRequestedError
 from xuloom.core.reasoning import configured_profile
-from xuloom.core.run_result import PersistenceError, RunResult, finish_run
+from xuloom.core.run_result import PersistenceError, RunResult, checkpoint_for_continuation, finish_run
 from xuloom.core.session_lock import SessionBusyError, SessionConflictError
 from xuloom.core.tool_execution import restore_tool_activity
 from xuloom.core.engine_state import EngineState
@@ -196,6 +196,9 @@ class TurnLoopMixin(EngineState):
                     user_input, sys_print_callback=sys_print_callback, event_callback=event_callback,
                     input_blocks=input_blocks, attachments=attachments, display_text=display_text,
                     selected_skills=selected_skills, resume=resume)
+        except PersistenceError as error:
+            # Inbox delivery and error recovery can fail outside the sampling try block.
+            result = finish_run(self, str(error), "persistence_error")
         except BaseException as error:
             self.tracer.end(span, error=error, **self._run_span_totals())
             raise
@@ -255,7 +258,7 @@ class TurnLoopMixin(EngineState):
                 blocked = self.cost_meter.blocked_reason(loop_state.get("active_model"), connection=self.tool_context.get("pricing_connection_id"))
                 if blocked:
                     return await self._stop_for_cost(blocked, turn_count, event_callback)
-                await self._apply_layered_compaction_if_needed(sys_print_callback, event_callback=event_callback)
+                await self._apply_layered_compaction_if_needed(sys_print_callback, model=loop_state["active_model"], event_callback=event_callback)
                 if self.user_inbox: continue
                 remaining_output_budget = self._remaining_output_budget(loop_state)
                 if remaining_output_budget is not None and remaining_output_budget <= 0:
@@ -310,10 +313,6 @@ class TurnLoopMixin(EngineState):
                             request["vcr_payload"],
                             self._serialize_response_for_vcr(response),
                         )
-                        if self.response_recorder is not None:
-                            self.response_recorder.append(turn=turn_count, model=loop_state.get("active_model") or "",
-                                                          response=self._serialize_response_for_vcr(response),
-                                                          session_id=self.session_id)
                     self._record_token_usage(
                         response,
                         loop_state,
@@ -324,11 +323,21 @@ class TurnLoopMixin(EngineState):
                         thinking_config=request["thinking_config"],
                         replayed=replayed_response is not None,
                     )
+                    if replayed_response is None and self.response_recorder is not None:
+                        try:
+                            self.response_recorder.append(turn=turn_count, model=loop_state.get("active_model") or "",
+                                                          response=self._serialize_response_for_vcr(response),
+                                                          session_id=self.session_id)
+                        except OSError as error:
+                            raise PersistenceError("Could not save the response recording. Check the recording path.") from error
                 except BaseException as error:
                     self.tracer.end(model_span, error=error)
                     raise
                 self.tracer.end(model_span, **self._model_span_attributes(response, loop_state, replayed_response is not None))
                 counters["protocol_failures"] = 0
+                # Successful model response ends this overflow incident. Later
+                # context growth must have its own bounded recovery stages.
+                loop_state["reactive_compact_retries"] = 0
                 await self._emit_stream_event(event_callback, {
                     "type": "token_usage",
                     "turn": turn_count,
@@ -393,6 +402,9 @@ class TurnLoopMixin(EngineState):
                 if outcome is not None:
                     return outcome
 
+            except asyncio.CancelledError:
+                await self._cancel_streaming_tool_tasks(streaming_tool_entries)
+                raise
             except Exception as e:
                 if streaming_tool_entries:
                     await self._cancel_streaming_tool_tasks(streaming_tool_entries)
@@ -549,9 +561,11 @@ class TurnLoopMixin(EngineState):
                         self.messages.append(item)
                         seen.add(message["id"])
                 self._sync_message_context()
-                self.persist_session_state()
-                if self.session_manager.last_save_ok:
-                    self.tool_context["ack_delegated_mailbox"]({m["id"] for m in incoming})
+                checkpoint_for_continuation(self)
+                self.tool_context["ack_delegated_mailbox"]({m["id"] for m in incoming})
+            if not self.user_inbox and not mailbox():
+                self.user_input_event.clear()
+        before_reports = len(self.messages)
         if self.team_manager.is_active:
             while True:
                 team_message = await self.team_manager.receive_message(self.agent_id)
@@ -560,6 +574,9 @@ class TurnLoopMixin(EngineState):
                 self.messages.append(create_user_message("Team message from {}: {}".format(team_message.from_name, team_message.text), origin="team"))
         for report in self.tool_context["subagent_tasks"].completed():
             self.messages.append(create_user_message("Background subagent completed: " + str(report), origin="subagent"))
+        if len(self.messages) != before_reports:
+            self._sync_message_context()
+            checkpoint_for_continuation(self)
         return mailbox
 
     async def _build_turn_request(self, loop_state, turn_count, tools_schema, remaining_output_budget, event_callback):
@@ -628,11 +645,9 @@ class TurnLoopMixin(EngineState):
         loop_state["empty_response_streak"] = 0
         loop_state["workflow_guard_stalls"] = 0
         if streaming_tool_entries:
-            tool_results = []
-            for item in streaming_tool_entries:
-                if self.abort_event.is_set():
-                    raise AbortRequestedError("Abort requested while awaiting tool results.")
-                tool_results.append(await item["task"])
+            if self.abort_event.is_set():
+                raise AbortRequestedError("Abort requested while awaiting tool results.")
+            tool_results = await asyncio.gather(*(item["task"] for item in streaming_tool_entries))
         else:
             tool_calls = [b for b in content_as_dicts if isinstance(b, dict) and b.get("type") == "tool_use"]
             tool_results = []
@@ -698,8 +713,8 @@ class TurnLoopMixin(EngineState):
                 self._sync_message_context()
                 sys_print_callback("[bold red]⚠ Active Compiler Diagnostics intercepted and fed to agent loop![/bold red]")
 
-        # Tool cycle complete, checkpoint again
-        self.persist_session_state()
+        # A completed tool may already have changed the workspace.
+        checkpoint_for_continuation(self)
         loop_state["continue_reason"] = "next_turn"
         await self._record_loop_transition(
             "next_turn",
@@ -726,7 +741,7 @@ class TurnLoopMixin(EngineState):
             raise
         if await self._collect_subagents_before_final(turn=turn_count, event_callback=event_callback):
             assistant_message["_stop_reason"] = "awaiting_subagents"
-            self.persist_session_state()
+            checkpoint_for_continuation(self)
             return _CONTINUE
 
         if not final_answer.strip():
@@ -767,7 +782,7 @@ class TurnLoopMixin(EngineState):
                 guard_msg, is_meta=True, origin="plan_mode_guard",
             ))
             self._sync_message_context()
-            self.persist_session_state()
+            checkpoint_for_continuation(self)
             await self._record_loop_transition(
                 "plan_mode_guard",
                 turn=turn_count,
@@ -795,7 +810,7 @@ class TurnLoopMixin(EngineState):
                 origin="structured_output_retry",
             ))
             self._sync_message_context()
-            self.persist_session_state()
+            checkpoint_for_continuation(self)
             await self._record_loop_transition(
                 "structured_output_retry",
                 turn=turn_count,
@@ -843,7 +858,7 @@ class TurnLoopMixin(EngineState):
                 origin="stop_hook",
             ))
             self._sync_message_context()
-            self.persist_session_state()
+            checkpoint_for_continuation(self)
             await self._record_loop_transition(
                 "stop_hook_blocking",
                 turn=turn_count,
@@ -871,11 +886,15 @@ class TurnLoopMixin(EngineState):
             await self.session_memory_manager.maybe_extract(
                 self.messages, estimated_tokens,
             )
+            if self.abort_event.is_set():
+                raise AbortRequestedError("Abort requested during final memory extraction.")
             self.memory_extractor.record_turn()
             await self.memory_extractor.maybe_extract(self.messages)
-        self.persist_session_state()
+        saved = self.persist_session_state()
         mailbox = self.tool_context.get("delegated_mailbox")
         pending = mailbox() if mailbox else []
+        if not saved and (pending or self.user_inbox):
+            raise PersistenceError("Could not save the reply before processing pending messages.")
         settled = {m["id"] for m in pending if m.get("kind") == "settle"}
         if settled:
             # This already-validated final result satisfies a settlement nudge.
@@ -886,6 +905,8 @@ class TurnLoopMixin(EngineState):
             # A message accepted while the model was streaming is
             # still part of this assignment, not a completed reply.
             return _CONTINUE
+        if self.abort_event.is_set():
+            raise AbortRequestedError("Abort requested before completion checkpoint.")
         return finish_run(self, (final_answer), 'completed')
 
     async def _guard_workflow_completion(self, completion, assistant_message, loop_state, turn_count, event_callback):
@@ -911,7 +932,7 @@ class TurnLoopMixin(EngineState):
             halted["_is_meta"] = True
             self.messages.append(halted)
         self._sync_message_context()
-        self.persist_session_state()
         if retrying:
+            checkpoint_for_continuation(self)
             return _CONTINUE
         return finish_run(self, ("[bold red]System Halt:[/bold red] " + message), 'workflow_incomplete')

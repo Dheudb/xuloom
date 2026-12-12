@@ -110,14 +110,21 @@ class AgentLifecycle:
                            "delegation_usage": self.context.get("collaboration_run")})
         if action == "list":
             return encode({"agents": self._inventory()})
+        if action in {"wait", "resume_queue"}:
+            if agent_id is not None:
+                if agent_ids is not None or not agent_id.strip():
+                    raise ValueError("Specify one nonempty agent_id or a list of agent_ids, never both")
+                agent_ids = [agent_id]
+            if agent_ids is not None and (not agent_ids or any(not item.strip() for item in agent_ids)):
+                raise ValueError("agent_ids must be nonempty. Omit both ID fields to select all")
         if action == "resume_queue":
             return await self._resume_queue(agent_ids)
         if action == "wait":
             if wait_for not in {"any", "all"}:
                 raise ValueError("wait_for must be any or all")
             registered = "subagent_registry" in self.context
-            ids = list(dict.fromkeys(agent_ids if agent_ids is not None else ([agent_id] if agent_id else
-                [r["agent_id"] for r in self._inventory()] if registered else list(tasks.tasks))))
+            ids = list(dict.fromkeys(agent_ids if agent_ids is not None else
+                [r["agent_id"] for r in self._inventory()] if registered else tasks.tasks))
             for identity in ids:
                 if registered:
                     self._worker(identity)
@@ -151,14 +158,21 @@ class AgentLifecycle:
         row = self._worker(agent_id)
         active = tasks.tasks.get(agent_id)
         running = bool(active and not active.done())
+        # A saved queue entry has never been submitted. Opening its remote
+        # session here can confuse a previous invocation with the queued one.
+        status = row.get("status")
+        remote = row.get("executor", "local") != "local"
+        unsubmitted = status == "queued" or (status == "cancelled" and row.get("started_at", 1) is None
+                                              and not row.get("outcome_unknown"))
+        contact_host = remote and not unsubmitted and status != "closed"
         if action == "result":
-            if not running and row.get("executor", "local") != "local" and (row.get("status") != "completed" or row.get("outcome_unknown") or row.get("running_commands") != 0):
+            if not running and contact_host and (status != "completed" or row.get("outcome_unknown") or row.get("running_commands") != 0):
                 await self._remote_handle(row).refresh()
             return encode(next(r for r in self._inventory() if r["agent_id"] == agent_id))
         if action == "cancel":
-            if running:
+            if running or tasks.receipt_pending(agent_id):
                 await tasks.cancel(agent_id)
-            elif row.get("executor", "local") != "local":
+            elif contact_host:
                 handle = self._remote_handle(row)
                 stopped = await handle.stop()
                 if stopped.get("worker"):
@@ -175,6 +189,7 @@ class AgentLifecycle:
             current = self._worker(agent_id)
             return encode({"agent_id": agent_id, "status": current["status"], "executing": False,
                 **({"external_recovery": current["external_recovery"]} if current.get("external_recovery") else {})})
+        tasks.check_receipt_settled(agent_id)
         if action == "close":
             if running:
                 raise ValueError("Cannot close a running worker; cancel or wait first")
@@ -182,8 +197,8 @@ class AgentLifecycle:
                 await self.context["command_sessions"].close(owner=agent_id)
             if self.context.get("shell_task_manager"):
                 await self.context["shell_task_manager"].close(owner=agent_id)
-            if row.get("executor", "local") != "local":
-                await self._remote_handle(row).close()
+            if remote and agent_id in tasks.backends:
+                await tasks.backends[agent_id].close()
                 tasks.backends.pop(agent_id, None)
             await self._write_subagent_registry_record({"agent_id": agent_id, "status": "closed"})
             return encode({"agent_id": agent_id, "status": "closed", "history_retained": True})
@@ -197,9 +212,16 @@ class AgentLifecycle:
                 raise ValueError("Worker mailbox is full")
             message = {"id": str(uuid.uuid4()), "text": prompt, "at": int(time.time() * 1000)}
             await self._write_subagent_registry_record({"agent_id": agent_id, "pending_messages": pending + [message], "pending_message_count": len(pending) + 1})
-            requires_followup = not running
+            signal = tasks.input_events.get(agent_id)
+            if signal is not None:
+                signal.set()
+            active = tasks.tasks.get(agent_id)
+            current_status = self._worker(agent_id).get("status")
+            idle = active is None or active.done()
+            awaiting_resume = idle and current_status == "queued"
+            requires_followup = not awaiting_resume and (idle or current_status not in {"queued", "running"})
             delivery = "parent_inbox"
-            if agent_id in tasks.backends and tasks.backends[agent_id].opened and not tasks.backends[agent_id].client.closed:
+            if current_status != "queued" and agent_id in tasks.backends and tasks.backends[agent_id].opened and not tasks.backends[agent_id].client.closed:
                 try:
                     delivered = await tasks.backends[agent_id].deliver()
                     delivery = "host_inbox"
@@ -207,13 +229,16 @@ class AgentLifecycle:
                 except (ConnectionError, OSError, ValueError):
                     delivery, requires_followup = "unconfirmed", True
             return encode({"agent_id": agent_id, "message_id": message["id"], "queued": True,
-                           "delivery": delivery, "executing": agent_id in tasks.running, "requires_followup": requires_followup})
+                           "delivery": delivery, "executing": agent_id in tasks.running,
+                           "awaiting_resume": awaiting_resume, "requires_followup": requires_followup})
         if action != "followup":
             raise ValueError("Unknown subagent action")
         if running:
             raise ValueError("Worker is running; use send to queue a message")
         if row.get("status") == "closed":
             raise ValueError("Worker is closed")
+        if status == "queued":
+            raise ValueError("Saved work is queued. Use resume_queue with this agent_id before followup.")
         if not prompt.strip():
             raise ValueError("A followup prompt is required")
         from xuloom.agents.collaboration import require_delegation
@@ -225,7 +250,8 @@ class AgentLifecycle:
             raise ValueError("This legacy worker has no frozen role; start a new worker")
         from xuloom.agents.collaboration import admit
         admit(self.context, 1)
-        record = {**row, "status": "running", "phase": "starting", "finished_at": None,
+        record = {**row, "task": prompt[:240] + ("..." if len(prompt) > 240 else ""),
+                  "receipt": {}, "result": "", "finished_at": None,
                   "turn": row.get("turn", 1) + 1, "background": run_in_background, "external_recovery": None}
         from xuloom.features.session_summary import human_turn
         record["owner_turn_id"] = (self.context.get("delegation") or {}).get("owner_turn_id") or human_turn(self.context.get("messages", []))
@@ -260,6 +286,7 @@ class AgentLifecycle:
         rows = [self._worker(identity) for identity in identities] if identities else [r for r in self.context.get("subagent_registry", []) if r.get("status") == "queued"]
         pending = []
         for row in rows:
+            tasks.check_receipt_settled(row["agent_id"])
             live = tasks.tasks.get(row["agent_id"])
             if live and not live.done():
                 continue

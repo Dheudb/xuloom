@@ -113,7 +113,7 @@ class SessionPersistenceMixin(EngineState):
         self._assert_open()
         goal_task = getattr(self, "_goal_task", None)
         if (self.has_active_turn() or (goal_task is not None and not goal_task.done())
-                or any(not task.done() for task in self.tool_context["subagent_tasks"].tasks.values())
+                or self.tool_context["subagent_tasks"].has_unsettled_work()
                 or self.tool_context["command_sessions"].has_active()
                 or any(row.get("status") == "running" for row in self.shell_task_manager.list_tasks())):
             raise SessionBusyError("Stop or finish owned work before loading another session")
@@ -136,8 +136,14 @@ class SessionPersistenceMixin(EngineState):
             raise
         for manager in (self.session_memory_manager, self.memory_extractor):
             manager.cancel_pending()
-        if self.agent_depth == 0 and sid != previous_sid:
-            self.session_manager.release_writer(previous_sid)
+        if sid != previous_sid:
+            # Runtime delivery queues belong to the old session. The target's
+            # saved worker registry has already been restored independently.
+            from xuloom.agents.tasks import SubagentTasks
+            workers = self.tool_context["subagent_tasks"]
+            self.tool_context["subagent_tasks"] = SubagentTasks(workers.limit, workers.queue_limit)
+            if self.agent_depth == 0:
+                self.session_manager.release_writer(previous_sid)
         return True
 
     def _restore_session(self, sid: str) -> bool:

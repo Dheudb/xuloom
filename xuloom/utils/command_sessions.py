@@ -2,6 +2,7 @@
 import asyncio
 import codecs
 import json
+import logging
 import os
 import time
 import uuid
@@ -28,6 +29,7 @@ class CommandInputDeliveryError(ValueError):
 class CommandSessions:
     OUTPUT_LIMIT = 50 * 1024 * 1024
     OUTPUT_DRAIN_TIMEOUT = 2
+    RUNTIME_FIELDS = frozenset({"process", "monitor", "input_lock", "sandbox_launch", "_output_notification_at", "_shell_input"})
 
     def __init__(self, root, on_status=None):
         self.root = Path(root).resolve()
@@ -306,7 +308,7 @@ class CommandSessions:
 
     @staticmethod
     def snapshot(row):
-        result = {k: v for k, v in row.items() if k not in {"process", "monitor", "input_lock", "sandbox_launch", "_output_notification_at", "_shell_input"}}
+        result = {k: v for k, v in row.items() if k not in CommandSessions.RUNTIME_FIELDS}
         now = row.get("finished_at") or int(time.time() * 1000)
         started = row.get("started_at", now)
         result["activity"] = {"elapsed_ms": max(0, now - started),
@@ -338,8 +340,15 @@ class CommandSessions:
         for path in self.root.glob("cmd-*.json"):
             try:
                 row = json.loads(path.read_text(encoding="utf-8"))
-                if row.get("id") != path.stem or not path.stem.startswith("cmd-") or len(path.stem) != 36:
-                    continue
+                if (not isinstance(row, dict) or row.get("id") != path.stem
+                        or len(path.stem) != 36 or any(c not in "0123456789abcdef" for c in path.stem[4:])
+                        or not isinstance(row.get("owner"), str) or not row["owner"]
+                        or not isinstance(row.get("status"), str) or type(row.get("started_at")) is not int
+                        or any(row.get(key) is not None and type(row[key]) is not int
+                               for key in ("finished_at", "last_output_at", "exit_code"))):
+                    raise ValueError("Malformed command receipt")
+                # Saved identifiers are evidence only, never live process authority.
+                row = {key: value for key, value in row.items() if key not in self.RUNTIME_FIELDS}
                 if row.get("status") == "running":
                     row["status"] = "interrupted"
                 row.setdefault("last_output_at", None)
@@ -352,6 +361,7 @@ class CommandSessions:
                 row["stdin_open"] = False
                 self.records[row["id"]] = row
             except (ValueError, OSError):
+                logging.getLogger(__name__).warning("Skipping unreadable command receipt %s; original retained", path.name)
                 continue
 
     def has_active(self, owner=None):
