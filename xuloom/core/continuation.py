@@ -189,18 +189,27 @@ def restore(engine, value):
         require(set(graph["states"]) == expected and all(state in {"pending", "running", "completed", "skipped", "failed"} for state in graph["states"].values()))
         require(set(graph["contracts"]) == {graph["root"]["name"], *(node.tool for node in plan.nodes)}
             and all(isinstance(value, str) and len(value) == 64 for value in graph["contracts"].values()))
-        # Bind to the actual declaration, not a detached saved graph.
-        roots = [block for message in engine.messages if message.get("role") == "assistant" for block in message.get("content", [])
-                 if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id") == graph["id"]]
+        # Call IDs are local to a human turn. Require its actual declaration and receipts.
+        from xuloom.core.tool_execution import _human_turn, _input_digest
+        start = next((i for i in range(len(engine.messages) - 1, -1, -1) if _human_turn(engine.messages[i])), -1)
+        owner = engine.messages[start].get("_uuid", "") if start >= 0 else ""
+        require(graph["id"] == graph["root"]["id"])
+        roots = [block for message in engine.messages[start + 1:] if message.get("role") == "assistant"
+                 for block in message.get("content", []) if isinstance(block, dict)
+                 and block.get("type") == "tool_use" and block.get("id") == graph["id"]]
         require(len(roots) == 1 and roots[0]["name"] == graph["root"]["name"])
         require(digest(Continuation.model_validate(roots[0]["input"].get(FIELD), strict=True).model_dump()) == graph["plan_hash"])
         require({key: val for key, val in roots[0]["input"].items() if key != FIELD} == graph["root"]["input"])
         validate(engine, plan.nodes)
+        inputs = {"root": (graph["root"]["name"], graph["root"]["input"])}
+        inputs.update({node.id: (node.tool, node.arguments) for node in plan.nodes})
         for node_id, state in graph["states"].items():
             if state == "completed":
                 identity = graph["id"] if node_id == "root" else call_id(graph, node_id)
-                rows = [row for row in engine.recent_tool_activity if row.get("tool_use_id") == identity]
-                require(len(rows) == 1 and rows[0].get("status") == "ok" and digest(rows[0]["tool_result"]) == graph["receipts"][node_id])
+                rows = [row for row in engine.recent_tool_activity if row.get("tool_use_id") == identity
+                        and row.get("user_turn_id") == owner]
+                require(len(rows) == 1 and rows[0].get("input_digest") == _input_digest(*inputs[node_id]))
+                require(rows[0].get("status") == "ok" and digest(rows[0]["tool_result"]) == graph["receipts"][node_id])
                 require(rows[0].get("continuation_observation_hash") == digest(graph["observations"][node_id]))
         if any(state == "running" for state in graph["states"].values()) or graph["states"]["root"] == "pending":
             graph.update(status="deferred", reason="recovery_uncertain")

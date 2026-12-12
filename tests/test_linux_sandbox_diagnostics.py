@@ -11,6 +11,10 @@ from xuloom.security.execution import ExecutionSandbox, SandboxUnavailable
 
 class LinuxDiagnosticTests(unittest.TestCase):
     def setUp(self):
+        # Mock probe results must never enter the process-wide cache used by real launches.
+        cache = patch('xuloom.security.linux_sandbox._CACHE', {})
+        cache.start()
+        self.addCleanup(cache.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.policy = ExecutionSandbox(Path(self.temp.name))

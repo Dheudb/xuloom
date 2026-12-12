@@ -50,6 +50,22 @@ def restore_tool_catalog(engine, metadata):
     engine.activate_tools(names)
 
 
+INTERRUPTED_RESULTS = "[Interrupted stream: already executed tool results; inspect before continuing, do not replay]\n"
+
+
+def _interrupted_receipts(message):
+    """Read only the engine's own stream checkpoint, including pre-upgrade sessions."""
+    text = message.get("content")
+    if not (message.get("_is_meta") and message.get("_origin") == "stream_interrupted"
+            and isinstance(text, str) and text.startswith(INTERRUPTED_RESULTS)):
+        return ()
+    try:
+        results = json.loads(text[len(INTERRUPTED_RESULTS):])
+    except (ValueError, RecursionError):
+        return ()
+    return results if isinstance(results, list) else ()
+
+
 def reconcile_tool_results(engine, identities=None):
     """Repair missing result blocks only for the owning call. IDs can repeat across turns."""
     from collections import Counter, defaultdict
@@ -64,12 +80,20 @@ def reconcile_tool_results(engine, identities=None):
     counts = Counter()
     owner = ""
     by_source = {}
+    linked = set()
     for index, message in enumerate(engine.messages):
         content = message.get("content")
         if message.get("_source_assistant_uuid") and isinstance(content, list):
             by_source[message["_source_assistant_uuid"]] = message
         if _human_turn(message):
             owner = message.get("_uuid", "")
+        if identities is None and message.get("_origin") == "stream_interrupted":
+            for result in _interrupted_receipts(message):
+                if not isinstance(result, dict) or not isinstance(result.get("tool_use_id"), str):
+                    continue
+                for row in recent.get(result["tool_use_id"], ()):
+                    if row.get("user_turn_id") == owner and row["tool_result"] == result:
+                        linked.add(id(row))
         if message.get("role") == "assistant" and isinstance(content, list):
             blocks = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_use"
                       and (identities is None or b.get("id") in identities)]
@@ -77,7 +101,6 @@ def reconcile_tool_results(engine, identities=None):
                 counts.update(b.get("id") for b in blocks)
                 calls.append((index, message, owner, blocks))
 
-    linked = set()
     # Reverse order keeps insertion points stable. Older transcripts lack source UUIDs.
     for index, message, owner, blocks in reversed(calls):
         source = message.get("_uuid")
@@ -112,9 +135,13 @@ def reconcile_tool_results(engine, identities=None):
             if len(rows) == 1:
                 recovered.append(copy.deepcopy(rows[0]["tool_result"]))
             elif pending and matches(pending):
-                recovered.append({"type": "tool_result", "tool_use_id": tool_id, "is_error": True,
-                    "content": "Interrupted before dispatch. The tool was not executed." if pending.get("phase") == "preparing" else
-                    "Interrupted during execution. Effects are uncertain; this operation was not replayed. Inspect existing state before requesting approval for a new attempt."})
+                if pending.get("phase") == "preparing":
+                    detail = "Interrupted before dispatch. The tool was not executed."
+                elif pending.get("read_only") is True:
+                    detail = "Interrupted read-only call. No result was saved."
+                else:
+                    detail = "Interrupted during execution. Effects are uncertain; this operation was not replayed. Inspect existing state before requesting approval for a new attempt."
+                recovered.append({"type": "tool_result", "tool_use_id": tool_id, "is_error": True, "content": detail})
             present.add(tool_id)
         if recovered:
             if target:
@@ -132,9 +159,10 @@ def restore_tool_activity(engine, metadata):
         if row.get("phase") == "executing":
             row["recovery_uncertain"] = True
     engine.recent_tool_activity = copy.deepcopy(activity.get("recent", []))
-    unlinked = reconcile_tool_results(engine)
+    unlinked = [{k: v for k, v in row.items() if k != "result_preview"}
+        for row in reconcile_tool_results(engine)]
     for key, row in list(engine.in_progress_tools.items()):
-        if row.get("phase") == "preparing":
+        if row.get("phase") == "preparing" or row.get("read_only") is True:
             del engine.in_progress_tools[key]
     uncertain = list(engine.in_progress_tools.values())
     if unlinked or uncertain:
@@ -164,7 +192,7 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
         # Hooks and approval can suspend before dispatch. Only an invoked handler can have effects.
         row = self.in_progress_tools.get(tool_id)
         if prior is None and row is not None:
-            if row.get("phase") == "executing":
+            if row.get("phase") == "executing" and row.get("read_only") is not True:
                 row["recovery_uncertain"] = True
             else:
                 self.in_progress_tools.pop(tool_id, None)
@@ -412,16 +440,15 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
                 res_text = serialize_tool_result(build_tool_result(ok=False, is_error=True,
                     content=deferred_result(tool_id)['content'], metadata={'executed':False,'code':'user_input_pending'}))
             else:
-                self.in_progress_tools[tool_id]["phase"] = "executing"
+                # Snapshot the call-specific classification after hooks and input normalization.
+                read_only = self.permission_manager._is_read_only(handler, tool_inputs)
+                self.in_progress_tools[tool_id].update(phase="executing", read_only=read_only,
+                    execution_digest=_input_digest(tool_name, tool_inputs))
                 try:
                     _checkpoint(self, "Could not persist execution intent; tool was not executed.")
                 except PersistenceError:
                     self.in_progress_tools.pop(tool_id, None)
                     raise
-                if not self.permission_manager._is_read_only(handler, tool_inputs):
-                    for row in uncertain_operations:
-                        if row.get("tool_use_id") != tool_id:
-                            self.in_progress_tools.pop(row.get("tool_use_id"), None)
                 handler_invoked = True
                 from xuloom.security.execution import FILE_TOOLS
                 if tool_name in {'ultra_answer','ultra_prepare'}:
@@ -482,10 +509,7 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
                     failed = command_failed or res_text.startswith("Status: error")
                 status = "error" if failed or native_errors else "ok"
         except asyncio.CancelledError:
-            if handler_invoked:
-                self.in_progress_tools[tool_id]["recovery_uncertain"] = True
-            else:
-                self.in_progress_tools.pop(tool_id, None)
+            # The outer execution boundary reconciles the intent on every exceptional exit.
             self._emit_tool_activity("tool_result", tool_name, tool_id, result="操作已取消。", is_error=True, status="cancelled")
             raise
         except (ValidationError, ToolProtocolError) as e:
@@ -551,13 +575,30 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
     self.session_memory_manager.record_tool_call()
     node_id = observe(self, tool_id, raw_result, receipt)
     intent = self.in_progress_tools.pop(tool_id)
+    # Approval for another operation cannot resolve a previous interruption.
+    # A successful, separately authorized retry closes only its matching intent.
+    retired = {}
+    if status == "ok" and handler_invoked and not intent["read_only"]:
+        matches = [row for row in uncertain_operations if row.get("tool_name") == tool_name
+            and row.get("input_digest") == digest and row.get("execution_digest", digest) == intent["execution_digest"]
+            and self.in_progress_tools.get(row["tool_use_id"]) is row]
+        if len(matches) == 1:
+            old = matches[0]
+            old_id = old["tool_use_id"]
+            retired[old_id] = self.in_progress_tools.pop(old_id)
+            detail = "The original call was interrupted. A separate retry succeeded. Do not replay this call."
+            self.recent_tool_activity.append({"tool_name": tool_name, "tool_use_id": old_id,
+                "user_turn_id": old.get("user_turn_id"), "input_digest": digest, "status": "cancelled",
+                "result_preview": detail,
+                "tool_result": {"type": "tool_result", "tool_use_id": old_id, "is_error": True, "content": detail}})
     self._sync_message_context()
     try:
         _checkpoint(self, "Tool may have executed but its result could not be persisted; do not replay it automatically."
             if handler_invoked else "Tool was not executed and its error could not be persisted.")
     except PersistenceError:
         self.recent_tool_activity = previous_activity
-        if handler_invoked:
+        self.in_progress_tools.update(retired)
+        if handler_invoked and not intent["read_only"]:
             intent["recovery_uncertain"] = True
             self.in_progress_tools[tool_id] = intent
         if node_id is not None:

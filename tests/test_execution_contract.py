@@ -194,6 +194,106 @@ class ExecutionContractTests(unittest.IsolatedAsyncioTestCase):
         approval.assert_awaited_once()
         self.tool.execute.assert_not_called()
 
+    async def test_unrelated_approval_does_not_release_interrupted_call(self):
+        from xuloom.core.messages import create_user_message
+        from xuloom.core.tool_execution import restore_tool_activity
+        engine = self.engine
+        engine.messages.append(create_user_message("Separate operations"))
+        engine.permission_manager.approval_policy.set_mode("full")
+        self.tool.is_read_only = False
+        entered, effects = asyncio.Event(), []
+
+        async def effect(value):
+            effects.append(value)
+            if len(effects) == 1:
+                entered.set()
+                await asyncio.Event().wait()
+            return "ok"
+
+        async def call(identity, value):
+            block = {"id": identity, "name": "record_tool", "input": {"value": value}}
+            return await engine._execute_tool_wrapper(block, lambda _: None)
+
+        self.tool.execute = effect
+        first = asyncio.create_task(call("A", "a"))
+        await asyncio.wait_for(entered.wait(), 3)
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+        prompt = AsyncMock(side_effect=["allow", "deny", "allow"])
+        engine.set_permission_handler(prompt)
+        self.assertFalse((await call("B", "b"))["is_error"])
+        restore_tool_activity(engine, engine._build_session_metadata())
+        self.assertTrue((await call("A", "a"))["is_error"])
+        self.assertEqual(prompt.await_count, 1)
+        self.assertTrue((await call("denied", "a"))["is_error"])
+        self.assertEqual(effects, ["a", "b"])
+        self.assertFalse((await call("approved", "a"))["is_error"])
+        self.assertEqual(prompt.await_count, 3)
+        self.assertEqual(effects, ["a", "b", "a"])
+        self.assertTrue((await call("A", "a"))["is_error"])
+        self.assertEqual(effects, ["a", "b", "a"])
+
+    async def test_retry_without_durable_result_keeps_both_mutations_uncertain(self):
+        from xuloom.core.messages import create_user_message
+        from xuloom.core.tool_execution import restore_tool_activity, tool_identity
+        engine = self.engine
+        engine.messages.append(create_user_message("Retry after inspection"))
+        engine.permission_manager.approval_policy.set_mode("full")
+        self.tool.is_read_only = False
+        block = {"id": "retry", "name": "record_tool", "input": {"value": "write"}}
+        owner, digest = tool_identity(engine, block["name"], block["input"])
+        # Pre-upgrade intent with no read-only classification.
+        old = {"tool_use_id": "old", "tool_name": block["name"], "phase": "executing",
+               "user_turn_id": owner, "input_digest": digest}
+        restore_tool_activity(engine, {"tool_activity": {"in_progress": {"old": old}}})
+        prompt = AsyncMock(return_value="allow")
+        engine.set_permission_handler(prompt)
+        with patch.object(engine, "persist_session_state", side_effect=[True, False]):
+            with self.assertRaises(PersistenceError):
+                await engine._execute_tool_wrapper(block, lambda _: None)
+        prompt.assert_awaited_once()
+        self.assertEqual(self.tool.calls, ["write"])
+        self.assertEqual(set(engine.in_progress_tools), {"old", "retry"})
+        self.assertFalse(engine.recent_tool_activity)
+        for identity in ("old", "retry"):
+            self.assertTrue(engine.in_progress_tools[identity]["recovery_uncertain"])
+            result = await engine._execute_tool_wrapper({**block, "id": identity}, lambda _: None)
+            self.assertTrue(result["is_error"])
+        self.assertEqual(self.tool.calls, ["write"])
+
+    async def test_interrupted_read_does_not_gate_next_write_even_after_reload(self):
+        from xuloom.core.messages import create_user_message, create_assistant_message
+        from xuloom.core.tool_execution import restore_tool_activity
+        engine = self.engine
+        engine.permission_manager.approval_policy.set_mode("full")
+        prompt = AsyncMock(return_value="deny")
+        engine.set_permission_handler(prompt)
+        read = {"type": "tool_use", "id": "read", "name": "file_read_tool", "input": {"file_path": "a.txt"}}
+        engine.messages.extend([create_user_message("Read"), create_assistant_message([read])])
+        entered = asyncio.Event()
+
+        async def wait(**kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+
+        with patch.object(engine.available_tools["file_read_tool"], "execute", wait):
+            first = asyncio.create_task(engine._execute_tool_wrapper(read, lambda _: None))
+            await asyncio.wait_for(entered.wait(), 3)
+            snapshot = json.loads(json.dumps(engine._build_session_metadata()["tool_activity"]))
+            first.cancel()
+            await asyncio.gather(first, return_exceptions=True)
+        self.assertNotIn("read", engine.in_progress_tools)
+        restore_tool_activity(engine, {"tool_activity": snapshot})
+        self.assertNotIn("read", engine.in_progress_tools)
+        result = engine.messages[-1]["content"][0]
+        self.assertTrue(result["is_error"])
+        self.assertIn("read-only", result["content"])
+        self.tool.is_read_only = False
+        write = {"id": "fresh", "name": "record_tool", "input": {"value": "write"}}
+        self.assertFalse((await engine._execute_tool_wrapper(write, lambda _: None))["is_error"])
+        prompt.assert_not_awaited()
+        self.assertEqual(self.tool.calls, ["write"])
+
     async def test_more_than_twelve_current_turn_receipts_are_durable(self):
         from xuloom.core.messages import create_user_message
         self.engine.messages.append(create_user_message("batch"))

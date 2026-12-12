@@ -277,53 +277,50 @@ class MessageNormalizationMixin(EngineState):
         return [block for block in normalized if isinstance(block, dict)]
 
     def _filter_incomplete_tool_messages_for_api(self, messages):
-        """
-        Ensure tool_use / tool_result pairs are always complete.
-        Drop assistant messages whose tool_use has no matching tool_result,
-        AND strip tool_result blocks whose tool_use_id has no matching tool_use.
-        """
-        if not messages:
-            return []
-
-        tool_use_ids_all = set()
-        tool_result_ids_all = set()
-        for msg in messages:
-            for block in (msg.get("content", []) if isinstance(msg.get("content"), list) else []):
-                if not isinstance(block, dict):
-                    continue
-                if block.get("type") == "tool_use" and block.get("id"):
-                    tool_use_ids_all.add(block["id"])
-                if block.get("type") == "tool_result" and block.get("tool_use_id"):
-                    tool_result_ids_all.add(block["tool_use_id"])
+        """Keep paired blocks within each normalized batch, even when IDs recur later."""
+        def leading_results(start):
+            # Older sessions can split results across adjacent user messages.
+            for index in range(start, len(messages)):
+                following = messages[index]
+                if following["role"] != "user":
+                    return
+                for block in following["content"]:
+                    if block.get("type") != "tool_result":
+                        return
+                    yield block.get("tool_use_id")
 
         filtered = []
-        for msg in messages:
-            role = msg.get("role")
-            content = msg.get("content", [])
-
-            if role == "assistant" and isinstance(content, list):
-                use_ids = [
-                    b.get("id") for b in content
-                    if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id")
-                ]
-                if use_ids and any(uid not in tool_result_ids_all for uid in use_ids):
-                    continue
-
-            if role == "user" and isinstance(content, list):
-                cleaned_content = []
+        pending: set[str] = set()
+        for index, msg in enumerate(messages):
+            content = msg["content"]
+            if msg["role"] == "assistant":
+                # Dispatch owns the first occurrence. A rejected duplicate cannot
+                # consume the same receipt a second time in the provider request.
+                pending.clear()
+                results = set(leading_results(index + 1))
+                kept = []
                 for block in content:
-                    if (isinstance(block, dict)
-                            and block.get("type") == "tool_result"
-                            and block.get("tool_use_id")
-                            and block["tool_use_id"] not in tool_use_ids_all):
-                        continue
-                    cleaned_content.append(block)
-                if not cleaned_content:
-                    continue
-                msg = {**msg, "content": cleaned_content}
-
-            filtered.append(msg)
-
+                    if block.get("type") == "tool_use":
+                        identity = block["id"]
+                        if identity not in results or identity in pending:
+                            continue
+                        pending.add(identity)
+                    kept.append(block)
+                content = kept
+            else:
+                kept = []
+                for block in content:
+                    if block.get("type") == "tool_result":
+                        identity = block.get("tool_use_id")
+                        if identity not in pending:
+                            continue
+                        pending.remove(identity)
+                    else:
+                        pending.clear()
+                    kept.append(block)
+                content = kept
+            if content:
+                filtered.append({**msg, "content": content})
         return filtered
 
     def _clean_roles_for_api(self, messages):

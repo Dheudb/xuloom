@@ -487,7 +487,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.recorder.record['modelStreams'][0]['reasoningChunks'], 4)
         self.assertNotIn('PRIVATE_REASONING', str(self.recorder.record))
 
-    async def test_stall_preserves_already_executed_streaming_tool_results(self):
+    async def _stall_after_first_tool(self):
         async def create(**request):
             self.requests.append(request)
             async def stream():
@@ -503,6 +503,18 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests), 1)
         self.assertIn('saved:once', str(self.engine.messages[-1]))
         self.assertEqual(self.engine.messages[-1]['_origin'], 'stream_interrupted')
+
+    async def test_stall_preserves_already_executed_streaming_tool_results(self):
+        await self._stall_after_first_tool()
+
+    async def test_interrupted_stream_receipt_appears_once_in_resumed_request(self):
+        await self._stall_after_first_tool()
+        self.assertTrue(self.engine.load_session(self.engine.session_id))
+        self.fixture(["unused", "done"])
+        result = await self.engine._run_loop("", resume=True, sys_print_callback=lambda _: None)
+        self.assertEqual(result.reason, "completed")
+        self.assertEqual(self.tool.calls, ["once"])
+        self.assertEqual(json.dumps(self.requests[-1]["messages"]).count("saved:once"), 1)
 
     async def _parallel_chunks(self, pieces):
         async def create(**request):
@@ -546,6 +558,9 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                     yield NS(choices=[NS(delta=delta, finish_reason=None)], usage=None)
                 await release.wait()
             return stream()
+        # Exercise a genuinely mutating handler so interruption must retain its guard.
+        self.tool.is_read_only = False
+        self.engine.permission_manager.approval_policy.set_mode("full")
         self.tool.execute = slow
         self.engine.client.chat.completions.create = create
         task = asyncio.create_task(self.run_task())

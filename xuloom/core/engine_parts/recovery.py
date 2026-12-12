@@ -169,7 +169,8 @@ class TurnRecoveryMixin(EngineState):
                 partial["_is_meta"] = True
             self.messages.append(partial)
             if e.tool_results:
-                self.messages.append(create_user_message("[Interrupted stream: already executed tool results; inspect before continuing, do not replay]\n" +
+                from xuloom.core.tool_execution import INTERRUPTED_RESULTS
+                self.messages.append(create_user_message(INTERRUPTED_RESULTS +
                     json.dumps(e.tool_results, ensure_ascii=False, default=str), is_meta=True, origin="stream_interrupted"))
             self._sync_message_context()
             self.persist_session_state()

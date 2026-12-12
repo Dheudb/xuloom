@@ -164,6 +164,30 @@ class NativeContinuationTests(unittest.IsolatedAsyncioTestCase):
         roots = [b for m in self.engine.messages for b in m.get("content", []) if isinstance(b, dict) and b.get("tool_use_id") == "owned-native-root"]
         self.assertEqual(len(roots), 1)
 
+    async def test_restore_reused_root_and_node_ids_in_new_user_turn(self):
+        await self.execute_root()
+        await self.advance()
+        self.engine.messages.append(create_user_message("Second independent request"))
+        await self.execute_root()
+        saved = copy.deepcopy(self.engine.tool_context[native.KEY])
+        native.restore(self.engine, saved)
+        self.assertEqual(self.engine.tool_context[native.KEY]["status"], "active")
+        await self.advance()
+        self.assertEqual(self.calls, [1, 2, 1, 2])
+        native.restore(self.engine, self.engine.tool_context[native.KEY])
+        self.assertEqual(self.engine.tool_context[native.KEY]["status"], "exhausted")
+
+    async def test_restore_rejects_foreign_or_inconsistent_root_receipt(self):
+        await self.execute_root()
+        saved = copy.deepcopy(self.engine.tool_context[native.KEY])
+        row = self.engine.recent_tool_activity[0]
+        for key in ("user_turn_id", "input_digest"):
+            with self.subTest(key=key), patch.dict(row, {key: "different"}):
+                native.restore(self.engine, saved)
+                self.assertEqual(self.engine.tool_context[native.KEY]["reason"], "invalid_saved_continuation")
+                await self.advance()
+                self.assertEqual(self.calls, [1])
+
     async def test_uncertain_or_tampered_saved_graph_never_replays(self):
         await self.execute_root()
         saved = copy.deepcopy(self.engine.tool_context[native.KEY])

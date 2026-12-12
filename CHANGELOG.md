@@ -4,6 +4,13 @@
 
 ## [未发布]
 
+## [0.2.45] - 2026-12-12
+
+- 修复批准其他工具调用后可能重复执行中断写入的问题。经确认的只读操作取消后，不再触发后续写入的额外审批。旧记录无法判断是否只读时仍保留保护。
+- 恢复流式请求时避免重复附带已保存的工具结果。按实际调用批次配对请求与结果，保留同批中已完成的部分，避免跨回合错配。同批重复 ID 只发送一对调用和结果，原始记录保持完整。
+- 恢复原生续接时核对所属用户回合、参数和回执。不同回合可以复用调用 ID，证据不一致时暂停自动续接。
+- 隔离 Linux 沙箱自检测试的模拟缓存，避免模拟超时影响随后执行的实机验证。
+
 ## [0.2.44] - 2026-12-12
 
 - 修复流式工具调用参数交错到达时过早报错、同批次中缺少调用 ID 时漏执行的问题。同一引擎内仍在执行的调用 ID 不可重复派发。取消或异常退出时等待已启动的并行工具协程收尾。
@@ -582,7 +589,8 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.44...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.45...HEAD
+[0.2.45]: https://github.com/Dheudb/xuloom/compare/v0.2.44...v0.2.45
 [0.2.44]: https://github.com/Dheudb/xuloom/compare/v0.2.43...v0.2.44
 [0.2.43]: https://github.com/Dheudb/xuloom/compare/v0.2.42...v0.2.43
 [0.2.15]: https://github.com/Dheudb/xuloom/compare/v0.2.14...v0.2.15

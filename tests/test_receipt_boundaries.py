@@ -139,6 +139,66 @@ class ToolBoundaryTests(AdapterFixture):
             self.assertNotIn('wait', engine.in_progress_tools)
             self.assertIn('not executed', engine.messages[-1]['content'][0]['content'])
 
+    async def test_wire_does_not_complete_later_call_with_earlier_result(self):
+        async with self.engine() as engine:
+            first = create_assistant_message([read_call('shared', 'first')])
+            answer = {'type': 'tool_result', 'tool_use_id': 'shared', 'content': 'old'}
+            messages = [create_user_message('start'), first,
+                create_tool_result_message([answer], source_assistant_uuid=first['_uuid']),
+                create_user_message('another task'), create_assistant_message([read_call('shared', 'second')]),
+                create_user_message('continue')]
+            wire = engine._clean_roles_for_openai_api(messages, '')
+            self.assertEqual(sum(len(m.get('tool_calls', [])) for m in wire), 1)
+            self.assertEqual([m['content'] for m in wire if m['role'] == 'tool'], ['old'])
+
+    async def test_wire_preserves_only_paired_siblings_after_partial_checkpoint(self):
+        async with self.engine() as engine:
+            calls = create_assistant_message([read_call('done', 'a'), read_call('missing', 'b')])
+            answer = {'type': 'tool_result', 'tool_use_id': 'done', 'content': 'confirmed'}
+            messages = [create_user_message('start'), calls,
+                create_tool_result_message([answer], source_assistant_uuid=calls['_uuid'])]
+            wire = engine._clean_roles_for_openai_api(messages, '')
+            self.assertEqual([c['id'] for m in wire for c in m.get('tool_calls', [])], ['done'])
+            self.assertEqual([m['tool_call_id'] for m in wire if m['role'] == 'tool'], ['done'])
+            self.assertEqual(len(calls['content']), 2)
+
+    async def test_split_receipts_keep_order_and_never_cross_a_human_message(self):
+        async with self.engine() as engine:
+            calls = create_assistant_message([read_call(key, key) for key in ("one", "two", "later")])
+
+            def result(key):
+                block = {"type": "tool_result", "tool_use_id": key, "content": key}
+                return create_tool_result_message([block], source_assistant_uuid=calls["_uuid"])
+
+            messages = [create_user_message("start"), calls, result("one"), result("one"),
+                        result("two"), create_user_message("next"), result("later")]
+            native = engine._clean_roles_for_api(messages)
+            self.assertEqual([b["id"] for m in native for b in m["content"] if b["type"] == "tool_use"], ["one", "two"])
+            self.assertEqual([b["tool_use_id"] for m in native for b in m["content"] if b["type"] == "tool_result"], ["one", "two"])
+            wire = engine._clean_roles_for_openai_api(messages, "")
+            self.assertEqual([m["role"] for m in wire], ["user", "assistant", "tool", "tool", "user"])
+            self.assertEqual(wire[-1]["content"], "next")
+
+    async def test_duplicate_call_id_in_one_batch_has_one_wire_pair(self):
+        async with self.engine() as engine:
+            engine.messages.append(create_user_message("read once"))
+            blocks = [read_call("same", "a.txt"), read_call("same", "b.txt"), read_call("other", "c.txt")]
+            calls = create_assistant_message(blocks)
+            engine.messages.append(calls)
+            (self.root / "work/a.txt").write_text("first file", encoding="utf8")
+            results = [await engine._execute_tool_wrapper(b, lambda _: None) for b in blocks]
+            self.assertFalse(results[0]["is_error"])
+            self.assertTrue(results[1]["is_error"])
+            engine.messages.append(create_tool_result_message(results, source_assistant_uuid=calls["_uuid"]))
+            wire = engine._clean_roles_for_openai_api(engine.messages, "")
+            self.assertEqual([c["id"] for m in wire for c in m.get("tool_calls", [])], ["same", "other"])
+            self.assertEqual([m["tool_call_id"] for m in wire if m["role"] == "tool"], ["same", "other"])
+            self.assertIn("first file", next(m["content"] for m in wire if m["role"] == "tool"))
+            native = engine._clean_roles_for_api(engine.messages)
+            self.assertEqual([b["input"]["file_path"] for m in native for b in m["content"]
+                              if b["type"] == "tool_use"], ["a.txt", "c.txt"])
+            self.assertEqual(len(calls["content"]), 3)
+
     async def test_native_reconciliation_ignores_other_owner(self):
         from xuloom.core.continuation import reconcile_messages
         async with self.engine() as engine:
