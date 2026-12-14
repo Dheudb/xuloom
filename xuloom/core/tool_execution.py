@@ -53,6 +53,22 @@ def restore_tool_catalog(engine, metadata):
 INTERRUPTED_RESULTS = "[Interrupted stream: already executed tool results; inspect before continuing, do not replay]\n"
 
 
+RECOVERY_NOTICE = "Recovery checkpoint: completed results are saved; uncertain operations were NOT replayed. Inspect current state before any new mutation.\n"
+
+
+def _saved_receipts(message):
+    text = message.get("content")
+    if not (message.get("_is_meta") and message.get("_origin") == "tool_recovery"
+            and isinstance(text, str) and text.startswith(RECOVERY_NOTICE)):
+        return ()
+    try:
+        payload = json.loads(text[len(RECOVERY_NOTICE):])
+    except (ValueError, RecursionError):
+        return ()
+    rows = payload.get("saved_results") if isinstance(payload, dict) else None
+    return rows if isinstance(rows, list) else ()
+
+
 def _interrupted_receipts(message):
     """Read only the engine's own stream checkpoint, including pre-upgrade sessions."""
     text = message.get("content")
@@ -68,6 +84,13 @@ def _interrupted_receipts(message):
 
 def reconcile_tool_results(engine, identities=None):
     """Repair missing result blocks only for the owning call. IDs can repeat across turns."""
+    linked = _linked_receipts(engine, engine.messages, identities, repair=True)
+    return [row for row in engine.recent_tool_activity
+            if row.get("tool_result") and not row.get("compacted") and id(row) not in linked]
+
+
+def _linked_receipts(engine, messages, identities=None, *, repair=False):
+    """Match a receipt to its own turn and call. Archive scans never insert missing results."""
     from collections import Counter, defaultdict
     from xuloom.core.continuation import FIELD
     from xuloom.core.messages import create_tool_result_message
@@ -81,12 +104,21 @@ def reconcile_tool_results(engine, identities=None):
     owner = ""
     by_source = {}
     linked = set()
-    for index, message in enumerate(engine.messages):
+    for index, message in enumerate(messages):
         content = message.get("content")
         if message.get("_source_assistant_uuid") and isinstance(content, list):
             by_source[message["_source_assistant_uuid"]] = message
         if _human_turn(message):
             owner = message.get("_uuid", "")
+        if not repair and message.get("_origin") == "tool_recovery":
+            for saved in _saved_receipts(message):
+                if not isinstance(saved, dict) or not isinstance(saved.get("tool_use_id"), str):
+                    continue
+                for row in recent.get(saved["tool_use_id"], ()):
+                    if (row.get("user_turn_id") == saved.get("user_turn_id")
+                            and row.get("input_digest") == saved.get("input_digest")
+                            and row["tool_result"] == saved.get("tool_result")):
+                        linked.add(id(row))
         if identities is None and message.get("_origin") == "stream_interrupted":
             for result in _interrupted_receipts(message):
                 if not isinstance(result, dict) or not isinstance(result.get("tool_use_id"), str):
@@ -105,8 +137,8 @@ def reconcile_tool_results(engine, identities=None):
     for index, message, owner, blocks in reversed(calls):
         source = message.get("_uuid")
         target = by_source.get(source)
-        if target is None and index + 1 < len(engine.messages):
-            following = engine.messages[index + 1]
+        if target is None and index + 1 < len(messages):
+            following = messages[index + 1]
             if following.get("_is_tool_result") and not following.get("_source_assistant_uuid"):
                 target = following
         present = {r.get("tool_use_id") for r in target["content"] if isinstance(r, dict)} if target else set()
@@ -127,6 +159,8 @@ def reconcile_tool_results(engine, identities=None):
                     return False
                 return (row.get("user_turn_id", owner) == owner and row.get("input_digest", digest) == digest)
 
+            if not repair and tool_id not in present:
+                continue
             rows = [row for row in candidates if matches(row)]
             if len(rows) == 1:
                 linked.add(id(rows[0]))
@@ -147,8 +181,14 @@ def reconcile_tool_results(engine, identities=None):
             if target:
                 target["content"].extend(recovered)
             else:
-                engine.messages.insert(index + 1, create_tool_result_message(recovered, source_assistant_uuid=source))
-    return [row for row in engine.recent_tool_activity if row.get("tool_result") and id(row) not in linked]
+                messages.insert(index + 1, create_tool_result_message(recovered, source_assistant_uuid=source))
+    return linked
+
+
+def compacted_receipts(engine, history):
+    """Keep replay protection without expanding archived output on resume."""
+    linked = _linked_receipts(engine, history)
+    return [{**row, "compacted": True} if id(row) in linked else row for row in engine.recent_tool_activity]
 
 
 def restore_tool_activity(engine, metadata):
@@ -159,14 +199,28 @@ def restore_tool_activity(engine, metadata):
         if row.get("phase") == "executing":
             row["recovery_uncertain"] = True
     engine.recent_tool_activity = copy.deepcopy(activity.get("recent", []))
-    unlinked = [{k: v for k, v in row.items() if k != "result_preview"}
-        for row in reconcile_tool_results(engine)]
+    missing = reconcile_tool_results(engine)
+    if missing and metadata.get("last_compaction") and not activity.get("compaction_tracked"):
+        from xuloom.core.steering import archived_histories
+        for history in archived_histories(metadata, cwd=engine.session_cwd, session_id=engine.session_id):
+            try:
+                linked = _linked_receipts(engine, history)
+            except (TypeError, ValueError, AttributeError, KeyError):
+                # An unreadable legacy archive cannot prove delivery.
+                continue
+            for row in missing:
+                if id(row) in linked:
+                    row["compacted"] = True
+            missing = [row for row in missing if not row.get("compacted")]
+            if not missing:
+                break
+    unlinked = [{k: v for k, v in row.items() if k != "result_preview"} for row in missing]
     for key, row in list(engine.in_progress_tools.items()):
         if row.get("phase") == "preparing" or row.get("read_only") is True:
             del engine.in_progress_tools[key]
     uncertain = list(engine.in_progress_tools.values())
     if unlinked or uncertain:
-        text = ("Recovery checkpoint: completed results are saved; uncertain operations were NOT replayed. Inspect current state before any new mutation.\n" +
+        text = (RECOVERY_NOTICE +
             json.dumps({"saved_results": unlinked, "uncertain_operations": uncertain}, ensure_ascii=False))
         if not any(m.get("_is_meta") and m.get("_origin") == "tool_recovery" and m.get("content") == text for m in reversed(engine.messages)):
             engine.messages.append(create_user_message(text, is_meta=True, origin="tool_recovery"))
@@ -249,8 +303,7 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
                 return copy.deepcopy(row["tool_result"])
             return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True,
                 "content": "Tool call ID already has a durable result for different arguments; it was not executed again."}
-    uncertain_operations = [row for row in self.in_progress_tools.values() if row.get("recovery_uncertain")]
-    if any(row.get("tool_use_id") == tool_id for row in uncertain_operations):
+    if self.in_progress_tools.get(tool_id, {}).get("recovery_uncertain"):
         return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True,
             "content": "This interrupted tool call has uncertain effects and cannot be automatically replayed. Inspect existing state and request approval for a new attempt."}
     spill_recorder = self._build_spill_recorder(tool_name=tool_name, tool_use_id=tool_id)
@@ -379,18 +432,32 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
                 raise ToolProtocolError(validation_error)
             if has_declaration and not self.tool_context.get("review_scope"):
                 register(self, tool_block, declaration)
-            permission = await self.permission_manager.authorize(
-                handler,
-                tool_inputs,
-                context={
-                    "turn": turn,
-                    "tool_use_id": tool_id,
-                    "agent_id": self.agent_id,
-                    "agent_role": self.agent_role,
-                    "recovery_uncertain": bool(uncertain_operations),
-                    "delegated_authority_required": bool(self.tool_context.get("delegation", {}).get("authority_required")),
-                },
-            )
+            # Hooks and permission checks can suspend while a concurrent mutation loses its receipt.
+            for _ in range(2):
+                uncertain_operations = {key: row for key, row in self.in_progress_tools.items()
+                                        if row.get("recovery_uncertain")}
+                permission = await self.permission_manager.authorize(
+                    handler,
+                    tool_inputs,
+                    context={
+                        "turn": turn,
+                        "tool_use_id": tool_id,
+                        "agent_id": self.agent_id,
+                        "agent_role": self.agent_role,
+                        "recovery_uncertain": bool(uncertain_operations),
+                        "delegated_authority_required": bool(self.tool_context.get("delegation", {}).get("authority_required")),
+                    },
+                )
+                if permission.behavior != "allow":
+                    break
+                read_only = self.permission_manager._is_read_only(handler, tool_inputs)
+                if read_only or not any(row.get("recovery_uncertain") and uncertain_operations.get(key) is not row
+                           for key, row in self.in_progress_tools.items()):
+                    break
+            else:
+                from xuloom.security.permissions import PermissionDecision
+                permission = PermissionDecision("deny", "Another operation became uncertain during reapproval. "
+                    "Inspect current state before retrying. This action did not run.", source="recovery_changed")
             graph = self.tool_context.get(KEY)
             needs_guard = self._tb_get(tool_block, "_continuation_guard", None) or (has_declaration and graph and graph.get("id") == tool_id)
             if needs_guard and (not graph or graph.get("status") != "active" or not current(self, graph, tool_name)):
@@ -440,8 +507,6 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
                 res_text = serialize_tool_result(build_tool_result(ok=False, is_error=True,
                     content=deferred_result(tool_id)['content'], metadata={'executed':False,'code':'user_input_pending'}))
             else:
-                # Snapshot the call-specific classification after hooks and input normalization.
-                read_only = self.permission_manager._is_read_only(handler, tool_inputs)
                 self.in_progress_tools[tool_id].update(phase="executing", read_only=read_only,
                     execution_digest=_input_digest(tool_name, tool_inputs))
                 try:
@@ -579,7 +644,7 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
     # A successful, separately authorized retry closes only its matching intent.
     retired = {}
     if status == "ok" and handler_invoked and not intent["read_only"]:
-        matches = [row for row in uncertain_operations if row.get("tool_name") == tool_name
+        matches = [row for row in uncertain_operations.values() if row.get("tool_name") == tool_name
             and row.get("input_digest") == digest and row.get("execution_digest", digest) == intent["execution_digest"]
             and self.in_progress_tools.get(row["tool_use_id"]) is row]
         if len(matches) == 1:

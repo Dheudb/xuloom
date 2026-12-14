@@ -112,7 +112,7 @@ class SessionPersistenceMixin(EngineState):
     def load_session(self, sid: str) -> bool:
         self._assert_open()
         goal_task = getattr(self, "_goal_task", None)
-        if (self.has_active_turn() or (goal_task is not None and not goal_task.done())
+        if (self.has_active_turn() or self._active_agent_calls or (goal_task is not None and not goal_task.done())
                 or self.tool_context["subagent_tasks"].has_unsettled_work()
                 or self.tool_context["command_sessions"].has_active()
                 or any(row.get("status") == "running" for row in self.shell_task_manager.list_tasks())):
@@ -350,7 +350,8 @@ class SessionPersistenceMixin(EngineState):
             "context_calibration": copy.deepcopy(self.context_calibration),
             "auxiliary_usage": copy.deepcopy(self.auxiliary_usage),
             "file_changes": self.tool_context.get("file_changes", []),
-            "tool_activity": {"in_progress": self.in_progress_tools, "recent": self.recent_tool_activity},
+            "tool_activity": {"in_progress": self.in_progress_tools, "recent": self.recent_tool_activity,
+                              "compaction_tracked": True},
             "activated_tools": sorted(self.activated_tools),
             "workspace_moves": self.tool_context.get("workspace_moves", []),
             "todos": self.todo_manager.export(),

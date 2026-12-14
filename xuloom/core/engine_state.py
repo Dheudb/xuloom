@@ -51,6 +51,7 @@ class EngineState:
     SIBLING_CANCEL_TOOLS: Any
     _ERROR_ATTACHMENT_MARKERS: Any
     _abort_task: Any
+    _active_agent_calls: Any
     _api_key: Any
     _close_task: Any
     _compact_boundary_index: Any

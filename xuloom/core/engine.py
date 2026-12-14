@@ -357,6 +357,7 @@ class QueryEngine(
         self.last_persist_error = ""
         self._last_reported_persist_error = ""
         self.subagent_state_lock = asyncio.Lock()
+        self._active_agent_calls = 0
         self.abort_event = asyncio.Event()
         self.active_run_task = None
         self.active_streaming_tool_entries = []

@@ -4,6 +4,12 @@
 
 ## [未发布]
 
+## [0.2.46] - 2026-12-14
+
+- 修复长任务压缩后重新打开或续跑时，已归档工具输出重新占满上下文的问题。保留防重放回执，旧会话按本会话的归档核对，继续恢复真正缺失的结果。
+- 修复并发工具调用在等待 Hook 或审批时可能漏掉其他写入回执失败的问题。执行前复核，必要时重新请求批准。
+- 修复宿主调用子代理期间切换会话导致回执丢失，以及并发发送消息、请求子代理收尾时相互覆盖的问题。
+
 ## [0.2.45] - 2026-12-12
 
 - 修复批准其他工具调用后可能重复执行中断写入的问题。经确认的只读操作取消后，不再触发后续写入的额外审批。旧记录无法判断是否只读时仍保留保护。
@@ -589,7 +595,8 @@
 - 引擎拆分为 `xuloom/core/engine_parts/` 下的多个 mixin，主循环拆成多个阶段方法。
 - 新增不可变的 `EngineConfig` 和顶层公开 API（`from xuloom import ...`）。
 
-[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.45...HEAD
+[未发布]: https://github.com/Dheudb/xuloom/compare/v0.2.46...HEAD
+[0.2.46]: https://github.com/Dheudb/xuloom/compare/v0.2.45...v0.2.46
 [0.2.45]: https://github.com/Dheudb/xuloom/compare/v0.2.44...v0.2.45
 [0.2.44]: https://github.com/Dheudb/xuloom/compare/v0.2.43...v0.2.44
 [0.2.43]: https://github.com/Dheudb/xuloom/compare/v0.2.42...v0.2.43

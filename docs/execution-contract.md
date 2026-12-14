@@ -24,6 +24,12 @@ If a process exits between intent and receipt or a handler is cancelled, the eng
 
 Approving an unrelated operation leaves the interrupted call protected. A separately approved retry with a new ID can close one unambiguous matching intent after success. Matching checks the tool, original inputs and effective inputs. The checkpoint records the original call as interrupted and the retry as successful. If saving fails, both possible effects remain uncertain.
 
+When a summary replaces history, the engine marks receipts already represented in that history in the same checkpoint. Reload and resume keep these receipts for duplicate detection without injecting their full output again. A failed checkpoint restores the previous history and receipt flags together. For older checkpoints, only matching evidence in the session's registered conversation archives can suppress an otherwise missing result. Missing archives leave recovery conservative.
+
+Before dispatching a mutation, the engine rechecks uncertain operations after hooks and authorization. A newly uncertain operation during approval triggers one fresh permission check. Further changes during that check block dispatch. Read-only inspection remains available.
+
+While any public `engine.agents()` call is outstanding, `load_session()` raises `SessionBusyError`. Completion, failure and cancellation release the guard. User messages and settlement requests share a serialized mailbox update that checks capacity and the current queue before writing.
+
 ## Engine and desktop shutdown
 
 CLI, desktop and programmatic callers use `QueryEngine.aclose()` for the same resource lifecycle. Concurrent close calls share one cleanup task; cancelling an awaiting caller does not cancel that cleanup. Closing stops active work and owned commands before the final checkpoint, then attempts all model-client, browser, LSP and MCP cleanup. A failed stop, checkpoint or cleanup raises an error and retains the root writer lease. After the cause is resolved, another `aclose()` retries; successful repeated closes do not repeat resource disposal. A child engine closes only its own command group and never releases the parent's lease or shared services.

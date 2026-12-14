@@ -58,8 +58,18 @@ def restore_applied(value, messages, inbox=()):
 def restore_receipts(metadata, messages, inbox, *, cwd, session_id):
     """Migrate pre-receipt checkpoints from their own registered compaction archives."""
     result = restore_applied(metadata.get('applied_user_inputs', {}), messages, inbox)
-    if 'applied_user_inputs' in metadata:
-        return result
+    if 'applied_user_inputs' not in metadata:
+        for history in archived_histories(metadata, cwd=cwd, session_id=session_id):
+            try:
+                result = restore_applied(result, history, inbox)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                import logging
+                logging.getLogger(__name__).warning('Invalid legacy input receipts in a compaction archive')
+    return result
+
+
+def archived_histories(metadata, *, cwd, session_id):
+    """Yield only registered conversation archives owned by this session."""
     import json
     import logging
     import re
@@ -78,11 +88,13 @@ def restore_receipts(metadata, messages, inbox, *, cwd, session_id):
                 raise ValueError('Archive is outside the owned session')
             with path.open(encoding='utf-8') as source:
                 archived = json.load(source)
-            result = restore_applied(result, archived['messages'], inbox)
+            history = archived['messages']
+            if not isinstance(history, list) or not all(isinstance(item, dict) for item in history):
+                raise ValueError("Invalid archived history")
+            yield history
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             # Missing historical evidence cannot establish delivery. Never fabricate a receipt.
             logging.getLogger(__name__).warning('Some legacy input receipts could not be recovered from a compaction archive')
-    return result
 
 
 def withdraw(engine, identity):

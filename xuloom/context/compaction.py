@@ -402,6 +402,10 @@ async def compact(engine, log=print, *, force=False, aggressive=False, focus="",
             candidate, native = anchors + [reminder] + tail, None
         if engine.abort_event.is_set(): raise asyncio.CancelledError("Compaction cancelled")
         if stable(engine) != initial: raise ContextLimitError("Conversation changed during compaction; original input was preserved")
+        old_activity = getattr(engine, "recent_tool_activity", None)
+        if old_activity and native is None:
+            from xuloom.core.tool_execution import compacted_receipts
+            engine.recent_tool_activity = compacted_receipts(engine, original)
         engine.messages, engine.native_context = candidate, native
         candidate_installed = True
         engine._update_compact_boundary()
@@ -421,6 +425,8 @@ async def compact(engine, log=print, *, force=False, aggressive=False, focus="",
     except BaseException as error:
         if candidate_installed and not committed:
             engine.messages, engine.native_context, engine.last_compaction = original, old_native, old_last
+            if old_activity is not None:
+                engine.recent_tool_activity = old_activity
             engine._compact_boundary_index = old_boundary
             engine._sync_message_context()
         if committed: await notify("completed", before=before, after=after)

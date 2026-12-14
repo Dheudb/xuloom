@@ -4,7 +4,8 @@ import hashlib
 import json
 import time
 import uuid
-from typing import List, Optional, Literal
+from contextlib import nullcontext
+from typing import Callable, List, Optional, Literal
 from pydantic import BaseModel, Field, field_validator
 from xuloom.tools.base import BaseAgenticTool
 from xuloom.agents.registry import AgentRegistry
@@ -230,19 +231,16 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         sub_engine.tool_context["permission_manager"] = sub_engine.permission_manager
         sub_engine.tool_context["permission_handler"] = self.context.get("permission_handler")
 
-    async def _write_subagent_registry_record(self, record: dict):
+    async def _write_subagent_registry_record(self, record: dict | Callable[[], dict | None]):
         registry_writer = self.context.get("register_subagent_record")
         if not callable(registry_writer):
             return
 
         lock = self.context.get("subagent_state_lock")
-        if lock is None:
-            if registry_writer(record) is False:
-                raise OSError("Could not persist subagent registry")
-            return
-
-        async with lock:
-            if registry_writer(record) is False:
+        async with (lock if lock is not None else nullcontext()):
+            # Mailbox updates must read the latest row after acquiring the lock.
+            update = record() if callable(record) else record
+            if update is not None and registry_writer(update) is False:
                 raise OSError("Could not persist subagent registry")
 
     async def _run_single_subagent(

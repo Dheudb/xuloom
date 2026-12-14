@@ -203,15 +203,20 @@ class AgentLifecycle:
             await self._write_subagent_registry_record({"agent_id": agent_id, "status": "closed"})
             return encode({"agent_id": agent_id, "status": "closed", "history_retained": True})
         if action == "send":
-            if row.get("status") == "closed":
-                raise ValueError("Worker is closed")
             if not prompt.strip():
                 raise ValueError("A message prompt is required")
-            pending = list(row.get("pending_messages", []))
-            if len(pending) >= 100:
-                raise ValueError("Worker mailbox is full")
             message = {"id": str(uuid.uuid4()), "text": prompt, "at": int(time.time() * 1000)}
-            await self._write_subagent_registry_record({"agent_id": agent_id, "pending_messages": pending + [message], "pending_message_count": len(pending) + 1})
+
+            def enqueue():
+                current = self._worker(agent_id)
+                if current.get("status") == "closed":
+                    raise ValueError("Worker is closed")
+                pending = list(current.get("pending_messages", []))
+                if len(pending) >= 100:
+                    raise ValueError("Worker mailbox is full")
+                return {"agent_id": agent_id, "pending_messages": pending + [message], "pending_message_count": len(pending) + 1}
+
+            await self._write_subagent_registry_record(enqueue)
             signal = tasks.input_events.get(agent_id)
             if signal is not None:
                 signal.set()
@@ -322,21 +327,27 @@ class AgentLifecycle:
     async def _request_worker_summaries(self, identities):
         """One safe-boundary settlement request per native worker invocation."""
         for identity in identities:
-            row = self._worker(identity)
-            invocation = row.get("turn", 1)
-            if (row.get("backend", "native") != "native" or row.get("executor", "local") != "local"
-                    or row.get("settlement_requested_turn") == invocation):
-                continue
-            pending = list(row.get("pending_messages", []))
-            if len(pending) >= 100:
-                continue  # Never displace user instructions to make room.
-            pending.append({"id": str(uuid.uuid4()), "kind": "settle", "at": int(time.time() * 1000),
-                "text": "The parent has reached synthesis and is waiting for this assignment. "
-                        "Finish the current operation safely, then return the findings and source references you have, "
-                        "including unresolved gaps or blockers. Do not expand the scope into an exhaustive new investigation. "
-                        "If more work is essential, explain specifically what remains."})
-            await self._write_subagent_registry_record({"agent_id": identity, "pending_messages": pending,
-                "pending_message_count": len(pending), "settlement_requested_turn": invocation})
+            invocation = self._worker(identity).get("turn", 1)
+            await self._write_subagent_registry_record(
+                lambda identity=identity, invocation=invocation: self._settlement_record(identity, invocation)
+            )
+
+    def _settlement_record(self, identity, invocation):
+        row = self._worker(identity)
+        if (row.get("status") == "closed" or row.get("turn", 1) != invocation
+                or row.get("backend", "native") != "native" or row.get("executor", "local") != "local"
+                or row.get("settlement_requested_turn") == invocation):
+            return None
+        pending = list(row.get("pending_messages", []))
+        if len(pending) >= 100:
+            return None  # Never displace user instructions to make room.
+        pending.append({"id": str(uuid.uuid4()), "kind": "settle", "at": int(time.time() * 1000),
+            "text": "The parent has reached synthesis and is waiting for this assignment. "
+                    "Finish the current operation safely, then return the findings and source references you have, "
+                    "including unresolved gaps or blockers. Do not expand the scope into an exhaustive new investigation. "
+                    "If more work is essential, explain specifically what remains."})
+        return {"agent_id": identity, "pending_messages": pending,
+            "pending_message_count": len(pending), "settlement_requested_turn": invocation}
 
     def _mailbox(self, identity):
         return copy.deepcopy(self._worker(identity).get("pending_messages", []))

@@ -190,6 +190,7 @@ class ToolOrchestrationMixin(EngineState):
         # Keep the versioned host API's blocking default; model calls launch in
         # the background unless explicitly requested otherwise.
         inputs.setdefault("run_in_background", False)
+        self._active_agent_calls += 1
         try:
             self.require_writer()
             receipt = await self._execute_tool_wrapper({"id": identity, "name": "agent_tool", "input": inputs},
@@ -202,6 +203,8 @@ class ToolOrchestrationMixin(EngineState):
         except (PersistenceError, SessionBusyError, SessionConflictError) as error:
             return {"api_version": 1, "ok": False, "session_id": self.session_id, "tool_use_id": identity,
                 "error": {"code": "persistence_error" if isinstance(error, PersistenceError) else "session_busy" if isinstance(error, SessionBusyError) else "session_conflict", "message": str(error)}, "data": None}
+        finally:
+            self._active_agent_calls -= 1
 
     async def _execute_tool_batches(self, tool_calls, sys_print_callback=print, *, turn: int = 0, event_callback=None):
         return await execute_tool_batches(self, tool_calls, sys_print_callback, turn=turn, event_callback=event_callback)
