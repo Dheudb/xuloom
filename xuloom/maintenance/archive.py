@@ -11,6 +11,7 @@ import uuid
 import zipfile
 
 from xuloom import __version__
+from xuloom.core.session_journal import read_checkpoint, snapshot_path
 from xuloom.core.storage import atomic_json
 
 MAX_BYTES = 4 * 1024**3
@@ -168,6 +169,12 @@ def _rewrite_paths(stage, old, new):
             try:
                 original = json.loads(file.read_text(encoding='utf-8-sig'))
             except (ValueError, UnicodeError):
+                continue
+            if (file.parent.name == 'sessions' and file.parent.parent.parent == stage / 'history'
+                    and isinstance(original, dict) and isinstance(original.get('messages'), dict)):
+                # Validate the original pair before rebasing any workspace references.
+                atomic_json(file, rewrite(read_checkpoint(file)))
+                snapshot_path(file).unlink()
                 continue
             updated = rewrite(original)
             if updated != original:

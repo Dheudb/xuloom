@@ -33,6 +33,38 @@ class SteeringTests(unittest.IsolatedAsyncioTestCase):
         self.engine.client.chat.completions.create=create
         return entered,release
 
+    async def test_desktop_takeover_does_not_wait_for_or_repeat_old_stream(self):
+        from xuloom.desktop.bridge import DesktopBridge
+        from unittest.mock import AsyncMock
+        bridge = DesktopBridge(self.events.append, self.root)
+        bridge.engine = self.engine
+        bridge.ensure_engine = AsyncMock(return_value=self.engine)
+        self.engine.tool_context["capability_event"] = bridge.emit
+        entered, release = self.held_model()
+        bridge.turn_task = asyncio.create_task(bridge.turn("ORIGINAL", [], "normal"))
+        await asyncio.wait_for(entered.wait(), 5)
+        first = bridge.turn_task
+        identity = str(uuid.uuid4())
+        params = {"requestId": identity, "text": "NEW_DIRECTION"}
+        try:
+            await bridge.dispatch("prompt.append", params)
+            value = await asyncio.wait_for(bridge.dispatch("prompt.takeover", params), 5)
+            self.assertTrue(value["started"])
+            self.assertTrue(first.done())
+            self.assertFalse(release.is_set())
+            result = await asyncio.wait_for(bridge.turn_task, 5)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(len(self.requests), 2)
+            wire = json.dumps(self.requests[-1]["messages"])
+            self.assertEqual(wire.count("NEW_DIRECTION"), 1)
+            self.assertNotIn("Continue the original interrupted task", wire)
+            self.assertEqual(self.engine.user_inbox, [])
+            self.assertEqual(self.engine.queue_input("NEW_DIRECTION", identity)["status"], "applied")
+            self.assertEqual(len([e for e in self.events if e["type"] == "user_input_applied"]), 1)
+        finally:
+            release.set()
+            await asyncio.gather(bridge.turn_task, return_exceptions=True)
+
     async def test_stream_input_is_durable_fifo_idempotent_and_cannot_finish_early(self):
         entered,release=self.held_model();task=asyncio.create_task(self.execute());await entered.wait()
         identity=str(uuid.uuid4());first=self.engine.queue_input('CHANGE A',identity)

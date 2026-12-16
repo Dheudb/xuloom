@@ -16,6 +16,7 @@ from xuloom.core.model_catalog import public_config, active_connection, apply_co
 from xuloom.core.model_catalog import session_config
 from xuloom.security.permissions import ApprovalPolicy
 from xuloom.desktop.turns import TurnRecorder, conversation_history
+from xuloom.core.session_journal import FORMAT
 from xuloom.core.storage import session_directory
 from xuloom.skills.registry import SkillRegistry
 from xuloom.agents.registry import AgentRegistry
@@ -91,6 +92,7 @@ class DesktopBridge:
         self.execution_mode = "host"
         self.resume_id = None
         self.side_chat = None
+        self._taking_over = False
         self.loaded_skills = []
         self.protocol_task = None
         self.protocol_ready = None
@@ -289,8 +291,11 @@ class DesktopBridge:
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 messages = raw if isinstance(raw, list) else raw.get("messages", [])
-                history = self.history(messages)
-                title = next((m["text"][:65] for m in history if m["role"] == "user"), "Untitled session")
+                if isinstance(messages, dict) and messages.get("format") == FORMAT:
+                    title = messages.get("title", "")[:65] or "Untitled session"
+                else:
+                    history = self.history(messages)
+                    title = next((m["text"][:65] for m in history if m["role"] == "user"), "Untitled session")
                 items.append({"id": path.stem, "title": title, "updated": path.stat().st_mtime})
             except (OSError, ValueError, AttributeError):
                 continue
@@ -334,13 +339,20 @@ class DesktopBridge:
 
     async def ensure_engine(self, write=False):
         async with self.engine_initialization:
+            prepared = None
             if write and not getattr(self, "owned_worker_controller", False) and self.resume_id:
-                from xuloom.core.session import SessionManager
-                with SessionManager(cwd=str(self.cwd)) as manager:
-                    state = manager.load_session_state(self.resume_id)
-                if state.get("metadata", {}).get("delegation", {}).get("authority_required"):
+                if self.engine is not None:
+                    # require_writer still checks the loaded revision before execution.
+                    delegation = self.engine.tool_context.get("delegation", {})
+                else:
+                    from xuloom.core.session import SessionManager
+                    from xuloom.core.session_lock import session_identity
+                    path = session_directory(self.cwd) / (session_identity(self.resume_id) + ".json")
+                    prepared = await asyncio.to_thread(SessionManager.read_snapshot, path)
+                    delegation = prepared.state["metadata"].get("delegation", {})
+                if delegation.get("authority_required"):
                     raise ValueError("此会话由原主代理控制，只能查看或创建独立分支；请返回主会话继续执行。")
-            return await self._ensure_engine(write)
+            return await self._ensure_engine(write, prepared)
 
     def _create_engine(self):
         from xuloom.core.engine import QueryEngine
@@ -352,9 +364,9 @@ class DesktopBridge:
         """Execution hosts may constrain their role before any model request."""
 
     async def _connect_mcp(self, engine):
-        return {} if engine.execution_sandbox.enabled else await engine.mcp_bridge.load_and_connect()
+        return {} if self.side_chat or engine.execution_sandbox.enabled else await engine.mcp_bridge.load_and_connect()
 
-    async def _ensure_engine(self, write=False):
+    async def _ensure_engine(self, write=False, prepared=None):
         if self.engine is not None:
             if write:
                 self.engine.require_writer()
@@ -370,9 +382,13 @@ class DesktopBridge:
         from xuloom.protocols.lsp_manager import LSPManager
         engine = self._create_engine()
         try:
-            if self.resume_id and not engine.load_session(self.resume_id):
-                raise ValueError("Session could not be resumed")
+            if self.resume_id:
+                loaded = engine._load_session(self.resume_id, prepared) if prepared else engine.load_session(self.resume_id)
+                if not loaded:
+                    raise ValueError("Session could not be resumed")
             if write:
+                if not getattr(self, "owned_worker_controller", False) and engine.tool_context.get("delegation", {}).get("authority_required"):
+                    raise ValueError("此会话由原主代理控制，只能查看或创建独立分支；请返回主会话继续执行。")
                 engine.require_writer()
             # Resolve this conversation's choice against the current credential
             # catalog. Another tab's selected model must not change this one.
@@ -437,7 +453,7 @@ class DesktopBridge:
             if getattr(engine, "mcp_bridge", None):
                 await engine.mcp_bridge.cleanup()
 
-    async def turn(self, text, selected_skills, mode, attachment_ids=None, prepared=None, resume_trace=None):
+    async def turn(self, text, selected_skills, mode, attachment_ids=None, prepared=None, resume_trace=None, takeover=False):
         receipt = None
         self.recorder = TurnRecorder(resume_trace)
         if resume_trace:
@@ -461,6 +477,7 @@ class DesktopBridge:
             engine.set_mode(mode)
             options = {"input_blocks": [{"type": "text", "text": text}] + attachment_blocks, "attachments": attachment_items, "display_text": display_text} if attachment_items else {}
             if resume_trace: options["resume"] = True
+            if takeover: options["takeover"] = True
             async for event in engine.submit_message(text, sys_print_callback=lambda text: self.emit({"type": "log", "text": str(text)}), selected_skills=selected_skills, **options):
                 if event.get("type") == "final": receipt = event.get("result")
                 if self.stop_requested and event.get("type") == "final":
@@ -555,7 +572,11 @@ class DesktopBridge:
         if handled:
             return value
 
+        if method == "prompt.takeover":
+            return await self.takeover(params)
         if method in {"prompt.append", "prompt.withdraw"}:
+            if self._taking_over:
+                raise ValueError("正在切换指令，请稍候")
             if method == "prompt.append":
                 if not self.busy() or self.engine is None:
                     raise ValueError("任务已结束，请直接发送新消息；补充内容仍保留在输入框中")
@@ -613,35 +634,70 @@ class DesktopBridge:
             await self.close()
             return {"closed": True}
         if method == "stop":
-            from xuloom.desktop import attachment_transfer
-            await attachment_transfer.cancel(self)
-            self.stop_requested = self.busy()
-            if self.engine and getattr(self.engine, "goal", None) and self.engine.goal["status"] == "active":
-                self.engine.goal["status"], self.engine.goal["reason"] = "paused", "Stopped by user"
-            for future in self.pending.values():
-                future.cancel()
-            for future in list(self.capture_pending.values()):
-                future.cancel()
-            self.emit({"type": "stop_state", "status": "running"})
-            cleanup = []
-            if self.engine:
-                cleanup.append(asyncio.create_task(self.engine.request_abort()))
-            if self.turn_task is not None and not self.turn_task.done():
-                self.turn_task.cancel()
-                cleanup.append(self.turn_task)
-            results = await asyncio.gather(*cleanup, return_exceptions=True)
-            for result in results:
-                if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
-                    self.emit({"type": "stop_state", "status": "failed", "message": str(result)})
-                    raise result
-            self.emit({"type": "stop_state", "status": "completed"})
-            return True
+            self._taking_over = False
+            return await self.stop_turn()
         if method == "plugins.rpc":
             return {"methods": [{"name": name, **options} for name, (_, options) in sorted(self.plugin_rpc_methods().items())]}
         entry = self.plugin_rpc_methods().get(method)
         if entry is not None:
             return await entry[0](params, _PluginRpcContext(self))
         raise ValueError("Unknown method: " + method)
+
+    async def takeover(self, params):
+        engine, previous = self.engine, self.turn_task
+        if self._taking_over or self.stop_requested or not engine or not previous or previous.done() or not self.recorder:
+            raise ValueError("没有可接管的运行中任务")
+        if getattr(engine, "goal", None) and engine.goal["status"] == "active":
+            raise ValueError("请先暂停当前目标")
+        # Save before touching the stream. The same request ID can promote an already
+        # queued input without dispatching it twice after a lost acknowledgement.
+        receipt = engine.queue_input(params.get("text"), params.get("requestId"))
+        if receipt["status"] == "applied":
+            return {**receipt, "started": False}
+        self._taking_over = True
+        engine.abort_event.set()
+        try:
+            await self.stop_turn()
+            if not self._taking_over or self.turn_task is not previous or self.engine is not engine:
+                return {**receipt, "started": False}
+            self.require_idle()
+            result = previous.result() if not previous.cancelled() else None
+            if ((result or {}).get("reason") == "persistence_error" or not engine.last_persist_ok
+                    or not engine.turn_traces or engine.turn_traces[-1].get("status") != "cancelled"):
+                raise ValueError("无法确认上个任务已安全停止，新指令已保留，请检查后继续")
+            if not any(item["id"] == receipt["id"] for item in engine.user_inbox):
+                raise ValueError("未找到待接管的指令，请核对会话")
+            self.stop_requested = False
+            self.turn_task = asyncio.create_task(self.turn("", [], engine.get_mode(),
+                resume_trace=copy.deepcopy(engine.turn_traces[-1]), takeover=True))
+            return {**receipt, "started": True}
+        finally:
+            self._taking_over = False
+
+    async def stop_turn(self):
+        from xuloom.desktop import attachment_transfer
+        await attachment_transfer.cancel(self)
+        self.stop_requested = self.busy()
+        if self.engine and getattr(self.engine, "goal", None) and self.engine.goal["status"] == "active":
+            self.engine.goal["status"], self.engine.goal["reason"] = "paused", "Stopped by user"
+        for future in self.pending.values():
+            future.cancel()
+        for future in list(self.capture_pending.values()):
+            future.cancel()
+        self.emit({"type": "stop_state", "status": "running"})
+        cleanup = []
+        if self.engine:
+            cleanup.append(asyncio.create_task(self.engine.request_abort()))
+        if self.turn_task is not None and not self.turn_task.done():
+            self.turn_task.cancel()
+            cleanup.append(self.turn_task)
+        results = await asyncio.gather(*cleanup, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                self.emit({"type": "stop_state", "status": "failed", "message": str(result)})
+                raise result
+        self.emit({"type": "stop_state", "status": "completed"})
+        return True
 
     def plugin_rpc_methods(self):
         """RPC methods contributed by bundled and enabled plugins (built-in methods always win)."""

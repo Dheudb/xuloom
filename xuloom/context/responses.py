@@ -129,7 +129,11 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
     from xuloom.core.model_inputs import validate_media
     validate_media(api_messages, engine._input_contract(model_name))
     tools = [{"type": "function", "strict": False, **tool.get("function", tool)} for tool in tools_schema]
-    options = dict(model=model_name, instructions=system_prompt, input=inputs(engine, engine._get_messages_after_compact_boundary()), tools=tools,
+    items = inputs(engine, engine._get_messages_after_compact_boundary())
+    if engine.tool_context.get("side_chat"):
+        from xuloom.core.side_context import with_reference
+        items = with_reference(engine, items)
+    options = dict(model=model_name, instructions=system_prompt, input=items, tools=tools,
         stream=True, store=False, max_output_tokens=max_tokens, include=["reasoning.encrypted_content"])
     if engine.reasoning_profile:
         from xuloom.core.reasoning import request_options

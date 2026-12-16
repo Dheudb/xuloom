@@ -78,8 +78,10 @@ xuloom eval cases.json --json --only write-file    # JSON 进度事件和最终�
 ```
 
 - 每个用例在新建的空工作区中运行，`files` 先写入这个工作区。用例默认放在临时目录，运行结束后删除；`--workdir` 可以保留工作区以便检查。
+- `requests` 统计主引擎发起的逻辑请求，包含失败、回放和切换模型后的再次尝试。预算拦截、同一次请求内的传输重试、辅助模型和子代理请求不另计。`responses` 统计收到用量事件的响应次数，包括本地估算。失败时两者可能不同。
 - 带 `cassette` 的用例离线回放，其余用例使用已配置的模型连接（与 `xuloom exec` 相同）。
 - `--permission ask`（默认）会拒绝所有需要审批的操作；需要执行工具时请用 `full`，并确认用例来源可信。
+- 省略 `checks` 或传入空列表时，自动检查 `ok`。显式指定检查项时只执行所列检查，因此可以用 `reason` 验证预期的失败。若要同时验证任务完成和工具成功，请同时写入 `ok` 和 `tool_succeeded`。
 - 全部通过时退出码为 0，有用例失败时为 10。
 
 | 检查 | 字段 | 判断 |
@@ -90,8 +92,9 @@ xuloom eval cases.json --json --only write-file    # JSON 进度事件和最终�
 | `regex` | `pattern` | 最终回答匹配正则（多行模式） |
 | `file_exists` / `file_missing` | `path` | 工作区内的文件存在 / 不存在 |
 | `file_contains` | `path`、`text` | 工作区内的文件包含该文本 |
-| `tool_called` / `tool_not_called` | `name` | 模型调用过 / 没有调用过该工具 |
+| `tool_called` / `tool_not_called` | `name` | 主引擎已调度或开始尝试 / 未尝试该工具。包括原生续跑和工具序列实际进入执行流程的步骤，不计条件跳过的步骤或子代理内部调用 |
+| `tool_succeeded` | `name` | 主引擎至少收到一次该工具的成功回执。被拒绝、参数校验失败和执行报错均不算成功 |
 | `max_cost_usd` | `value` | 任务费用不超过该值；没有配置价格时判为失败，见[追踪与花费](observability.md) |
-| `max_requests` / `max_seconds` | `value` | 模型请求次数 / 耗时不超过该值 |
+| `max_requests` / `max_seconds` | `value` | 主模型请求尝试次数 / 耗时不超过该值 |
 
 路径不能离开用例工作区。程序接口 `run_eval(cases, config, workdir=None, permission_handler=None, on_event=None)` 返回 `EvalReport`，`report.to_dict()` 的内容与 CLI 的 JSON 报告相同。

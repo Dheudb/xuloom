@@ -85,6 +85,9 @@ def measure(engine, messages, system="", tools=None, thinking=None):
         base = native["tokens"]
     else:
         messages = engine._clean_roles_for_api(messages)
+    if getattr(engine, "tool_context", {}).get("side_chat"):
+        from xuloom.core.side_context import with_reference
+        messages = with_reference(engine, messages)
     estimated = base + engine.compactor.estimate_request_tokens(messages, system=system, tools=tools, thinking=thinking)
     # A provider's actual prompt count calibrates this route; never calibrate downward.
     calibration = getattr(engine, "context_calibration", {})
@@ -173,7 +176,10 @@ def stable(engine):
     scope = {key: engine.goal.get(key) for key in ("id", "objective", "criteria", "checks", "skills", "budget", "status", "accepted_by", "continuous")} if engine.goal else None
     value = [engine.messages, route(engine), engine.get_mode(), engine.execution_sandbox.mode,
         engine.permission_manager.approval_policy.mode, scope, getattr(engine, "native_context", None)]
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+    fingerprint = hashlib.sha256()
+    for chunk in json.JSONEncoder(sort_keys=True, ensure_ascii=False, default=str).iterencode(value):
+        fingerprint.update(chunk.encode())
+    return fingerprint.hexdigest()
 
 
 def archive(engine, messages):
@@ -340,11 +346,7 @@ async def compact(engine, log=print, *, force=False, aggressive=False, focus="",
     engine.require_writer()
     if getattr(engine, "_context_compacting", False): raise ContextLimitError("Context compaction is already running")
     engine._context_compacting = True
-    original = copy.deepcopy(engine.messages)
-    old_native = copy.deepcopy(getattr(engine, "native_context", None))
-    old_last = copy.deepcopy(getattr(engine, "last_compaction", None))
-    old_boundary = engine._compact_boundary_index
-    started, initial = time.monotonic(), stable(engine)
+    started = time.monotonic()
     candidate_installed = committed = False
     notice_id = None
     async def notify(status, **details):
@@ -356,13 +358,22 @@ async def compact(engine, log=print, *, force=False, aggressive=False, focus="",
             pass  # Display delivery cannot change an already committed context checkpoint.
     try:
         spec = policy(engine, model)
-        if model and model != engine.primary_model and (old_native or spec["backend"] == "openai-responses"
+        if engine.tool_context.get("side_chat"):
+            from xuloom.core.side_context import prepare
+            await prepare(engine, spec["inputBudget"])
+        if model and model != engine.primary_model and (getattr(engine, "native_context", None) or spec["backend"] == "openai-responses"
                 or policy(engine)["backend"] == "openai-responses"):
             raise ContextLimitError("Native Responses routing cannot silently switch models")
         system, tools, thinking = request_parts(engine)
         messages = copy.deepcopy(engine._get_messages_after_compact_boundary())
         before = measure(engine, messages, system, tools, thinking)
         if not force and before < spec["inputBudget"]: return False
+        # No await above. Capture rollback and conflict state only for a real compaction.
+        original = copy.deepcopy(engine.messages)
+        old_native = copy.deepcopy(getattr(engine, "native_context", None))
+        old_last = copy.deepcopy(getattr(engine, "last_compaction", None))
+        old_boundary = engine._compact_boundary_index
+        initial = stable(engine)
         engine.session_memory_manager.cancel_pending()
         engine.memory_extractor.cancel_pending()
         notice_id = uuid.uuid4().hex

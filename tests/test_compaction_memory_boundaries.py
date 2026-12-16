@@ -8,6 +8,15 @@ from xuloom.memory.session_memory import SessionMemoryConfig
 
 
 class CompactionMemoryTests(AdapterFixture):
+    async def test_noop_check_does_not_hash_archived_history(self):
+        async with self.engine(model_contract={"context": {"window": 1000000}}) as engine:
+            engine.messages.extend([{"role": "user", "content": "old" * 400000},
+                                    {"role": "user", "_is_meta": True, "_origin": "system",
+                                     "content": "[CompactionBoundary: test]"}])
+            engine._update_compact_boundary()
+            with patch("xuloom.context.compaction.stable", side_effect=AssertionError("full-history hash")):
+                self.assertFalse(await compact(engine, lambda _: None))
+
     async def test_noop_compaction_keeps_pending_memory_work(self):
         async with self.engine(model_contract={"context": {"window": 1000000}}) as engine:
             manager = engine.session_memory_manager

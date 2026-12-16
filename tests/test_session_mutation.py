@@ -48,6 +48,32 @@ class SessionMutationTests(unittest.TestCase):
         self.managers.append(manager)
         return manager
 
+    def test_large_session_history_fork_move_and_delete_follow_journal(self):
+        from xuloom.features.agent_history import record
+        writer = self.manager(self.source)
+        messages = writer.load_session("shared")
+        messages.append({"role": "assistant", "content": "x" * 1100000})
+        self.assertTrue(writer.save_session_state("shared", messages))
+        messages.append({"role": "user", "content": "latest"})
+        self.assertTrue(writer.save_session_state("shared", messages))
+        writer.release_writer()
+        base = Path(str(self.checkpoint) + ".snapshot")
+        self.assertTrue(base.exists())
+        self.assertEqual(record(self.source, "shared")[0]["messages"], messages)
+        actor.mutate({**self.spec, "action": "fork", "new_id": "branch"})
+        self.assertEqual(self.manager(self.target).load_session("branch")[-1], messages[-1])
+        self.assertTrue(base.exists())
+        actor.mutate(self.spec)
+        self.assertFalse(base.exists())
+        target = self.manager(self.target)
+        moved = target.load_session("shared")
+        self.assertEqual(moved[-1], messages[-1])
+        self.assertTrue(target.save_session_state("shared", moved))
+        snapshot = self.destination / "sessions/shared.json.snapshot"
+        self.assertTrue(snapshot.exists())
+        self.assertTrue(target.delete_session("shared"))
+        self.assertFalse(snapshot.exists())
+
     def test_reply_branch_keeps_complete_tool_turn_and_prior_traces_without_runtime(self):
         raw = {"messages": [
             {"role": "user", "_uuid": "u1", "content": "first"},

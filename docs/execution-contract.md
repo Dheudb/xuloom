@@ -2,6 +2,8 @@
 
 `QueryEngine.run()` returns `RunResult`; `submit_message()` emits the same receipt in the final event's `result`. Callers display `text` and inspect `ok`, `reason`, `persisted` and `execution_reason`. Text is not a completion protocol.
 
+`RunResult.status` groups expected stops into `waiting_input`, `waiting_approval`, `busy`, `budget_exhausted` (including cost and turn limits) and `blocked`. The precise cause remains in `reason`. For consumers of the old three-state protocol, `legacy_status` preserves `completed`, `cancelled` and `crashed`. Worker registry rows use that protocol while the nested receipt carries both fields. For older saved receipts, fall back to `status` when `legacy_status` is absent.
+
 `completed` requires both normal model-loop termination and a successful final checkpoint. Other reasons include `budget_exhausted`, `turn_limit`, `cancelled`, `api_error`, `stream_interrupted`, `tool_input_error`, `tool_protocol_error`, `workflow_incomplete`, `session_busy`, `session_conflict` and `persistence_error`. If the model finishes but the checkpoint fails, `execution_reason` preserves `completed`, while `ok=false` and `reason=persistence_error` prevent a success acknowledgement. Empty delegated results also fail explicitly.
 
 Receipts include `session_id`, `agent_id` and `user_message_id`, populated by code. A delegated receipt's session is its owning conversation. Subagent transcript and parent registry writes must succeed before completion is announced. Failed registry writes restore the previous in-memory row. CLI, desktop, verification and planning consume the same engine receipt.
@@ -36,7 +38,7 @@ CLI, desktop and programmatic callers use `QueryEngine.aclose()` for the same re
 
 A closing or closed engine rejects new model turns, authorized tools and worker launches before their side effects. A completed close cannot reacquire a lease by calling `persist_session_state()`. Create a fresh engine to resume. `stop` remains a cancellation operation and does not retire the engine, so the existing continue/edit flow remains available.
 
-The desktop transport requests `shutdown` and waits for `{ "closed": true }` before ending stdin. A shutdown error preserves the application window and unsent draft, reports the failure and permits retry; it is not treated as successful app exit. Normal EOF cleanup uses the same engine close path. Windows acceptance holds a real checkpoint handle without delete sharing to verify the full error/retain/release/retry/restart sequence without repeating a model request.
+The desktop transport requests `shutdown` and waits for `{ "closed": true }` before ending stdin. A missing or non-boolean confirmation also fails the request. A shutdown error preserves the application window and unsent draft, reports the failure and permits retry; it is not treated as successful app exit. Normal EOF cleanup uses the same engine close path. Windows acceptance holds a real checkpoint handle without delete sharing to verify the full error/retain/release/retry/restart sequence without repeating a model request.
 
 ## Complete tool output
 

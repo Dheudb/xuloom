@@ -2,7 +2,7 @@
 import unittest
 from typing import Annotated, List, Literal, Optional
 
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from xuloom import PluginAPI, tool
 from xuloom.models import ToolCall, model_response
@@ -82,6 +82,59 @@ class SchemaTests(unittest.TestCase):
 
 
 class EngineTests(AdapterFixture):
+    async def test_nested_aliases_and_validators_survive_dispatch(self):
+        from pydantic import field_validator
+
+        class Label(BaseModel):
+            text: str = Field(alias="labelText")
+
+            @field_validator("text")
+            @classmethod
+            def prefix(cls, value):
+                return "tag:" + value
+
+        @tool(read_only=True)
+        def tagged(label: Label) -> str:
+            """Return a tag."""
+            return label.text
+
+        self.adapter.script = [model_response(tool_calls=[ToolCall("t", "tagged", {"label": {"labelText": "x"}})]),
+                               model_response(text="done")]
+        async with self.engine(extra_tools=(tagged,)) as engine:
+            await engine.run("tag", sys_print_callback=lambda *_: None)
+        self.assertEqual(self.adapter.requests[1].messages[-1]["content"][0]["content"], "tag:x")
+        self.assertEqual(await tagged()(label={"labelText": "y"}), "tag:y")
+
+    async def test_nested_models_reach_decorated_functions(self):
+        class Ticket(BaseModel):
+            number: int = Field(gt=0)
+
+        @tool(read_only=True)
+        def lookup(ticket: Ticket, related: list[Ticket], context=None) -> str:
+            """Look up related tickets."""
+            return f"{ticket.number}/{related[0].number}/{bool(context['session_cwd'])}"
+
+        @tool(read_only=True)
+        async def details(ticket: Ticket) -> str:
+            """Get ticket details."""
+            return f"ticket {ticket.number}"
+
+        self.adapter.script = [
+            model_response(tool_calls=[
+                ToolCall("sync", "lookup", {"ticket": {"number": "7"}, "related": [{"number": 8}]}),
+                ToolCall("async", "details", {"ticket": {"number": 9}}),
+                ToolCall("invalid", "details", {"ticket": {"number": 0}}),
+            ]),
+            model_response(text="done"),
+        ]
+        async with self.engine(extra_tools=(lookup, details)) as engine:
+            await engine.run("look up", sys_print_callback=lambda *_: None)
+        results = {block["tool_use_id"]: block for block in self.adapter.requests[1].messages[-1]["content"]}
+        self.assertEqual(results["sync"]["content"], "7/8/True")
+        self.assertEqual(results["async"]["content"], "ticket 9")
+        self.assertTrue(results["invalid"]["is_error"])
+        self.assertIn("Invalid tool input", results["invalid"]["content"])
+
     async def test_decorated_tools_run_in_the_normal_pipeline_with_validation(self):
         self.adapter.script = [
             model_response(tool_calls=[ToolCall("1", "lookup_ticket", {"ticket_id": "T-1", "include_history": True}),

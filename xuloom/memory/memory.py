@@ -122,8 +122,10 @@ class MemoryCompactor:
             except Exception:
                 pass
         # Without the declared tokenizer, len/4 seriously undercounts CJK text.
-        ascii_chars = sum(ord(char) < 128 for char in text)
-        non_ascii_bytes = sum(len(char.encode("utf-8")) for char in text if ord(char) >= 128)
+        if text.isascii():
+            return (len(text) + 3) // 4
+        ascii_chars = len(text.encode("ascii", "ignore"))
+        non_ascii_bytes = len(text.encode("utf-8")) - ascii_chars
         return max(1, (ascii_chars + 3) // 4 + non_ascii_bytes)
 
     def _normalize_block_for_estimation(self, block):

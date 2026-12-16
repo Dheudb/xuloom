@@ -24,6 +24,23 @@ class MaintenanceTests(unittest.TestCase):
     def create(self):
         return backup(self.root, self.zip, {'model_connections': [{'id':'a','provider':'openai','api_key':'private-secret','model':'m','models':['m']}]})
 
+    def test_restore_replays_journal_before_rebasing_workspace(self):
+        from xuloom.core.session import SessionManager
+        messages = [{"role": "user", "content": "a" * 1100000}]
+        with SessionManager(self.root / "history/a/sessions") as writer:
+            self.assertTrue(writer.save_session_state("long", messages))
+            messages.append({"role": "assistant", "content": "latest"})
+            self.assertTrue(writer.save_session_state("long", messages, {"cwd": str(self.root / "workspaces/default")}))
+        self.create()
+        other = self.base / "moved"
+        restore(other, self.zip, confirmed=True)
+        target = other / "history/a/sessions"
+        with SessionManager(target) as reader:
+            state = reader.load_session_state("long")
+        self.assertEqual(state["messages"], messages)
+        self.assertEqual(Path(state["metadata"]["cwd"]), other / "workspaces/default")
+        self.assertFalse((target / "long.json.snapshot").exists())
+
     def test_restore_preserves_rollback_and_does_not_copy_credentials(self):
         self.create()
         manifest = inspect_backup(self.zip)

@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
 import {
   ArrowUp,
+  CornerUpRight,
   Box,
   Check,
   ChevronRight,
@@ -55,7 +56,7 @@ interface WorkbenchComposerProps {
   setCollaborationMode: (mode: SessionView["collaborationMode"]) => Promise<void>;
   selectModel: (value: string) => Promise<void>;
   selectReasoning: (value: { thinking?: "default" | "enabled" | "disabled"; effort?: string }) => Promise<void>;
-  appendInput: () => Promise<void>;
+  appendInput: (takeover?: boolean, queued?: {id:string; text:string}) => Promise<void>;
   send: () => Promise<void>;
   editLastPrompt: () => void;
 }
@@ -97,6 +98,8 @@ export default function WorkbenchComposer({
   send,
   editLastPrompt,
 }: WorkbenchComposerProps) {
+  const canTakeOver = active?.busy && active.steering && !active.stopping && !active.controlledExecution &&
+    !active.disconnected && !active.contextCompacting && active.goal?.status !== "active";
   const canAppend = !!(active?.busy && active.steering && !active.stopping && active.draft.trim());
   return (
     <div className="composer-area">
@@ -141,7 +144,11 @@ export default function WorkbenchComposer({
                 <small>{active.busy ? t("等待当前步骤结束后送达") : t("已保存，继续原任务后送达")}</small>
                 {item.text}
               </span>
+              {canTakeOver && !canAppend && item === active.pendingInputs?.at(-1) &&
+                <button className="takeover-button" disabled={steeringSending} title={t("中断当前任务并立即处理待送达的指令")}
+                  onClick={() => void appendInput(true, item)}><CornerUpRight size={14} />{t("立即接管")}</button>}
               <button
+                disabled={steeringSending || active.stopping}
                 aria-label={t("取消补充要求")}
                 title={t("取消尚未送达的消息")}
                 onClick={() => void window.xuloom.invoke("prompt.withdraw", { session: active.id, requestId: item.id }).catch(onError)}
@@ -266,7 +273,7 @@ export default function WorkbenchComposer({
               active?.controlledExecution
                 ? t("子代理历史 · 请返回主会话继续执行")
                 : active?.busy && active.steering && !active.stopping
-                  ? t("补充要求，将在当前步骤结束后送达…")
+                  ? canTakeOver ? t("Enter 追加指令，或选择立即接管…") : t("补充要求，将在当前步骤结束后送达…")
                   : undefined
             }
             allowSkills={!active?.busy}
@@ -398,6 +405,9 @@ export default function WorkbenchComposer({
                 {active.loaded.length} Skills
               </span>
             ) : null}
+            {canAppend && canTakeOver &&
+              <button className="takeover-button" disabled={steeringSending} title={t("中断当前任务并立即处理新指令")}
+                onClick={() => void appendInput(true)}><CornerUpRight size={14} />{t("立即接管")}</button>}
             {canAppend && (
               <button
                 className="send-button"

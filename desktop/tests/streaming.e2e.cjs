@@ -88,14 +88,14 @@ async function idle() { await page.waitForFunction(() => !document.querySelector
     await page.getByText("RETAIN_THIS_PARTIAL", { exact: true }).waitFor();
     await page.getByText("DROPPED_PARTIAL", { exact: true }).waitFor();
     assert((await page.locator('[title*="首个文本"]').count()) >= 1);
-    const serialized = fs.readdirSync(path.join(data, "history")).flatMap(group => {
+    const records = fs.readdirSync(path.join(data, "history")).flatMap(group => {
       const sessions = path.join(data, "history", group, "sessions");
-      return fs.existsSync(sessions) ? fs.readdirSync(sessions).filter(f => f.endsWith(".json")).map(f => fs.readFileSync(path.join(sessions, f), "utf8")) : [];
-    }).join("\n");
-    assert(serialized.includes('"reasoningChunks": 5'));
+      return fs.existsSync(sessions) ? fs.readdirSync(sessions).filter(f => f.endsWith(".json")).map(f => JSON.parse(fs.readFileSync(path.join(sessions, f), "utf8"))) : [];
+    });
+    assert(records.some(record => record.metadata?.turn_traces?.some(trace =>
+      trace.modelStreams?.some(stream => stream.status === "completed" && stream.reasoningChunks === 5))));
     // Compatible thinking APIs require their protocol content on subsequent turns.
     // Keep it only in the private protocol field, never in visible content or traces.
-    const records = serialized.split(/\n(?=\{)/).filter(Boolean).map(value => JSON.parse(value));
     assert(records.some(record => record.messages?.some(message => message._openai_reasoning?.content?.includes("PRIVATE_REASONING"))));
     const publicRecords = JSON.stringify(records, (key, value) => key === "_openai_reasoning" ? undefined : value);
     assert(!publicRecords.includes("PRIVATE_REASONING"));

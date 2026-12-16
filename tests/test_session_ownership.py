@@ -163,6 +163,27 @@ class SessionOwnershipTests(unittest.TestCase):
                 await bridge.close()
         asyncio.run(verify())
 
+    def test_desktop_write_resume_reuses_validated_snapshot(self):
+        from xuloom.core import session_journal as journal
+
+        async def verify():
+            manager = self.manager()
+            self.assertTrue(manager.save_session_state("resume", [{"role": "user", "content": "hello"}]))
+            manager.release_writer()
+            bridge = DesktopBridge(lambda _: None, cwd=self.root)
+            bridge.resume_id = "resume"
+            try:
+                with patch.object(journal, "read_state", wraps=journal.read_state) as read, \
+                        patch.object(bridge, "sync_model", new_callable=AsyncMock), \
+                        patch.object(bridge, "_connect_mcp", new_callable=AsyncMock, return_value={}):
+                    engine = await bridge.ensure_engine(write=True)
+                    self.assertTrue(engine.session_manager.owns_writer("resume"))
+                    self.assertEqual(engine.messages[-1]["content"], "hello")
+                    read.assert_called_once()
+            finally:
+                await bridge.close()
+        asyncio.run(verify())
+
     def test_desktop_failed_model_configuration_releases_new_engine_writer(self):
         async def verify():
             bridge = DesktopBridge(lambda _: None, cwd=self.root)

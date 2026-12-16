@@ -1,12 +1,24 @@
 """Session loading, metadata, persistence and parent/child state transfer."""
 import copy
 from xuloom.core.reasoning import configured_profile, normalize_profile
+from xuloom.core.session import SessionManager
 from xuloom.core.session_lock import SessionBusyError
 from xuloom.core.storage import artifact_directory
 from xuloom.core.tool_execution import restore_tool_activity, restore_tool_catalog
 from xuloom.memory.memory import MemoryCompactor
 from xuloom.utils.command_sessions import CommandSessions
 from xuloom.core.engine_state import EngineState
+
+
+def _large_input(messages):
+    if not messages:
+        return False
+    content = messages[-1].get("content", "")
+    if isinstance(content, str):
+        return len(content) >= 256 * 1024
+    return isinstance(content, list) and any(
+        isinstance(block, dict) and isinstance(block.get("text"), str) and len(block["text"]) >= 256 * 1024
+        for block in content)
 
 
 class SessionPersistenceMixin(EngineState):
@@ -110,6 +122,9 @@ class SessionPersistenceMixin(EngineState):
         return manager
 
     def load_session(self, sid: str) -> bool:
+        return self._load_session(sid)
+
+    def _load_session(self, sid: str, prepared=None) -> bool:
         self._assert_open()
         goal_task = getattr(self, "_goal_task", None)
         if (self.has_active_turn() or self._active_agent_calls or (goal_task is not None and not goal_task.done())
@@ -121,7 +136,9 @@ class SessionPersistenceMixin(EngineState):
         snapshot = RestoreSnapshot(self)
         previous_sid = self.session_id
         try:
-            loaded = self._restore_session(sid)
+            state = (self.session_manager.load_session_state(sid) if prepared is None
+                     else self.session_manager.accept_snapshot(sid, prepared))
+            loaded = self._restore_session(sid, state)
             if not loaded:
                 snapshot.restore(self)
                 return False
@@ -146,8 +163,7 @@ class SessionPersistenceMixin(EngineState):
                 self.session_manager.release_writer(previous_sid)
         return True
 
-    def _restore_session(self, sid: str) -> bool:
-        state = self.session_manager.load_session_state(sid)
+    def _restore_session(self, sid: str, state: dict) -> bool:
         msgs = state.get("messages", [])
         delegated = state.get("metadata", {}).get("delegation", {})
         if not isinstance(delegated, dict):
@@ -176,7 +192,7 @@ class SessionPersistenceMixin(EngineState):
             if execution_mode not in {"host", "workspace"}:
                 raise ValueError("Invalid saved execution isolation mode")
             self.execution_sandbox.mode = execution_mode
-            self.set_collaboration_mode(metadata.get("collaboration_mode", "auto"), persist=False)
+            self.set_collaboration_mode("solo" if metadata.get("side_chat") else metadata.get("collaboration_mode", "auto"), persist=False)
             if metadata.get("collaboration_run"):
                 run = copy.deepcopy(metadata["collaboration_run"])
                 run["output_used"] += run.get("output_reserved", 0)
@@ -205,7 +221,8 @@ class SessionPersistenceMixin(EngineState):
             self.tool_context["file_changes"] = metadata.get("file_changes", [])
             self.tool_context["workspace_moves"] = metadata.get("workspace_moves", [])
             self.turn_traces = metadata.get("turn_traces", [])
-            self.tool_context.pop("side_chat", None)
+            for key in ("side_chat", "side_reference", "side_prompt", "side_prompt_key"):
+                self.tool_context.pop(key, None)
             if metadata.get("side_chat"):
                 self.tool_context["side_chat"] = copy.deepcopy(metadata["side_chat"])
             self.model_selection = metadata.get("model_selection")
@@ -416,6 +433,31 @@ class SessionPersistenceMixin(EngineState):
             },
         }
 
+    async def _persist_checkpoint(self):
+        """Offload large snapshots at turn boundaries. Custom stores keep their sync contract."""
+        manager = self.session_manager
+        if (self.agent_depth or not manager.owns_writer(self.session_id)
+                or getattr(self.persist_session_state, "__func__", None) is not SessionPersistenceMixin.persist_session_state
+                or getattr(manager.save_session_state, "__func__", None) is not SessionManager.save_session_state
+                or (len(self.messages) < 128 and not manager.large_session(self.session_id)
+                    and not _large_input(self.messages))):
+            return self.persist_session_state()
+        closing = getattr(self, "_close_task", None)
+        if closing is not None and closing.done():
+            return self.persist_session_state()
+        async with manager.checkpoint_lock:
+            ok = await manager.save_owned_checkpoint(self.session_id, self.messages, self._build_session_metadata())
+            return self._note_save_result(ok)
+
+    async def _confirm_checkpoint(self):
+        from xuloom.core.run_result import PersistenceError
+        try:
+            saved = await self._persist_checkpoint()
+        except OSError as error:
+            raise PersistenceError("Could not save the current task before continuing.") from error
+        if not saved:
+            raise PersistenceError("Could not save the current task. Check storage and inspect existing results before resuming.")
+
     def persist_session_state(self):
         closing = getattr(self, "_close_task", None)
         if closing is not None and closing.done():
@@ -436,6 +478,9 @@ class SessionPersistenceMixin(EngineState):
             self.messages,
             metadata=self._build_session_metadata(),
         )
+        return self._note_save_result(ok)
+
+    def _note_save_result(self, ok):
         self.last_persist_ok = ok
         self.last_persist_error = self.session_manager.last_save_error
 

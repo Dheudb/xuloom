@@ -358,7 +358,9 @@ class QueryEngine(
         self._last_reported_persist_error = ""
         self.subagent_state_lock = asyncio.Lock()
         self._active_agent_calls = 0
+        self.model_request_attempts = 0
         self.abort_event = asyncio.Event()
+        self.sync_tool_jobs: dict[asyncio.Future, str] = {}
         self.active_run_task = None
         self.active_streaming_tool_entries = []
         self.active_stream = None
@@ -471,6 +473,7 @@ class QueryEngine(
             "vcr_state": self.vcr_manager.export_state(),
             "attachment_collector": self.attachment_collector,
             "abort_event": self.abort_event,
+            "sync_tool_jobs": self.sync_tool_jobs,
             "user_input_event": self.user_input_event,
             "messages": self.messages,
             "agent_id": self.agent_id,
@@ -676,9 +679,15 @@ class QueryEngine(
         """Check if minimum configuration (provider + model) is present."""
         return bool(self.model_provider and self.primary_model)
 
+    _sync_tool_close_timeout = 3.0
+
+    def _pending_sync_tools(self):
+        return {job for job, owner in self.sync_tool_jobs.items()
+                if not job.done() and (not self.agent_depth or owner == self.agent_id)}
+
     def has_active_turn(self) -> bool:
         abort_task = getattr(self, "_abort_task", None)
-        return (bool(getattr(self, "_context_compacting", False)) or bool(getattr(self, "_stream_cleanup_active", False))
+        return (bool(self._pending_sync_tools()) or bool(getattr(self, "_context_compacting", False)) or bool(getattr(self, "_stream_cleanup_active", False))
                 or abort_task is not None and (not abort_task.done() or abort_task.cancelled() or abort_task.exception() is not None)
                 or self.active_run_task is not None and not self.active_run_task.done())
 
@@ -799,12 +808,19 @@ class QueryEngine(
             goal_task.cancel()
             await asyncio.gather(goal_task, return_exceptions=True)
         failures: List[Any] = list(await asyncio.gather(self.request_abort(), return_exceptions=True))
+        # Cancelling an asyncio waiter cannot stop a running Python thread.
+        jobs = self._pending_sync_tools()
+        if jobs:
+            _, pending = await asyncio.wait(jobs, timeout=self._sync_tool_close_timeout)
+            if pending:
+                raise RuntimeError(f"{len(pending)} synchronous tool(s) still running. "
+                                   "Writer lease retained. Retry aclose() after they finish.")
         failures.extend(await asyncio.gather(self.session_memory_manager.aclose(), self.memory_extractor.aclose(), return_exceptions=True))
         if getattr(self, "_owns_observability", False):
             self.tracer.shutdown()
         if self.agent_depth == 0 and self.session_manager.owns_writer(self.session_id) and not any(isinstance(item, BaseException) for item in failures):
             try:
-                if not self.persist_session_state():
+                if not await self._persist_checkpoint():
                     raise PersistenceError("Final checkpoint could not be saved; close failed and the writer lease was retained.")
             except Exception as error:
                 failures.append(error)
@@ -874,11 +890,13 @@ class QueryEngine(
             self.tool_context.pop("review_scope", None)
             self.tool_context.pop("review_git_tool", None)
 
-    async def submit_message(self, user_input: str, sys_print_callback=print, input_blocks=None, attachments=None, display_text=None, selected_skills=None, resume=False, *, review_scope=None):
+    async def submit_message(self, user_input: str, sys_print_callback=print, input_blocks=None, attachments=None, display_text=None, selected_skills=None, resume=False, *, review_scope=None, takeover=False):
         if self.has_active_turn() or getattr(self, "_goal_task", None) is not None and asyncio.current_task() not in (self._goal_task, getattr(self, "_goal_turn_task", None)):
             result = RunResult("A turn is already running in this engine; wait or cancel it first.", "session_busy", session_id=self.session_id, agent_id=self.agent_id)
             yield {"type": "final", "text": result.text, "result": result.to_dict()}
             return
+        if takeover and not (resume and self.user_inbox):
+            raise ValueError("Takeover requires a saved instruction and a stopped turn")
         if not resume and self.user_inbox:
             result = RunResult('Resume the stopped task or withdraw its queued instructions before starting another task.', 'input_required')
             yield {'type':'final','text':result.text,'result':result.to_dict()}
@@ -899,7 +917,7 @@ class QueryEngine(
         task = asyncio.create_task(self._run_streamed_turn(
             user_input, sys_print_callback=sys_print_callback, event_callback=emit, input_blocks=input_blocks,
             attachments=attachments, display_text=display_text, selected_skills=selected_skills,
-            resume=resume, review_scope=review_scope))
+            resume=resume, review_scope=review_scope, takeover=takeover))
         self.active_run_task = task
 
         try:

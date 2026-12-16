@@ -15,6 +15,17 @@ function fixture(t) {
   return { root, project, catalog, settings: () => settings };
 }
 
+test("journal title is available without replaying history", (t) => {
+  const { catalog, project } = fixture(t);
+  const row = catalog.create(project);
+  atomicJSON(catalog.file(project, row.sessionId), {
+    messages: { format: "xuloom-journal-v1", title: "原始目标", length: 8000 }, metadata: {},
+  });
+  assert.equal(catalog.list(project)[0].title, "原始目标");
+  catalog.update(row, { title: "我的标题" });
+  assert.equal(catalog.list(project)[0].title, "我的标题");
+});
+
 test("goal titles use the visible objective rather than internal continuation instructions", (t) => {
   const {catalog,project}=fixture(t);
   const row=catalog.create(project);

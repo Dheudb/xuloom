@@ -9,6 +9,7 @@ import json
 import re
 import uuid
 
+from xuloom.core.session_journal import snapshot_path
 from xuloom.core.storage import IOPath, history_root, artifact_directory, logical_path
 from xuloom.features.chat_links import _read
 
@@ -78,7 +79,9 @@ def owned(path, root):
 
 def saved(path, root):
     path = owned(path, root.parent)
-    if path.exists() and path.stat().st_size > MAX_HISTORY:
+    base = snapshot_path(path)
+    snapshot_size = base.lstat().st_size if path.parent.name == 'sessions' and base.exists() else 0
+    if path.exists() and path.stat().st_size + snapshot_size > MAX_HISTORY:
         raise ValueError("Saved history exceeds 256 MiB; the original record was preserved")
     return _read(path, root.parent)
 

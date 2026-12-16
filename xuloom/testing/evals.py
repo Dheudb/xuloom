@@ -14,7 +14,7 @@ Cases are JSON/JSONL/YAML::
 Check types: ``ok``, ``reason`` (``equals``), ``contains`` / ``not_contains`` (``text``,
 ``ignore_case``) and ``regex`` (``pattern``) on the final answer, ``file_exists`` /
 ``file_missing`` / ``file_contains`` (``path``, ``text``), ``tool_called`` /
-``tool_not_called`` (``name``), ``max_cost_usd`` / ``max_requests`` / ``max_seconds``
+``tool_not_called`` / ``tool_succeeded`` (``name``), ``max_cost_usd`` / ``max_requests`` / ``max_seconds``
 (``value``). A case passes when every check passes.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 __all__ = ["EvalCase", "CaseResult", "EvalReport", "load_cases", "run_eval", "CHECK_TYPES"]
 
 CHECK_TYPES = frozenset({"ok", "reason", "contains", "not_contains", "regex", "file_exists", "file_missing",
-                         "file_contains", "tool_called", "tool_not_called", "max_cost_usd", "max_requests",
+                         "file_contains", "tool_called", "tool_not_called", "tool_succeeded", "max_cost_usd", "max_requests",
                          "max_seconds"})
 
 
@@ -81,6 +81,7 @@ class CaseResult:
     tools: List[str]
     error: Optional[str] = None
     costs: Optional[Dict[str, float]] = None
+    responses: int = 0
 
 
 @dataclass
@@ -131,7 +132,8 @@ def _inside(root: Path, relative: str) -> Path:
     return target
 
 
-def _check(check: dict, *, root: Path, text: str, result: dict, tools: List[str], cost: Optional[float],
+def _check(check: dict, *, root: Path, text: str, result: dict, tools: List[str], succeeded: set[str],
+           cost: Optional[float],
            requests: int, seconds: float) -> dict:
     kind = check["type"]
     detail = ""
@@ -157,6 +159,9 @@ def _check(check: dict, *, root: Path, text: str, result: dict, tools: List[str]
         elif kind in {"tool_called", "tool_not_called"}:
             passed = (str(check.get("name", "")) in tools) == (kind == "tool_called")
             detail = ", ".join(tools)
+        elif kind == "tool_succeeded":
+            passed = str(check.get("name", "")) in succeeded
+            detail = ", ".join(sorted(succeeded))
         elif kind == "max_cost_usd":
             passed = cost is not None and cost <= float(check["value"])
             detail = "no price configured" if cost is None else f"${cost:.6f}"
@@ -185,20 +190,39 @@ async def run_case(case: EvalCase, config, *, workspace: Path, permission_handle
         replay.install()
         case_config = replay.config(case_config, collaboration_mode="solo")
     started = time.monotonic()
-    events: List[dict] = []
+    final: dict = {}
+    attempted: set[str] = set()
+    succeeded: set[str] = set()
+
+    def observe_tool(event: dict) -> None:
+        # Native continuations and sequence steps bypass model scheduling.
+        # Delegated engines inherit this listener but have their own tool history.
+        name = event.get("tool_name")
+        if not name or event.get("agent_id") is not None:
+            return
+        if event.get("type") == "tool_started":
+            attempted.add(name)
+        elif event.get("type") == "tool_result" and event.get("status") == "ok" and not event.get("is_error"):
+            succeeded.add(name)
+
     error = None
     costs: Dict[str, float] = {}
-    usage = {"input": 0, "output": 0, "requests": 0}
+    usage = {"input": 0, "output": 0, "responses": 0}
+    engine = None
     try:
         async with QueryEngine(case_config, permission_handler=permission_handler) as engine:
+            engine.set_event_handler(observe_tool)
             async for event in engine.submit_message(case.prompt, sys_print_callback=lambda *_: None):
-                events.append(event)
+                if event.get("type") == "final":
+                    final = event
+                elif event.get("type") == "tool_scheduled" and event.get("tool_name"):
+                    attempted.add(str(event["tool_name"]))
                 if on_event is not None:
                     on_event(case.id, event)
                 if event.get("type") == "token_usage":
                     usage["input"] += int(event.get("input_tokens") or 0)
                     usage["output"] += int(event.get("output_tokens") or 0)
-                    usage["requests"] += 1
+                    usage["responses"] += 1
             costs = dict(engine.cost_meter.task_amounts)
             # A USD-only assertion cannot certify non-USD expenditure without an exchange rate.
             cost = None if engine.cost_meter.task_unpriced or any(k != "USD" for k in costs) else round(engine.cost_meter.task_usd, 6)
@@ -207,16 +231,18 @@ async def run_case(case: EvalCase, config, *, workspace: Path, permission_handle
     finally:
         if replay is not None:
             replay.uninstall()
+    requests = engine.model_request_attempts if engine is not None else 0
     seconds = round(time.monotonic() - started, 3)
-    final: dict = next((event for event in reversed(events) if event.get("type") == "final"), {})
     result: dict = final.get("result") or {"ok": False, "reason": "error" if error else "no_result"}
     text = str(final.get("text") or "")
-    tools = sorted({str(event.get("tool_name")) for event in events if event.get("type") == "tool_scheduled" and event.get("tool_name")})
-    checks = [_check(check, root=workspace, text=text, result=result, tools=tools, cost=cost,
-                     requests=usage["requests"], seconds=seconds) for check in case.checks]
+    tools = sorted(attempted)
+    # Explicit checks may intentionally assert a failure reason.
+    criteria = case.checks or [{"type": "ok"}]
+    checks = [_check(check, root=workspace, text=text, result=result, tools=tools, succeeded=succeeded, cost=cost,
+                     requests=requests, seconds=seconds) for check in criteria]
     passed = error is None and all(check["passed"] for check in checks)
     return CaseResult(id=case.id, passed=passed, reason=str(result.get("reason", "")), text=text[:4000], checks=checks,
-                      seconds=seconds, requests=usage["requests"], input_tokens=usage["input"],
+                      seconds=seconds, requests=requests, responses=usage["responses"], input_tokens=usage["input"],
                       output_tokens=usage["output"], cost_usd=cost, tools=tools, error=error, costs=costs)
 
 

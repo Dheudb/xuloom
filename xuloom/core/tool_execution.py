@@ -10,6 +10,7 @@ from xuloom.context.tool_results import build_tool_result, serialize_tool_result
 from xuloom.core.storage import artifact_directory
 from xuloom.core.run_result import PersistenceError
 from xuloom.protocols.dsml import ToolProtocolError
+from xuloom.tools.function import _FunctionTool
 
 
 def registered_tool_name(name, names):
@@ -233,8 +234,45 @@ def _stop_pending(engine):
             or engine.abort_event.is_set() and turn is not None and not turn.done())
 
 
+async def _check_tool_writer(engine):
+    # Parallel siblings can share the same preflight. Every actual publication
+    # still checks the current file digest under the writer lease.
+    manager = engine.session_manager
+    if engine.agent_depth or not manager.owns_writer(engine.session_id) or not manager.large_session(engine.session_id):
+        engine.require_writer()
+        return
+    session_id = engine.session_id
+    check = getattr(engine, "_tool_writer_check", None)
+    if check is None:
+        loop = asyncio.get_running_loop()
+        check = engine._tool_writer_check = loop.create_future()
+
+        def verify():
+            engine._tool_writer_check = None
+            try:
+                engine.require_writer()
+            except Exception as error:
+                check.set_result(error)
+            else:
+                check.set_result(None)
+
+        loop.call_soon(verify)
+    error = await asyncio.shield(check)
+    if error is not None:
+        raise error
+    engine._assert_open()
+    if engine.session_id != session_id or not manager.owns_writer(session_id):
+        from xuloom.core.session_lock import SessionConflictError
+        raise SessionConflictError("Session changed during tool preparation.")
+
+
 async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int = 0, event_callback=None, result_callback=None):
+    from xuloom.core.session_lock import SessionBusyError, SessionConflictError
     tool_id = self._tb_get(tool_block, "id", "")
+    try:
+        await _check_tool_writer(self)
+    except (SessionBusyError, SessionConflictError) as error:
+        return {"type": "tool_result", "tool_use_id": tool_id, "content": str(error), "is_error": True}
     prior = self.in_progress_tools.get(tool_id)
     if prior is not None and not prior.get("recovery_uncertain"):
         return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True,
@@ -262,12 +300,88 @@ def _checkpoint(engine, detail):
     raise PersistenceError(detail + " " + (engine.session_manager.last_save_error or ""))
 
 
-async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_callback, result_callback):
-    from xuloom.core.session_lock import SessionBusyError, SessionConflictError
+def _receipt_turn(engine, row):
+    return (engine.tool_context.get("delegation") or {}).get("owner_turn_id") or row["user_turn_id"] or "host"
+
+
+class _ReceiptStage:
+    """Rollback the displayed results and summary counters together on a failed write."""
+
+    def __init__(self, engine, rows):
+        self.activity = engine.recent_tool_activity
+        self.memory = engine.session_memory_manager.export_state()
+        references = engine.artifact_tracker.references
+        self.references = {turn: copy.deepcopy(references.get(turn))
+                           for turn in {_receipt_turn(engine, row) for row in rows}}
+
+    def rollback(self, engine):
+        engine.recent_tool_activity = self.activity
+        engine.tool_context["recent_tool_activity"] = self.activity
+        engine.session_memory_manager.load_state(self.memory, cancel_pending=False)
+        for turn, saved in self.references.items():
+            if saved is None:
+                engine.artifact_tracker.references.pop(turn, None)
+            else:
+                engine.artifact_tracker.references[turn] = saved
+        engine.tool_context["artifact_tracker_state"] = engine.artifact_tracker.export_state()
+
+
+def _stage_result(engine, row, raw_result):
+    from xuloom.features.session_summary import record_receipt
+    user_turn_id = row["user_turn_id"]
+    # Keep every receipt in the active turn, including batches larger than the UI preview.
+    current = [item for item in engine.recent_tool_activity if item.get("user_turn_id") == user_turn_id]
+    older = [item for item in engine.recent_tool_activity if item.get("user_turn_id") != user_turn_id]
+    engine.recent_tool_activity = [row] + current + older[:12]
+    record_receipt(engine.artifact_tracker.references,
+        turn_id=_receipt_turn(engine, row),
+        agent_id=engine.agent_id, tool_name=row["tool_name"], tool_use_id=row["tool_use_id"],
+        result=raw_result, status=row["status"])
+    engine.session_memory_manager.record_tool_call()
+
+
+async def _read_checkpoint(engine, row=None, raw_result=None):
+    """Share a flush among ordinary reads ready in this event-loop tick."""
+    loop = asyncio.get_running_loop()
+    queue = getattr(engine, "_read_checkpoints", None)
+    if queue is None:
+        queue = engine._read_checkpoints = []
+        loop.call_soon(_flush_read_checkpoints, engine, queue)
+    waiter = loop.create_future()
+    queue.append((waiter, row, raw_result))
+    await waiter
+
+
+def _flush_read_checkpoints(engine, queue):
+    # Stage and publish in one synchronous section. No sibling can see an
+    # uncommitted receipt, and cancelling one waiter cannot cancel the others.
+    engine._read_checkpoints = None
+    active = [item for item in queue if not item[0].cancelled()]
+    if not active:
+        return
+    receipts = [(row, raw) for _, row, raw in active if row is not None]
+    stage = None
     try:
-        self.require_writer()
-    except (SessionBusyError, SessionConflictError) as error:
-        return {"type": "tool_result", "tool_use_id": self._tb_get(tool_block, "id", ""), "content": str(error), "is_error": True}
+        if receipts:
+            stage = _ReceiptStage(engine, [row for row, _ in receipts])
+            for row, raw in receipts:
+                _stage_result(engine, row, raw)
+                engine.in_progress_tools.pop(row["tool_use_id"])
+            engine._sync_message_context()
+        _checkpoint(engine, "Could not persist the read-only tool checkpoint.")
+    except Exception as error:
+        try:
+            if stage is not None:
+                stage.rollback(engine)
+        finally:
+            for waiter, _, _ in active:
+                waiter.set_exception(PersistenceError(str(error)))
+    else:
+        for waiter, _, _ in active:
+            waiter.set_result(None)
+
+
+async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_callback, result_callback):
     original_name = self._tb_get(tool_block, "name", "")
     tool_name = original_name
     literal = self._tb_get(tool_block, "_literal_input", False) or "__xuloom_continuation" in (self._tb_get(tool_block, "input", {}) or {})
@@ -275,8 +389,9 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
         exposed = self.available_tools.keys() & self._get_effective_tools().keys()
         tool_name = registered_tool_name(original_name, exposed)
     tool_id = self._tb_get(tool_block, "id", "")
-    if self.tool_context.get("review_scope") and tool_name not in self._get_effective_tools():
-        reason = "This tool is outside the read-only review scope."
+    if (self.tool_context.get("review_scope") or self.tool_context.get("side_chat")) and tool_name not in self._get_effective_tools():
+        reason = ("This tool is unavailable in a side conversation." if self.tool_context.get("side_chat")
+                  else "This tool is outside the read-only review scope.")
         await self._emit_stream_event(event_callback, {"type": "tool_result", "tool_name": tool_name,
             "tool_use_id": tool_id, "result": reason, "is_error": True, "status": "error"})
         return {"type": "tool_result", "tool_use_id": tool_id, "content": reason, "is_error": True}
@@ -292,6 +407,7 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
     declaration = tool_inputs.pop(FIELD, None)
     input_error = bool(self._tb_get(tool_block, "_argument_error", ""))
     handler_invoked = False
+    batch_read = False
     raw_result = None
     native_content = None
     native_errors = []
@@ -445,6 +561,7 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
                         "agent_id": self.agent_id,
                         "agent_role": self.agent_role,
                         "recovery_uncertain": bool(uncertain_operations),
+                        **({"side_chat": True} if self.tool_context.get("side_chat") else {}),
                         "delegated_authority_required": bool(self.tool_context.get("delegation", {}).get("authority_required")),
                     },
                 )
@@ -469,6 +586,15 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
                 if not sequence_current(self, expected_scope, tool_name, self._tb_get(tool_block, "_literal_contract", None)):
                     from xuloom.security.permissions import PermissionDecision
                     permission = PermissionDecision("deny", "New input or execution scope changed while authorizing this sequence. The action was not executed.", source="sequence_scope_changed")
+            batch_read = (permission.behavior == "allow" and read_only and not literal
+                          and not needs_guard and expected_scope is None and not graph
+                          and self._is_concurrency_safe(tool_name, tool_inputs)
+                          and not _stop_pending(self) and not pending(self))
+            if batch_read:
+                self.in_progress_tools[tool_id].update(phase="executing", read_only=True,
+                    execution_digest=_input_digest(tool_name, tool_inputs))
+                await _read_checkpoint(self)
+                # Stop and steering may have arrived while waiting for the shared flush.
             if permission.behavior != "allow":
                 await self._record_loop_transition(
                     "permission_denied",
@@ -507,13 +633,14 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
                 res_text = serialize_tool_result(build_tool_result(ok=False, is_error=True,
                     content=deferred_result(tool_id)['content'], metadata={'executed':False,'code':'user_input_pending'}))
             else:
-                self.in_progress_tools[tool_id].update(phase="executing", read_only=read_only,
-                    execution_digest=_input_digest(tool_name, tool_inputs))
-                try:
-                    _checkpoint(self, "Could not persist execution intent; tool was not executed.")
-                except PersistenceError:
-                    self.in_progress_tools.pop(tool_id, None)
-                    raise
+                if not batch_read:
+                    self.in_progress_tools[tool_id].update(phase="executing", read_only=read_only,
+                        execution_digest=_input_digest(tool_name, tool_inputs))
+                    try:
+                        _checkpoint(self, "Could not persist execution intent; tool was not executed.")
+                    except PersistenceError:
+                        self.in_progress_tools.pop(tool_id, None)
+                        raise
                 handler_invoked = True
                 from xuloom.security.execution import FILE_TOOLS
                 if tool_name in {'ultra_answer','ultra_prepare'}:
@@ -526,6 +653,10 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
                         event_callback=event_callback, sys_print_callback=sys_print_callback)
                 elif confinement.enabled and tool_name in FILE_TOOLS:
                     raw_result = await confinement.tool(tool_name, tool_inputs, self.tool_context)
+                elif isinstance(handler, _FunctionTool):
+                    # Re-validating a recursive dump loses aliases and reapplies validators.
+                    # Keep authorization and the receipt digest on the serialized inputs.
+                    raw_result = await handler._invoke_validated(validated_input)
                 else:
                     raw_result = await handler(**tool_inputs)
                 from xuloom.core.model_inputs import filter_tool_media
@@ -625,55 +756,49 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
         content = raw_result.get("content", "") if isinstance(raw_result, dict) else raw_result
         observation["observation_digest"] = hashlib.sha256(
             json.dumps(content, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
-    previous_activity = self.recent_tool_activity
     result_row = {"tool_name": tool_name, "tool_use_id": tool_id, "status": status,
         "result_preview": str(res_text)[:280], "tool_result": receipt, "user_turn_id": user_turn_id, "input_digest": digest, "media": media, **observation}
-    # Retain every receipt in the active turn, including batches larger than the UI preview limit.
-    current = [result_row] + [row for row in previous_activity if row.get("user_turn_id") == user_turn_id]
-    older = [row for row in self.recent_tool_activity if row.get("user_turn_id") != user_turn_id]
-    self.recent_tool_activity = current + older[:12]
-    from xuloom.features.session_summary import record_receipt
-    record_receipt(self.artifact_tracker.references,
-        turn_id=(self.tool_context.get("delegation") or {}).get("owner_turn_id") or user_turn_id,
-        agent_id=self.agent_id, tool_name=tool_name, tool_use_id=tool_id,
-        result=raw_result, status=status)
-    self.session_memory_manager.record_tool_call()
-    node_id = observe(self, tool_id, raw_result, receipt)
-    intent = self.in_progress_tools.pop(tool_id)
-    # Approval for another operation cannot resolve a previous interruption.
-    # A successful, separately authorized retry closes only its matching intent.
-    retired = {}
-    if status == "ok" and handler_invoked and not intent["read_only"]:
-        matches = [row for row in uncertain_operations.values() if row.get("tool_name") == tool_name
-            and row.get("input_digest") == digest and row.get("execution_digest", digest) == intent["execution_digest"]
-            and self.in_progress_tools.get(row["tool_use_id"]) is row]
-        if len(matches) == 1:
-            old = matches[0]
-            old_id = old["tool_use_id"]
-            retired[old_id] = self.in_progress_tools.pop(old_id)
-            detail = "The original call was interrupted. A separate retry succeeded. Do not replay this call."
-            self.recent_tool_activity.append({"tool_name": tool_name, "tool_use_id": old_id,
-                "user_turn_id": old.get("user_turn_id"), "input_digest": digest, "status": "cancelled",
-                "result_preview": detail,
-                "tool_result": {"type": "tool_result", "tool_use_id": old_id, "is_error": True, "content": detail}})
-    self._sync_message_context()
-    try:
-        _checkpoint(self, "Tool may have executed but its result could not be persisted; do not replay it automatically."
-            if handler_invoked else "Tool was not executed and its error could not be persisted.")
-    except PersistenceError:
-        self.recent_tool_activity = previous_activity
-        self.in_progress_tools.update(retired)
-        if handler_invoked and not intent["read_only"]:
-            intent["recovery_uncertain"] = True
-            self.in_progress_tools[tool_id] = intent
-        if node_id is not None:
-            graph = self.tool_context[KEY]
-            graph["states"][node_id] = "failed"
-            graph["receipts"].pop(node_id, None)
-            graph["observations"].pop(node_id, None)
-            graph.update(status="deferred", reason="receipt_not_saved")
+    if batch_read and not self.tool_context.get(KEY):
+        await _read_checkpoint(self, result_row, raw_result)
+    else:
+        stage = _ReceiptStage(self, [result_row])
+        _stage_result(self, result_row, raw_result)
+        node_id = observe(self, tool_id, raw_result, receipt)
+        intent = self.in_progress_tools.pop(tool_id)
+        # Approval for another operation cannot resolve a previous interruption.
+        # A successful, separately authorized retry closes only its matching intent.
+        retired = {}
+        if status == "ok" and handler_invoked and not intent["read_only"]:
+            matches = [row for row in uncertain_operations.values() if row.get("tool_name") == tool_name
+                and row.get("input_digest") == digest and row.get("execution_digest", digest) == intent["execution_digest"]
+                and self.in_progress_tools.get(row["tool_use_id"]) is row]
+            if len(matches) == 1:
+                old = matches[0]
+                old_id = old["tool_use_id"]
+                retired[old_id] = self.in_progress_tools.pop(old_id)
+                detail = "The original call was interrupted. A separate retry succeeded. Do not replay this call."
+                self.recent_tool_activity.append({"tool_name": tool_name, "tool_use_id": old_id,
+                    "user_turn_id": old.get("user_turn_id"), "input_digest": digest, "status": "cancelled",
+                    "result_preview": detail,
+                    "tool_result": {"type": "tool_result", "tool_use_id": old_id, "is_error": True, "content": detail}})
         self._sync_message_context()
-        raise
+        try:
+            _checkpoint(self, "Tool may have executed but its result could not be persisted; do not replay it automatically."
+                if handler_invoked else "Tool was not executed and its error could not be persisted.")
+        except PersistenceError:
+            stage.rollback(self)
+            self.in_progress_tools.update(retired)
+            if handler_invoked and not intent["read_only"]:
+                intent["recovery_uncertain"] = True
+                self.in_progress_tools[tool_id] = intent
+            if node_id is not None:
+                graph = self.tool_context[KEY]
+                graph["states"][node_id] = "failed"
+                graph["receipts"].pop(node_id, None)
+                graph["observations"].pop(node_id, None)
+                graph.update(status="deferred", reason="receipt_not_saved")
+            self._sync_message_context()
+            raise
     self.attachment_collector.track_tool_use(tool_name)
     self._emit_tool_activity("tool_result", tool_name, tool_id, result=str(res_text)[:16000], is_error=receipt["is_error"], status=status, media=media)
     sys_print_callback(f"    [dim]{tool_name} -> {status}[/dim]")

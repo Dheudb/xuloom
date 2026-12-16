@@ -1,7 +1,6 @@
 """Workspace files, sessions, goals, schedules, and mode RPC handlers for DesktopBridge."""
 import asyncio
 import copy
-import json
 import os
 import re
 import sys
@@ -10,6 +9,7 @@ from typing import Any
 import uuid
 
 from xuloom.core.model_catalog import connections, model_selection, session_config
+from xuloom.core.session_journal import read_checkpoint
 from xuloom.core.storage import artifact_directory, session_directory
 from xuloom.desktop.activity import restore_activity
 from xuloom.features.file_changes import legacy_changes, preview_file, preview_image_file
@@ -59,6 +59,14 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
     if method == "sessions.list":
         return True, bridge.sessions()
 
+    if method == "sessions.side.progress":
+        from xuloom.desktop.side_chat import progress
+        return True, progress(bridge)
+
+    if method == "sessions.side.sync":
+        from xuloom.desktop.side_chat import refresh
+        return True, await refresh(bridge, params)
+
     if method == "sessions.side":
         if not bridge.resume_id or bridge.side_chat:
             raise ValueError("Side chat requires a parent conversation, not another side chat")
@@ -71,6 +79,8 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
         from xuloom.core.session import SessionManager
         from xuloom.core.session_mutation import mutate
 
+        from xuloom.desktop.side_chat import capture, progress
+        side, _ = await capture(bridge.cwd, progress(bridge))
         identity = str(uuid.uuid4())
         await asyncio.to_thread(
             mutate,
@@ -83,7 +93,7 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
             },
         )
         metadata = {
-            "side_chat": {"parentSessionId": bridge.resume_id},
+            "side_chat": side,
             "model_selection": copy.deepcopy(
                 bridge.model_selection
                 or model_selection(session_config(_bridge_mod.load_config(), bridge.model_selection))
@@ -120,7 +130,7 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
         if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session_id):
             raise ValueError("Invalid session ID")
         path = session_directory(bridge.cwd) / (session_id + ".json")
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = await asyncio.to_thread(read_checkpoint, path)
         owned = (
             bridge.engine is not None
             and bridge.engine.session_id == session_id
@@ -305,6 +315,8 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
         return True, {"executionMode": bridge.execution_mode, **result}
 
     if method == "collaboration.set":
+        if bridge.side_chat and params.get("mode") != "solo":
+            raise ValueError("侧聊仅支持独立执行")
         bridge.require_idle()
         from xuloom.agents.collaboration import policy
         mode = params.get("mode")
@@ -331,6 +343,8 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
     if method == "permissions.get":
         return True, {"permissionMode": bridge.approval_policy.mode}
     if method == "permissions.set":
+        if bridge.side_chat and params.get("mode") != "ask":
+            raise ValueError("侧聊修改需要单次确认")
         bridge.approval_policy.set_mode(params.get("mode"))
         if bridge.engine and bridge.approval_policy.mode == "ask":
             bridge.engine.permission_manager.always_allow_tools.clear()
@@ -355,7 +369,7 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
         messages: list = []
         init_raw: Any = {"messages": []}
         if sid:
-            init_raw = json.loads((session_directory(bridge.cwd) / (sid + ".json")).read_text(encoding="utf-8"))
+            init_raw = await asyncio.to_thread(read_checkpoint, session_directory(bridge.cwd) / (sid + ".json"))
             messages = init_raw if isinstance(init_raw, list) else init_raw.get("messages", [])
         metadata = init_raw.get("metadata", {}) if isinstance(init_raw, dict) else {}
         cfg = _bridge_mod.load_config()
@@ -388,7 +402,10 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
                     if params.get("inheritPreferences") is True or "permissionMode" not in params:
                         pref_mode = preferences.get("permissionMode", "ask")
                         bridge.approval_policy.set_mode(pref_mode if pref_mode in {"ask", "full"} else "ask")
+        from xuloom.core.side_context import public_info
         bridge.side_chat = metadata.get("side_chat")
+        if bridge.side_chat:
+            bridge.approval_policy.set_mode("ask")
         bridge.model_selection = metadata.get("model_selection")
         if not bridge.model_selection:
             runtime = metadata.get("model_runtime", {})
@@ -424,7 +441,8 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
             else None
         )
         return True, {
-            "sideChat": bridge.side_chat,
+            "sideChat": {"parentSessionId": bridge.side_chat["parentSessionId"]} if bridge.side_chat else None,
+            "sideContext": public_info(bridge.side_chat),
             "steering": True,
             "pendingInputs": init_raw.get("metadata", {}).get("user_inbox", []) if isinstance(init_raw, dict) else [],
             "controlledExecution": controlled,

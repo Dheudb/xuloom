@@ -59,11 +59,41 @@ def atomic_bytes(path, content):
     _atomic_write(path, lambda stream: stream.write(content))
 
 
+def atomic_chunks(path, chunks):
+    """Stream an atomic replacement without retaining the serialized file."""
+    digest = hashlib.sha256()
+    size = 0
+    complete = False
+
+    def write(stream):
+        nonlocal size, complete
+        for chunk in chunks:
+            stream.write(chunk)
+            digest.update(chunk)
+            size += len(chunk)
+        complete = True
+
+    try:
+        _atomic_write(path, write)
+    except OSError as error:
+        if not complete:
+            raise
+        # A failure after replacement can only acknowledge our exact bytes.
+        try:
+            matches = IOPath(path).stat().st_size == size and file_hash(path) == digest.hexdigest()
+        except OSError:
+            raise error from None
+        if not matches:
+            raise
+    return digest.hexdigest(), size
+
+
 def file_hash(path):
     digest = hashlib.sha256()
     with IOPath(path).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
+        buffer = memoryview(bytearray(256 * 1024))
+        while size := stream.readinto(buffer):
+            digest.update(buffer[:size])
     return digest.hexdigest()
 
 

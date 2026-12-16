@@ -66,6 +66,7 @@ export default function App() {
   const [executionDialog, setExecutionDialog] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [sideWidth, setSideWidth] = useState(() => Number(localStorage.getItem("xuloom.sideWidth")) || 410);
   const [sideOpen, setSideOpen] = useState(false), [sidePending, setSidePending] = useState(false);
   useEffect(() => { if (panelOpen) setSideOpen(false); }, [panelOpen]);
   const sideCreating = useRef(false), sideSending = useRef(new Set<string>());
@@ -99,6 +100,8 @@ export default function App() {
   const shownPanelTab = panelTab || (active?.fileChanges?.length ? "changes" : "activity");
   const conversationScroll = useConversationScroll(activeId, active?.messages, active?.interactions);
   const effectiveSidebarWidth = clampSidebarWidth(sidebarWidth ?? defaultSidebarWidth(viewport), viewport, panelOpen);
+  const sideBounds = { min: 320, max: Math.max(320, Math.min(720, viewport - effectiveSidebarWidth - 430)) };
+  const sideSize = Math.min(sideBounds.max, Math.max(sideBounds.min, sideWidth));
   const draftSessions = useRef(sessions);
   draftSessions.current = sessions;
   const navigateChat = useRef<(url: string) => void>(() => {});
@@ -384,15 +387,17 @@ export default function App() {
       update({ busy: false, error: String(error) }, id);
     }
   }
-  async function appendInput() {
-    if (!active || !active.busy || !active.steering || steeringSending || !active.draft.trim()) return;
-    const id=active.id,text=active.draft.trim();
+  async function appendInput(takeover = false, queued?: {id:string;text:string}, owner = active) {
+    if (!owner?.busy || !owner.steering || owner.stopping || owner.controlledExecution || steeringSending) return;
+    const id = owner.id, text = queued?.text || owner.draft.trim();
+    if (!text) return;
     if (steeringRequest.current?.session !== id || steeringRequest.current?.text !== text)
       steeringRequest.current={session:id,text,id:crypto.randomUUID()};
     setSteeringSending(true);
     try {
-      const receipt=await window.xuloom.invoke('prompt.append',{session:id,text,requestId:steeringRequest.current.id});
-      setSessions(previous=>previous.map(s=>s.id===id?{...s,error:'',draft:s.draft.trim()===text?'':s.draft,
+      const receipt=await window.xuloom.invoke(takeover ? 'prompt.takeover' : 'prompt.append',
+        {session:id,text,requestId:queued?.id || steeringRequest.current.id});
+      setSessions(previous=>previous.map(s=>s.id===id?{...s,error:'',draft:!queued && s.draft.trim()===text?'':s.draft,
         ...(receipt.status==='queued' && !s.messages.some(m=>m.id===receipt.id)?{pendingInputs:[...(s.pendingInputs||[]).filter(item=>item.id!==receipt.id),receipt]}:{})}:s));
       steeringRequest.current=undefined;
     } catch(error) { update({error:String(error),errorAction:undefined},id); }
@@ -467,7 +472,11 @@ export default function App() {
     setPanelOpen(false); setSideOpen(true);
     const existing = draftSessions.current.find(item => item.sideChat?.parentSessionId === owner.persistedId &&
       item.project === owner.project && item.remote?.key === owner.remote?.key);
-    if (existing) { if (quote) update({ draft: quoteDraft(existing.draft, quote) }, existing.id); return; }
+    if (existing) {
+      if (quote) update({ draft: quoteDraft(existing.draft, quote) }, existing.id);
+      if (!existing.sideContext && !existing.busy) await syncSide(existing, owner);
+      return;
+    }
     sideCreating.current = true; setSidePending(true);
     try {
       const result = await window.xuloom.invoke("session.side", { session: owner.id,
@@ -475,9 +484,21 @@ export default function App() {
       if (result.catalog) receiveCatalog(result.catalog);
       if (quote && result.savedDraft !== quoteDraft("", quote)) result.savedDraft = quoteDraft(result.savedDraft || "", quote);
       setSessions(previous => previous.some(item => item.id === result.id) ? previous : [...previous, createSession(result)]);
+      if (result.sideChat && !result.sideContext) await syncSide(result, owner);
       if (intent !== navigation.current) setSideOpen(false);
     } catch (error) { onError(error); setSideOpen(false); }
     finally { sideCreating.current = false; setSidePending(false); }
+  }
+  async function syncSide(side = sideSession, parent = active) {
+    if (!parent || !side || side.busy || sidePending) return;
+    const id = side.id;
+    setSidePending(true);
+    try {
+      const sideContext = await window.xuloom.invoke("session.side.sync", { session: id, parent: parent.id });
+      update({ sideContext, error: "" }, id);
+    } catch (error) {
+      update({ error: String(error) }, id);
+    } finally { setSidePending(false); }
   }
   async function sendSide() {
     const session = sideSession;
@@ -601,7 +622,7 @@ export default function App() {
 
   return (
     <ReferenceNavigation.Provider value={navigateReference}>
-    <div className={"workbench " + (!panelOpen ? "panel-hidden " : "") + (sideOpen ? "side-chat-open" : "")} style={{ "--sidebar-width": effectiveSidebarWidth + "px", "--inspector-width": clampPanelWidth(filePreview ? filePanelWidth : panelWidth, viewport, effectiveSidebarWidth) + "px" } as React.CSSProperties}
+    <div className={"workbench " + (!panelOpen ? "panel-hidden " : "") + (sideOpen ? "side-chat-open" : "")} style={{ "--side-width": sideSize + "px", "--sidebar-width": effectiveSidebarWidth + "px", "--inspector-width": clampPanelWidth(filePreview ? filePanelWidth : panelWidth, viewport, effectiveSidebarWidth) + "px" } as React.CSSProperties}
       onDragEnter={(event) => { if (Array.from(event.dataTransfer.types).includes("Files")) { event.preventDefault(); dragDepth.current++; setFileDrag(true); } }}
       onDragLeave={() => { if (--dragDepth.current <= 0) { dragDepth.current = 0; setFileDrag(false); } }}
       onDragOver={(event) => { if (Array.from(event.dataTransfer.types).includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = active?.busy || importing ? "none" : "copy"; } }}
@@ -665,7 +686,7 @@ export default function App() {
           </div>
           <div className="topbar-actions">
             {active && !active.sideChat && <button className="icon-button" aria-label={t("打开侧边聊天")} title={t("打开侧边聊天")}
-              aria-pressed={sideOpen} disabled={sidePending} onClick={() => sideOpen ? setSideOpen(false) : void openSide()}><MessageSquare size={17} /></button>}
+              aria-pressed={sideOpen} data-running={!!sideSession?.busy} disabled={sidePending} onClick={() => sideOpen ? setSideOpen(false) : void openSide()}><MessageSquare size={17} /></button>}
             {active && <SessionSummary key={active.id} sessionId={active.id} busy={active.busy} openFile={openFile}
               openActivity={tool => { setActivityQuery(tool || ""); setFilePreview(undefined); setPanelTab("activity"); setPanelOpen(true); }} />}
             {active && <GitStatus key={active.id + active.project} sessionId={active.id} project={active.project} busy={active.busy} />}
@@ -837,7 +858,11 @@ export default function App() {
       </main>
       <SelectionActions scope={activeId} add={addQuote} side={quote => void openSide(quote)}
         canSide={owner => !!sessions.find(item => item.id === owner && !item.sideChat)} onError={onError} />
-      {sideOpen && active && <SideChat session={sideSession} pending={sidePending} close={() => setSideOpen(false)}
+      {sideOpen && active && <SideChat key={activeId} session={sideSession} pending={sidePending} sync={() => void syncSide()}
+        resizer={<PanelResizer width={sideSize} defaultWidth={410} viewport={viewport} bounds={sideBounds}
+          label={t("调整侧聊宽度")} change={setSideWidth} save={width => localStorage.setItem("xuloom.sideWidth", String(width))} />}
+        close={() => { setSideOpen(false); input.current?.focus(); }}
+        takeover={() => void appendInput(true, undefined, sideSession)} sending={steeringSending}
         update={draft => { if (sideSession) update({ draft }, sideSession.id); }} send={() => void sendSide()}
         stop={() => { if (sideSession) void window.xuloom.invoke("stop", { session: sideSession.id }).catch(onError); }} onError={onError} />}
       {panelOpen && !sideOpen && (

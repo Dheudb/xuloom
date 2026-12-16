@@ -14,6 +14,7 @@ import stat
 import time
 import uuid
 
+from xuloom.core.session_journal import read_checkpoint, snapshot_path
 from xuloom.core.session_lock import SessionLock, SessionConflictError, SessionBusyError
 from xuloom.core.storage import data_directory, history_root, atomic_json, atomic_bytes, atomic_copy, file_hash, rebase, IOPath, logical_path
 
@@ -192,7 +193,7 @@ def _apply(journal):
     for entry in journal["removes"]:
         path = _safe(entry["path"])
         if path.exists():
-            if _hash(path.read_bytes()) != entry["hash"]:
+            if file_hash(path) != entry["hash"]:
                 raise SessionConflictError("Session resource changed before removal; it was preserved")
             try:
                 path.unlink()
@@ -302,7 +303,7 @@ def _plan(spec, identities):
     def remove(path):
         path = _safe(path)
         if path.exists():
-            plan["removes"].append({"path": str(path), "hash": _hash(path.read_bytes())})
+            plan["removes"].append({"path": str(path), "hash": file_hash(path)})
     def index(root, sid, after):
         before = _index(root)["sessions"].get(sid)
         plan["indexes"].append({"path": str(root / "index.json"), "session_id": sid, "before": before, "after": after})
@@ -333,6 +334,7 @@ def _plan(spec, identities):
                     except (ValueError, UnicodeError):
                         continue
             remove(checkpoint)  # An attachment denial leaves the conversation itself retryable.
+            remove(snapshot_path(checkpoint))
             index(root, row["session_id"], None)
         return plan
     sid, project, target = spec["session_id"], os.path.realpath(spec["project"]), os.path.realpath(spec["target"])
@@ -347,7 +349,7 @@ def _plan(spec, identities):
     root, checkpoint, artifacts = _paths(project, sid)
     destination_id = spec.get("new_id", sid)
     destination_root, destination, target_artifacts = _paths(target, destination_id)
-    raw = json.loads(checkpoint.read_bytes())
+    raw = read_checkpoint(checkpoint)
     if not (isinstance(raw, list) or isinstance(raw, dict) and isinstance(raw.get("messages"), list)):
         raise ValueError("Invalid session checkpoint")
     if checkpoint != destination and (destination.exists() or destination_id in _index(destination_root)["sessions"]):
@@ -406,6 +408,7 @@ def _plan(spec, identities):
     copy(checkpoint, destination, payload)
     if spec["action"] == "move":
         remove(checkpoint)
+        remove(snapshot_path(checkpoint))
         plan["directories"].append(str(artifacts))
     index(destination_root, destination_id, meta)
     return plan

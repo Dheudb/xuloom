@@ -421,7 +421,9 @@ export function SettingsDialog({
 export function InteractionCard({
   interaction,
   respond,
+  singleApproval = false,
 }: {
+  singleApproval?: boolean;
   interaction: EngineEvent;
   respond: (id: string, answer: unknown) => Promise<void>;
 }) {
@@ -447,7 +449,7 @@ export function InteractionCard({
           <pre>{interaction.request.summary}</pre>
           <div className="actions">
             <button disabled={busy} onClick={() => submit("deny")}>{t("拒绝")}</button>
-            <button disabled={busy} onClick={() => submit("always")}>{t("本会话允许此工具")}</button>
+            {!singleApproval && <button disabled={busy} onClick={() => submit("always")}>{t("本会话允许此工具")}</button>}
             <button
               disabled={busy}
               className="primary"

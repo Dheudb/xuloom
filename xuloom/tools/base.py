@@ -107,13 +107,19 @@ class BaseAgenticTool(ABC):
     def check_permissions(self, permission_context: Dict[str, Any]):
         return None
         
+    def _execution_fields(self, validated: BaseModel) -> Dict[str, Any]:
+        return validated.model_dump()
+
     async def __call__(self, **kwargs):
         """
         Executes the tool with automated Pydantic schema coercion and validation.
         """
+        return await self._invoke_validated(self.input_schema(**kwargs))
+
+    async def _invoke_validated(self, validated: BaseModel):
         sandbox = self.context.get("sandbox_manager")
         res_str = ""
-        kwargs = self.prepare_input(self.input_schema(**kwargs).model_dump())
+        kwargs = self.prepare_input(self._execution_fields(validated))
         if sandbox and sandbox.active_sandbox and self.workspace_paths:
             res_str = f"[Workspace routing: {sandbox.active_sandbox['branch']}; this is not an OS security sandbox.]"
         

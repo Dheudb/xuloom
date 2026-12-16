@@ -8,6 +8,8 @@ class ModesMixin(EngineState):
 
     def set_collaboration_mode(self, mode, *, persist=True):
         from xuloom.editions import profile as edition_profile
+        if mode != "solo" and self.tool_context.get("side_chat") and persist:
+            raise ValueError("侧聊仅支持独立执行")
         if mode not in edition_profile(self.config.edition)["collaborationModes"]:
             raise ValueError("This collaboration mode is not available in " + edition_profile(self.config.edition)["name"])
         from xuloom.agents.collaboration import policy, new_run
@@ -33,6 +35,9 @@ class ModesMixin(EngineState):
         return instructions(self.tool_context["collaboration"])
 
     def _build_tool_prompt_summary(self) -> str:
+        if self.tool_context.get("side_chat"):
+            from xuloom.core.side_context import POLICY
+            return POLICY
         from xuloom.core.continuation import PROTOCOL
         policy = self.permission_manager.approval_policy.mode
         sections = [("Full access: do not ask for duplicate tool approval; role/Plan restrictions still apply."
@@ -91,6 +96,9 @@ class ModesMixin(EngineState):
     def _get_effective_tools(self) -> dict:
         """Return tool set filtered by current mode (plan / coordinator)."""
         tools = self.available_tools
+        if self.tool_context.get("side_chat"):
+            from xuloom.core.side_context import TOOLS
+            tools = {name: tool for name, tool in tools.items() if name in TOOLS}
         if self.tool_context.get("review_scope"):
             from xuloom.features.review import READ_TOOLS
             return {name: tool for name, tool in {**tools, "review_git": self.tool_context["review_git_tool"]}.items()

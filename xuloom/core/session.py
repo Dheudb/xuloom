@@ -1,16 +1,30 @@
+import asyncio
+from dataclasses import dataclass
+from contextlib import suppress
+from concurrent.futures import ThreadPoolExecutor
 import os
 import json
 import time
 import hashlib
 from pathlib import Path
-from xuloom.core.storage import session_directory, data_directory, IOPath
+from xuloom.core.storage import session_directory, data_directory, IOPath, file_hash
+from xuloom.core import session_journal as journal
 from xuloom.core.session_lock import SessionLock, SessionConflictError, session_identity
 
+_PUBLICATIONS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="xuloom-checkpoint")
+
+
+@dataclass(frozen=True)
+class _Snapshot:
+    path: str
+    state: dict
+    version: tuple
+    size: int
+    base: journal.Baseline | None
+
+
 class SessionManager:
-    """
-    Infinite Context Engine Cache Layer. 
-    Drops conversation trees into lightweight logs maintaining persistence after crash or terminal exit.
-    """
+    """Own writer leases, revisions and one detached large-session baseline."""
     def __init__(self, session_dir=None, cwd=None):
         self.cwd = os.path.realpath(cwd or os.getcwd())
         self.session_dir = str(session_dir if session_dir is not None else session_directory(cwd))
@@ -20,6 +34,10 @@ class SessionManager:
         self.last_save_ok = True
         self._writers = {}
         self._versions = {}
+        self._sizes = {}
+        self._baseline: journal.Baseline | None = None
+        self._pending_publication = None
+        self.checkpoint_lock = asyncio.Lock()
         self._deleted_sessions = set()
         self.lock_directory = Path(self.session_dir) / ".locks" if session_dir is not None else data_directory() / "session-locks"
         self.central = session_dir is None
@@ -31,6 +49,7 @@ class SessionManager:
         self.release_writer()
 
     def acquire_writer(self, session_id):
+        self._settle_publication()
         session_id = session_identity(session_id)
         if session_id in self._deleted_sessions:
             raise SessionConflictError("This owner deleted the session; create a new engine before executing or saving.")
@@ -51,6 +70,9 @@ class SessionManager:
                 raise
 
     def release_writer(self, session_id=None):
+        self._settle_publication()
+        if self._baseline and (session_id is None or self._baseline.path == self._session_path(session_id)):
+            self._baseline = None
         for identity in list(self._writers):
             if session_id is None or identity == session_id:
                 self._writers.pop(identity).close()
@@ -79,33 +101,137 @@ class SessionManager:
         revision = cls._payload_revision(payload, legacy=not child)
         return payload, (revision, hashlib.sha256(data).hexdigest())
 
-    @classmethod
-    def _version(cls, path):
+    def _version(self, path):
+        known = self._versions.get(path)
+        base = self._baseline
         try:
-            raw = IOPath(path).read_bytes()
+            if known and base and base.path == path:
+                if file_hash(path) != known[1]:
+                    raise SessionConflictError("Session changed since it was loaded. Reload before saving.")
+                base.verify()
+                return known
+            if self._sizes.get(path, 0) < journal.MIN_SNAPSHOT_BYTES:
+                raw = IOPath(path).read_bytes()
+                if known and hashlib.sha256(raw).hexdigest() == known[1]:
+                    return known
+                return self._decode(raw)[1]
+            payload, raw, _ = journal.read_state(path)
         except FileNotFoundError:
             return (0, None)
-        return cls._decode(raw)[1]
+        return self._payload_revision(payload, legacy=True), hashlib.sha256(raw).hexdigest()
+
+    def _freeze(self, path, messages, metadata):
+        base = self._baseline
+        if base and base.path == path and isinstance(messages, list):
+            frozen, keep = base.freeze(messages, self._make_json_safe)
+        else:
+            frozen, keep = self._make_json_safe(messages), 0
+        return {"messages": frozen, "metadata": self._make_json_safe(metadata)}, keep
 
     def _session_path(self, session_id):
         return os.path.join(self.session_dir, session_identity(session_id) + ".json")
 
-    def _save(self, path, payload, owner):
+    def _save(self, path, payload, owner, keep=None):
         self._payload_revision(payload)
         owned = self.owns_writer(owner)
         self.acquire_writer(owner)
         try:
-            current = self._version(path)
-            expected = self._versions.get(path, (0, None))
-            if current != expected:
-                raise SessionConflictError("Session changed since it was loaded. Reload the latest state before executing or saving; the existing checkpoint was preserved.")
-            payload["revision"] = current[0] + 1
-            self._write_json_atomic(path, payload)
-            self._versions[path] = self._version(path)
+            self._acknowledge(path, self._publish(path, payload, keep))
         except BaseException:
             if not owned:
                 self.release_writer(owner)
             raise
+
+    def _publish(self, path, payload, keep):
+        current = self._version(path)
+        expected = self._versions.get(path, (0, None))
+        if current != expected:
+            raise SessionConflictError("Session changed since it was loaded. Reload the latest state before executing or saving; the existing checkpoint was preserved.")
+        payload["revision"] = current[0] + 1
+        base = self._baseline
+        if keep is not None and base and base.path == path:
+            delta = base.prepare(payload, keep)
+            if delta:
+                head, next_base = delta
+                digest, _ = self._write_json_atomic(path, head)
+                if not base.entries:
+                    next_base = next_base.after_commit()
+                return (payload["revision"], digest), next_base.size, next_base
+        rotating = keep is not None and base is not None and base.path == path
+        if rotating:
+            from xuloom.core.storage import atomic_chunks
+            digest, size = atomic_chunks(path, journal.snapshot_chunks(payload))
+        else:
+            digest, size = self._write_json_atomic(path, payload)
+        next_base = None
+        if keep is not None:
+            if size >= journal.MIN_SNAPSHOT_BYTES:
+                messages = payload["messages"]
+                flags = base.flags(messages, keep) if rotating else bytes(map(journal._numeric, messages))
+                next_base = journal.Baseline(path, payload["revision"], digest, size, messages, [], numeric=flags)
+            # A full primary is self-contained. A failed cleanup is harmless.
+            if self._sizes.get(path, 0) >= journal.MIN_SNAPSHOT_BYTES:
+                with suppress(OSError):
+                    journal.snapshot_path(path).unlink(missing_ok=True)
+        return (payload["revision"], digest), size, next_base
+
+    def _acknowledge(self, path, published):
+        self._versions[path], self._sizes[path], base = published
+        if base or (self._baseline and self._baseline.path == path):
+            self._baseline = base
+
+    def _settle_publication(self):
+        # Synchronous callers (including steering and close) must never pass a
+        # submitted write. The worker depends only on files and detached data.
+        if self._pending_publication is None:
+            return
+        path, job = self._pending_publication
+        try:
+            self._acknowledge(path, job.result())
+            self.last_save_error = ""
+            self.last_save_ok = True
+        except Exception as error:
+            self.last_save_error = str(error)
+            self.last_save_ok = False
+        finally:
+            self.last_save_path = path
+            self._pending_publication = None
+
+    def large_session(self, session_id):
+        return self._sizes.get(self._session_path(session_id), 0) >= 256 * 1024
+
+    async def save_owned_checkpoint(self, session_id, messages, metadata):
+        """Publish a detached main-session snapshot while retaining the existing writer."""
+        path = self._session_path(session_id)
+        if not self.owns_writer(session_id):
+            raise SessionConflictError("Checkpoint requires the current session writer")
+        try:
+            self.acquire_writer(session_id)
+            payload, keep = self._freeze(path, messages, metadata)
+            self._payload_revision(payload)
+            job = _PUBLICATIONS.submit(self._publish, path, payload, keep)
+        except Exception as error:
+            self.last_save_path, self.last_save_ok, self.last_save_error = path, False, str(error)
+            return False
+        self._pending_publication = (path, job)
+        # Shield the actual publication even if the owner is cancelled repeatedly.
+        waiting = asyncio.wrap_future(job)
+        cancelled = False
+        try:
+            while not waiting.done():
+                try:
+                    await asyncio.shield(waiting)
+                except asyncio.CancelledError:
+                    cancelled = True
+                except Exception:
+                    break
+        finally:
+            if self._pending_publication and self._pending_publication[1] is job:
+                self._settle_publication()
+        failure = waiting.exception()
+        if cancelled:
+            raise asyncio.CancelledError
+        return failure is None
 
     def check_current(self, session_id):
         path = self._session_path(session_id)
@@ -115,6 +241,7 @@ class SessionManager:
         self._check_current_path(self.get_subagent_transcript_path(agent_id))
 
     def _check_current_path(self, path):
+        self._settle_publication()
         if self._version(path) != self._versions.get(path, (0, None)):
             raise SessionConflictError("Session changed since it was loaded. Reload before executing; the existing checkpoint was preserved.")
 
@@ -153,18 +280,29 @@ class SessionManager:
         return repr(value)
 
     def _write_json_atomic(self, path: str, payload: dict):
-        from xuloom.core.storage import atomic_json
-        atomic_json(path, payload)
+        from xuloom.core.storage import atomic_bytes
+        content = journal.encode(payload)
+        digest = hashlib.sha256(content).hexdigest()
+        try:
+            atomic_bytes(path, content)
+        except OSError as error:
+            # A publisher can report an error after replacing the destination.
+            # A failed or different read must never advance our write baseline.
+            try:
+                published = IOPath(path).read_bytes()
+            except OSError:
+                raise error from None
+            if published != content:
+                raise
+        return digest, len(content)
         
-    def save_session_state(self, session_id: str, messages: list, metadata: dict = None):
+    def save_session_state(self, session_id: str, messages: list, metadata: dict | None = None):
         path = ""
         try:
             path = self._session_path(session_id)
-            payload = {
-                "messages": self._make_json_safe(messages),
-                "metadata": self._make_json_safe(metadata or {}),
-            }
-            self._save(path, payload, session_id)
+            self._settle_publication()
+            payload, keep = self._freeze(path, messages, metadata or {})
+            self._save(path, payload, session_id, keep)
             self.last_save_ok = True
             self.last_save_error = ""
             self.last_save_path = path
@@ -178,17 +316,41 @@ class SessionManager:
     def save_session(self, session_id: str, messages: list):
         self.save_session_state(session_id, messages, metadata={})
             
-    def load_session_state(self, session_id: str) -> dict:
+    @classmethod
+    def read_snapshot(cls, path):
+        """Validate and detach once, before a desktop engine or writer exists."""
+        path = str(path)
+        payload, data, base = journal.read_state(path)
+        revision = cls._payload_revision(payload, legacy=True)
+        digest = hashlib.sha256(data).hexdigest()
+        size = len(data)
+        del data
+        if isinstance(payload, list):
+            payload = {"messages": payload}
+        messages = payload.get("messages", [])
+        if base is None and size >= journal.MIN_SNAPSHOT_BYTES:
+            base = journal.Baseline(path, revision, digest, size, messages, [])
+        state = {"messages": messages, "metadata": payload.get("metadata", {}), "_valid": True}
+        return _Snapshot(path, state, (revision, digest), base.size if base else size,
+                         base.detached() if base else None)
+
+    def accept_snapshot(self, session_id, snapshot):
         path = self._session_path(session_id)
+        if path != snapshot.path:
+            raise SessionConflictError("Snapshot belongs to another session")
+        self._versions[path] = snapshot.version
+        self._sizes[path] = snapshot.size
+        if snapshot.base or (self._baseline and self._baseline.path == path):
+            self._baseline = snapshot.base
+        return snapshot.state
+
+    def load_session_state(self, session_id: str) -> dict:
+        self._settle_publication()
         try:
-            data = IOPath(path).read_bytes()
+            snapshot = self.read_snapshot(self._session_path(session_id))
         except FileNotFoundError:
             return {"messages": [], "metadata": {}}
-        payload, version = self._decode(data)
-        self._versions[path] = version
-        if isinstance(payload, list):
-            return {"messages": payload, "metadata": {}, "_valid": True}
-        return {"messages": payload.get("messages", []), "metadata": payload.get("metadata", {}), "_valid": True}
+        return self.accept_snapshot(session_id, snapshot)
 
     def load_session(self, session_id: str) -> list:
         return self.load_session_state(session_id).get("messages", [])
@@ -274,9 +436,11 @@ class SessionManager:
             else:
                 if found:
                     IOPath(path).unlink()
+                journal.snapshot_path(path).unlink(missing_ok=True)
                 self._cleanup_subagents_for_session(session_id)
             self._cleanup_plan_files_for_session(session_id)
             self._versions.pop(path, None)
+            self._sizes.pop(path, None)
             return found
         finally:
             # Deletion retires this owner's in-memory history, even if later resource cleanup fails.

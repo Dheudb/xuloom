@@ -91,6 +91,7 @@ export type Attachment = { id: string; name: string; path: string; size: number;
 export type HistoryItem = { id?: string; role: "user" | "assistant"; text: string; trace?: TurnTrace; attachments?: Attachment[] };
 export type SavedSession = { id: string; title: string; updated: number };
 export type CatalogSession = SavedSession & {
+  sideParent?: string;
   remote?: RemoteLocation;
   scope?: "project" | "standalone";
   permissionMode: PermissionMode;
@@ -123,6 +124,7 @@ export type SessionCatalog = {
 };
 export type InitialSession = {
   sideChat?: { parentSessionId: string };
+  sideContext?: { syncedAt: number; count: number; truncated: boolean };
   steering?: boolean;
   pendingInputs?: { id: string; text: string }[];
   controlledExecution?: boolean;

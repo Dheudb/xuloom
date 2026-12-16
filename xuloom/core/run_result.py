@@ -8,8 +8,13 @@ class PersistenceError(OSError):
 
 def checkpoint_for_continuation(engine):
     """A failed write must stop the next request, even when storage returns False."""
-    if not engine.persist_session_state():
-        raise PersistenceError("Could not save the current task. Check storage and inspect existing results before resuming.")
+    detail = "Could not save the current task. Check storage and inspect existing results before resuming."
+    try:
+        saved = engine.persist_session_state()
+    except OSError as error:
+        raise PersistenceError(detail) from error
+    if not saved:
+        raise PersistenceError(detail)
 
 
 def failure_help(reason, diagnostic=None):
@@ -56,6 +61,22 @@ class RunResult:
 
     @property
     def status(self):
+        return {
+            "input_required": "waiting_input",
+            "approval_required": "waiting_approval",
+            "session_busy": "busy",
+            "turn_limit": "budget_exhausted",
+            "cost_limit": "budget_exhausted",
+            "budget_exhausted": "budget_exhausted",
+            "blocked": "blocked",
+            "plan_incomplete": "blocked",
+            "workflow_incomplete": "blocked",
+            "stop_hook_blocked": "blocked",
+        }.get(self.reason, self.legacy_status)
+
+    @property
+    def legacy_status(self):
+        """Three terminal states used by existing worker registries."""
         if self.reason == "completed" and self.persisted:
             return "completed"
         if self.reason == "cancelled":
@@ -67,24 +88,42 @@ class RunResult:
         return self.reason == "completed" and self.persisted
 
     def to_dict(self):
-        return {**{key: value for key, value in asdict(self).items() if key != "diagnostic" or value is not None}, "status": self.status, "ok": self.ok}
+        return {**{key: value for key, value in asdict(self).items() if key != "diagnostic" or value is not None}, "status": self.status, "legacy_status": self.legacy_status, "ok": self.ok}
 
     def __str__(self):
         return self.text
 
 
-def finish_run(engine, text, reason, *, diagnostic=None):
+def _stage_result(engine, text, reason, diagnostic=None):
     from xuloom.core.tool_execution import tool_identity
     user_message_id, _ = tool_identity(engine, "", {})
     owner = engine.tool_context.get("delegation", {}).get("owner_session_id")
     result = RunResult(str(text), reason, persisted=True, execution_reason=reason,
         session_id=owner or engine.session_id, agent_id=engine.agent_id or "", user_message_id=user_message_id, diagnostic=diagnostic)
     engine.last_run_result = result.to_dict()
-    try:
-        saved = engine.persist_session_state()
-    except Exception:
-        saved = False
+    return result
+
+
+def _settle_result(engine, result, saved):
     if not saved:
         result = replace(result, reason="persistence_error", persisted=False)
         engine.last_run_result = result.to_dict()
     return result
+
+
+def finish_run(engine, text, reason, *, diagnostic=None):
+    result = _stage_result(engine, text, reason, diagnostic)
+    try:
+        saved = engine.persist_session_state()
+    except Exception:
+        saved = False
+    return _settle_result(engine, result, saved)
+
+
+async def finish_completed(engine, text):
+    result = _stage_result(engine, text, "completed")
+    try:
+        saved = await engine._persist_checkpoint()
+    except Exception:
+        saved = False
+    return _settle_result(engine, result, saved)

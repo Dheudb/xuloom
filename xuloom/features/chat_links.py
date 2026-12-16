@@ -49,6 +49,9 @@ def _read(path, root):
             if probe.is_symlink() or getattr(probe, "is_junction", lambda: False)():
                 raise ValueError("linked history")
             probe = probe.parent
+        if path.parent.name == "sessions" and path.suffix == ".json":
+            from xuloom.core.session_journal import read_checkpoint
+            return read_checkpoint(path)
         return json.loads(path.read_bytes())
     except FileNotFoundError:
         return None

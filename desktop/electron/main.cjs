@@ -72,7 +72,7 @@ const engineMethods = new Set([
   "schedule.list", "schedule.add", "schedule.control",
   "prompt",
   "prompt.resume",
-  "prompt.append", "prompt.withdraw",
+  "prompt.append", "prompt.withdraw", "prompt.takeover",
   "respond",
   "stop",
   "changes",
@@ -188,7 +188,7 @@ function send(id, payload) {
   if (source && payload.type === "stop_state") {
     source.stopping = payload.status !== "completed"; source.busy = source.stopping;
   }
-  if (source && ["managed_turn_started", "operation_started"].includes(payload.type)) source.busy = true;
+  if (source && ["managed_turn_started", "operation_started", "turn_resumed"].includes(payload.type)) source.busy = true;
   if (source && ["turn_finished", "operation_finished"].includes(payload.type)) source.busy = !!source.stopping;
   if (source && payload.type === "subagent_status") source.workers.set(payload.agent.agent_id, payload.agent.status);
   if (source && payload.type === "command_status") {
@@ -259,7 +259,7 @@ function saveWorkspace() {
 }
 function latestSavedSession(project, scope = "project") {
   try {
-    return catalog.list(project).filter((row) => row.scope === scope && !row.archived && !row.error)
+    return catalog.list(project).filter((row) => row.scope === scope && !row.sideParent && !row.archived && !row.error)
       .sort((a, b) => b.updated - a.updated)[0]?.sessionId;
   } catch {
     return undefined;
@@ -412,7 +412,7 @@ async function selectRow(row) {
 async function fallback(project, excluded = [], scope = "project") {
   const snapshot = catalog.snapshot();
   const eligible = [...snapshot.standalone, ...snapshot.projects.filter((entry) => entry.open && !entry.archived)
-    .flatMap((entry) => entry.sessions)].filter((row) => !row.archived && !row.error && !excluded.includes(row.id));
+    .flatMap((entry) => entry.sessions)].filter((row) => !row.archived && !row.sideParent && !row.error && !excluded.includes(row.id));
   const next = eligible.filter((row) => row.scope === scope && projectKey(row.project) === projectKey(project))
     .sort((a, b) => b.updated - a.updated)[0] || eligible.sort((a, b) => b.updated - a.updated)[0];
   if (next) return selectRow(next);
@@ -454,6 +454,18 @@ async function invoke(method, params) {
   if (maintained.handled) return maintained.value;
   if (method === "app.ready") { uiReady = true; deliverLinks(); return true; }
   if (method === "app.notify") return notifyFinished(params.session, params.body);
+  if (method === "session.side.sync") {
+    const parent = sessions.get(params.parent), child = sessions.get(params.session);
+    if (!parent || !child || parent === child || parent.project !== child.project ||
+        parent.remote?.key !== child.remote?.key || parent.transport.closed || child.transport.closed ||
+        parent.disconnected || child.disconnected || parent.moving || child.moving || child.busy)
+      throw new Error("请先打开对应的主对话并等待侧聊停止");
+    // Only trusted host transports can supply progress. Python resolves the saved prefix on the execution host.
+    const live = await parent.transport.request("sessions.side.progress", {});
+    if (live.parentSessionId !== parent.resumeId || sessions.get(params.parent) !== parent ||
+        sessions.get(params.session) !== child) throw new Error("会话已切换，请重试");
+    return child.transport.request("sessions.side.sync", live);
+  }
   const routed = await remote.handle(method, params);
   if (routed.handled) return routed.value;
   if (method === "chat.copy") {
@@ -653,7 +665,7 @@ async function invoke(method, params) {
     if (scope !== "standalone" && catalog.snapshot().projects.some((entry) => projectKey(entry.path) === projectKey(source.project) && entry.archived))
       throw new Error("请先在设置的已归档会话页面恢复项目");
     if (params.resumeId) return selectRow(catalog.find(sessionKey(source.project, params.resumeId)));
-    const empty = method !== "session.new" && scope !== "standalone" && catalog.list(source.project).find((row) => row.scope === scope && !row.archived && !row.error && !row.draft && !row.draftAttachments.length &&
+    const empty = method !== "session.new" && scope !== "standalone" && catalog.list(source.project).find((row) => row.scope === scope && !row.sideParent && !row.archived && !row.error && !row.draft && !row.draftAttachments.length &&
       !row.title && !running(sessions.get(row.id) || { busy: false, workers: new Map() }) &&
       JSON.parse(fs.readFileSync(catalog.file(row.project, row.sessionId), "utf8")).messages?.length === 0);
     return selectRow(empty || (scope === "standalone" ? catalog.createStandalone(source.project) : catalog.create(source.project)));

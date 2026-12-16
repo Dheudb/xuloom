@@ -50,6 +50,7 @@ xuloom scaling start --node local --node lab-node --goal "共同探索目标" --
 # 最多 4 轮，测试命令通过才算完成
 xuloom scaling start --node local --goal "修复并验证解析器" --accept-high-usage --max-rounds 4 --accept-command "python -m pytest -q" --accept-cwd C:\work\parser --json
 xuloom scaling list --json
+xuloom scaling list --offset 1000 --limit 100 --json
 xuloom scaling status RUN_ID --json
 xuloom scaling watch RUN_ID --json
 xuloom scaling tasks RUN_ID --offset 0 --json
@@ -69,6 +70,8 @@ xuloom scaling retry RUN_ID --task TASK_ID --confirm-side-effects --json
 ```
 
 `--request-id` 是创建意图的稳定身份：同一请求丢失回执后重复提交只返回原运行；更换目标却复用身份会拒绝。它不是模型或 API Key。CLI `watch` 只是观察，Ctrl+C 结束观察不会取消后台运行。JSON 的 `scaling.status` 才是蜂群状态；命令退出成功仅表示控制请求成功。
+
+列表优先显示最近更新的运行，更新时间相同时按 ID 降序排列。默认返回前 1,000 条，`--offset` 从 0 开始，`--limit` 范围为 1 到 1,000。分页时若有运行更新，位置可能改变。后台调度单独按稳定 ID 分批轮转，超过 1,000 个活跃运行时仍会继续检查后面的记录。
 
 ## 执行与存储
 

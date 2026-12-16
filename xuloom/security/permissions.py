@@ -178,6 +178,9 @@ class PermissionManager:
 
         forced_prompt_reasons = (["An interrupted operation has uncertain effects. Inspect existing state before approving a new mutation."]
             if (context or {}).get("recovery_uncertain") and not is_read_only else [])
+        side_write = (context or {}).get("side_chat") and not is_read_only
+        if side_write:
+            forced_prompt_reasons.append("侧聊修改工作区需要单次确认。")
 
         try:
             config = self._load_config()
@@ -272,7 +275,7 @@ class PermissionManager:
             await self._clear_pending_request()
 
         normalized = str(raw_decision or "").strip().lower()
-        if normalized in {"allow", "y", "yes"}:
+        if normalized in {"allow", "y", "yes"} or (side_write and normalized in {"always", "a"}):
             return self._finalize_permission_decision(tool_name, PermissionDecision(
                 "allow",
                 "Approved for this call.",

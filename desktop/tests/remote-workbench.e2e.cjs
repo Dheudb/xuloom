@@ -133,7 +133,9 @@ let app, page, clipboardBefore;
  }
  assert(seen,'The remote server must receive the original request before transport loss');
  service.stdin.write(JSON.stringify({action:'disconnect'})+'\n');
- await page.getByText(/SSH connection ended/).last().waitFor();
+ const disconnected = page.getByRole('alert').filter({hasText:'会话引擎已断开'});
+ await disconnected.getByRole('button',{name:'重新连接',exact:true}).waitFor();
+ assert((await disconnected.innerText()).includes('不会自动重放任务'));
  await idle();service.stdin.write(JSON.stringify({action:'release'})+'\n');
  await page.locator(`.session-item[data-session-id="${first}"] .session-select`).click();
  await page.waitForFunction(()=>!document.querySelector('.new-task')?.disabled);

@@ -3,6 +3,7 @@ import copy
 import json
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -32,6 +33,7 @@ class Store:
     def __init__(self, path=None):
         self.path = Path(path or data_directory() / "scaling" / "index.sqlite3")
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._reader = threading.local()
         with self.connection() as db:
             try:
                 db.execute("SELECT json('{}')").fetchone()
@@ -44,6 +46,7 @@ class Store:
                     status TEXT NOT NULL, updated REAL NOT NULL, data TEXT NOT NULL,
                     PRIMARY KEY(kind,id));
                 CREATE INDEX IF NOT EXISTS record_parent ON records(kind,parent,status,updated);
+                CREATE INDEX IF NOT EXISTS record_recent ON records(kind,updated DESC,id DESC);
                 CREATE TABLE IF NOT EXISTS events (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, parent TEXT NOT NULL,
                     id TEXT NOT NULL UNIQUE, at REAL NOT NULL, data TEXT NOT NULL);
@@ -51,7 +54,23 @@ class Store:
             """)
 
     @contextmanager
+    def read_snapshot(self):
+        """A synchronous page and all its projections share one worker-local read transaction."""
+        with self.connection() as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            self._reader.db = db
+            try:
+                yield
+            finally:
+                del self._reader.db
+
+    @contextmanager
     def connection(self):
+        reader = getattr(self._reader, "db", None)
+        if reader is not None:
+            yield reader
+            return
         db = sqlite3.connect(str(self.path), timeout=20)
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA busy_timeout=20000")
@@ -104,7 +123,7 @@ class Store:
         if isinstance(value.get("receipt"), dict): value["receipt"].pop("text", None)
         return value
 
-    def list(self, kind, parent=None, statuses=None, offset=0, limit=100, brief=False):
+    def list(self, kind, parent=None, statuses=None, offset=0, limit=100, brief=False, *, newest_first=False):
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 1000:
             raise ValueError("Invalid Scaling page")
         data = "json_remove(data,'$.text','$.report','$.receipt.text')" if brief and self.json_projection else "data"
@@ -115,7 +134,8 @@ class Store:
             if not statuses:
                 return []
             sql += " AND status IN (" + ",".join("?" for _ in statuses) + ")"; args.extend(statuses)
-        sql += " ORDER BY updated,id LIMIT ? OFFSET ?"; args.extend([limit, offset])
+        sql += " ORDER BY updated DESC,id DESC" if newest_first else " ORDER BY updated,id"
+        sql += " LIMIT ? OFFSET ?"; args.extend([limit, offset])
         with self.connection() as db:
             return [self.brief(json.loads(row[0])) if brief else json.loads(row[0]) for row in db.execute(sql, args)]
 
@@ -123,9 +143,9 @@ class Store:
         with self.connection() as db:
             return dict(db.execute("SELECT status,COUNT(*) FROM records WHERE kind=? AND parent=? GROUP BY status", (kind, parent)))
 
-    def walk(self, kind, parent=None, statuses=None, brief=False):
+    def walk(self, kind, parent=None, statuses=None, brief=False, *, after=""):
         """Keyset pages are stable while status/progress timestamps change."""
-        cursor = ""
+        cursor = after
         while True:
             data = "json_remove(data,'$.text','$.report','$.receipt.text')" if brief and self.json_projection else "data"
             sql, args = "SELECT id," + data + " FROM records WHERE kind=? AND id>?", [kind, cursor]

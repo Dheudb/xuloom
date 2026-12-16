@@ -27,7 +27,9 @@ returned as-is; other results are sent to the model as JSON.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
+import threading
 import json
 import re
 import typing
@@ -75,6 +77,40 @@ def _parse_docstring(doc: str) -> Tuple[str, Dict[str, str]]:
     return " ".join(summary).strip(), described
 
 
+class _FunctionTool(BaseAgenticTool):
+    """Pass the original validated Python objects to a typed function."""
+
+    def _execution_fields(self, validated):
+        return dict(validated)
+
+
+async def _run_sync(context, fn, kwargs):
+    jobs = context.get("sync_tool_jobs")
+    if jobs is None:
+        return await asyncio.to_thread(fn, **kwargs)
+
+    cancelled = threading.Event()
+
+    def invoke():
+        if not cancelled.is_set():
+            return fn(**kwargs)
+
+    def settled(job):
+        # Keep the runtime (including its writer lease) alive until the thread exits.
+        context["sync_tool_jobs"].pop(job, None)
+        if not job.cancelled():
+            job.exception()  # A cancelled caller cannot consume a late worker exception.
+
+    job = asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, invoke)
+    jobs[job] = context.get("agent_id")
+    job.add_done_callback(settled)
+    try:
+        return await asyncio.shield(job)
+    except asyncio.CancelledError:
+        cancelled.set()  # Skip work that is still queued in the executor.
+        raise
+
+
 def function_tool(fn: Callable, *, name: Optional[str] = None, description: Optional[str] = None,
                   read_only: bool = False, risk_level: Optional[str] = None,
                   workspace_paths: Optional[Dict[str, bool]] = None) -> Type[BaseAgenticTool]:
@@ -112,7 +148,7 @@ def function_tool(fn: Callable, *, name: Optional[str] = None, description: Opti
     async def execute(self, **kwargs):
         if wants_context:
             kwargs["context"] = self.context
-        result = await fn(**kwargs) if is_async else await asyncio.to_thread(fn, **kwargs)
+        result = await fn(**kwargs) if is_async else await _run_sync(self.context, fn, kwargs)
         if isinstance(result, str):
             return result
         return "" if result is None else json.dumps(result, ensure_ascii=False, default=str)
@@ -130,7 +166,7 @@ def function_tool(fn: Callable, *, name: Optional[str] = None, description: Opti
         "__module__": getattr(fn, "__module__", __name__),
         "__qualname__": f"{class_name}Tool",
     }
-    return type(f"{class_name}Tool", (BaseAgenticTool,), attributes)
+    return type(f"{class_name}Tool", (_FunctionTool,), attributes)
 
 
 def tool(fn: Optional[Callable] = None, *, name: Optional[str] = None, description: Optional[str] = None,

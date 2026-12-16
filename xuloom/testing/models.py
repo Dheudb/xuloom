@@ -145,6 +145,8 @@ class ReplayModel(ScriptedModel):
     own sequence (through the engine), so they never consume a model turn's response.
     """
 
+    offline_replay = True
+
     def __init__(self, cassette: Union[str, os.PathLike, Iterable[dict]], *, name: Optional[str] = None):
         records = load_cassette(cassette) if isinstance(cassette, (str, os.PathLike)) else list(cassette)
         self.records = records

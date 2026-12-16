@@ -93,7 +93,7 @@ function remoteWorkspaces(context) {
       if (!groups.has(path)) groups.set(path, { path, name: meta.name || row.binding.name || row.binding.id, open: meta.open !== false,
         collapsed: !!meta.collapsed, pinned: !!meta.pinned, archived: !!meta.archived, remote, sessions: [] });
       groups.get(path).sessions.push({ id: row.id, project: row.project, sessionId: row.sessionId, title: titleOf(row),
-        created: row.created || 0, updated: row.updated || 0, pinned: !!row.pinned, archived: !!row.archived, scope: "project", remote });
+        ...(row.sideParent ? { sideParent: row.sideParent } : {}), created: row.created || 0, updated: row.updated || 0, pinned: !!row.pinned, archived: !!row.archived, scope: "project", remote });
     }
     return [...groups.values()];
   }
@@ -101,6 +101,7 @@ function remoteWorkspaces(context) {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) throw new Error("远端返回了无效的会话 ID");
     const id = `ssh:${keyOf(profile)}:${sessionId}`, old = rows().find(row => row.id === id);
     return writeRow({ ...old, id, binding: profile, machine, sessionId, project: initial.project, scope: "project",
+      ...(initial.sideChat?.parentSessionId ? { sideParent: initial.sideChat.parentSessionId } : {}),
       title: (old && titleOf(old)) || title || initial.history.find(row => row.role === "user")?.text?.split("\n")[0]?.slice(0, 80) || "",
       created: old?.created || Date.now(), updated: old?.updated || Date.now(), permissionMode: old?.permissionMode || "ask",
       draft: old?.draft || "", draftEditId: old?.draftEditId || "", draftAttachments: old?.draftAttachments || [], pinned: !!old?.pinned, archived: !!old?.archived });
@@ -188,7 +189,7 @@ function remoteWorkspaces(context) {
     if (isRow && ids.some(id => !remoteId(id))) throw new Error("请分别管理本机和远端的会话");
     if (method === "session.select" && isRow) return { handled: true, value: await openRow(find(params.id)) };
     if (["session.new", "project.open"].includes(method) && isPath) {
-      const row = method === "project.open" ? rows().filter(row => `ssh:${keyOf(row.binding)}` === params.path && !row.archived).sort((a, b) => b.updated - a.updated)[0] || group(params.path) : group(params.path);
+      const row = method === "project.open" ? rows().filter(row => `ssh:${keyOf(row.binding)}` === params.path && !row.archived && !row.sideParent).sort((a, b) => b.updated - a.updated)[0] || group(params.path) : group(params.path);
       return { handled: true, value: await openRow(row, { newChat: method === "session.new" }) };
     }
     if (method === "session.update" && isRow) {

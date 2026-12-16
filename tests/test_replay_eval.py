@@ -116,6 +116,48 @@ class StrictVcrTests(unittest.TestCase):
 
 
 class EvalTests(Isolated):
+    async def test_default_checks_require_success(self):
+        cases = [EvalCase("success", "answer"), EvalCase.from_dict({"prompt": "no reply", "checks": []}),
+                 EvalCase("expected", "no reply", checks=[{"type": "reason", "equals": "api_error"}])]
+        with ScriptedModel([model_response(text="ok")]) as model:
+            report = await run_eval(cases, model.config(self.base))
+        self.assertEqual([case.reason for case in report.cases], ["completed", "api_error", "api_error"])
+        self.assertEqual([case.passed for case in report.cases], [True, False, True])
+        self.assertFalse(report.ok)
+        self.assertEqual(report.cases[1].checks[0]["type"], "ok")
+
+    async def test_continuation_tools_count_only_when_attempted(self):
+        for edition in ("core", "full"):
+            with self.subTest(edition=edition):
+                nodes = [
+                    {"id": "read", "tool": "file_read_tool", "arguments": {"file_path": "x.txt"},
+                     "when": [{"step": "root", "path": ["ok"], "equals": True}]},
+                    {"id": "skipped", "tool": "glob_tool", "arguments": {"pattern": "*.txt"},
+                     "when": [{"step": "root", "path": ["ok"], "equals": False}]},
+                ]
+                write = ToolCall("w", "file_write_tool", {"file_path": "x.txt", "content": "verified",
+                                                          "__xuloom_continuation": {"nodes": nodes}})
+                case = EvalCase("native", "write and read back", checks=[
+                    {"type": "ok"}, {"type": "tool_called", "name": "file_read_tool"},
+                    {"type": "tool_succeeded", "name": "file_read_tool"},
+                    {"type": "tool_not_called", "name": "glob_tool"}])
+                with ScriptedModel([model_response(tool_calls=[write]), model_response(text="done")]) as model:
+                    report = await run_eval([case], model.config(self.base, edition=edition))
+                self.assertEqual(len(model.requests), 2)
+                self.assertIn("verified", model.requests[-1].messages[-1]["content"][0]["content"])
+                self.assertTrue(report.ok, report.to_dict())
+                self.assertEqual(report.cases[0].tools, ["file_read_tool", "file_write_tool"])
+
+    async def test_failed_tool_attempt_is_not_success(self):
+        case = EvalCase.from_dict({"prompt": "read", "checks": [
+            {"type": "tool_called", "name": "file_read_tool"},
+            {"type": "tool_succeeded", "name": "file_read_tool"}]})
+        with ScriptedModel([model_response(tool_calls=[ToolCall("r", "file_read_tool", {"file_path": "missing.txt"})]),
+                            model_response(text="done")]) as model:
+            report = await run_eval([case], model.config(self.base))
+        self.assertEqual([check["passed"] for check in report.cases[0].checks], [True, False])
+        self.assertFalse(report.ok)
+
     async def test_cases_pass_and_fail_on_their_checks(self):
         model = ScriptedModel([
             model_response(tool_calls=[ToolCall("c1", "file_write_tool", {"file_path": "hello.txt", "content": "hi there"})]),

@@ -200,6 +200,7 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
     def _share_runtime_managers(self, sub_engine):
         shared_manager_fields = [
             "session_manager",
+            "sync_tool_jobs",
             "lsp_manager",
             "sandbox_manager",
             "browser_manager",
@@ -448,21 +449,21 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
                 raise TypeError("Engine returned no structured execution receipt")
             receipt = res.to_dict()
             if res.ok and not res.text.strip():
-                receipt.update(status="crashed", ok=False, reason="empty_result")
+                receipt.update(status="crashed", legacy_status="crashed", ok=False, reason="empty_result")
             if session_manager:
                 saved = session_manager.save_subagent_transcript(child_agent_id, {
                     "agent_id": child_agent_id, "parent_agent_id": parent_agent_id,
                     "agent_depth": parent_depth + 1, "agent_role": effective_role,
                     "session_id": self.context.get("session_id"),
                     "task": task, "allowed_tools": allowed_tools, "inherit_context": inherit_context,
-                    "status": receipt["status"], "transcript_path": transcript_path,
+                    "status": receipt["legacy_status"], "transcript_path": transcript_path,
                     "messages": sub_engine.messages, "metadata": sub_engine._build_session_metadata(),
                     "result": res.text, "receipt": receipt,
                 })
                 if not saved:
-                    receipt.update(status="crashed", ok=False, persisted=False, reason="persistence_error")
+                    receipt.update(status="crashed", legacy_status="crashed", ok=False, persisted=False, reason="persistence_error")
             payload = {"task": task, "agent_id": child_agent_id, "agent_role": effective_role,
-                       "status": receipt["status"], "phase": receipt["status"], "result": res.text, "receipt": receipt,
+                       "status": receipt["legacy_status"], "phase": receipt["legacy_status"], "result": res.text, "receipt": receipt,
                        "external_recovery": recovery_status(sub_engine.tool_context.get("external_agent")) if not receipt["ok"] else None}
             await self._write_subagent_registry_record({**registry_record, **payload, "finished_at": int(time.time() * 1000)})
             completed = receipt["ok"]

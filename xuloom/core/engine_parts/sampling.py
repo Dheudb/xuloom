@@ -146,6 +146,7 @@ class ModelSamplingMixin(EngineState):
             kwargs["event_callback"] = commentary
         if self.tool_context.get("external_backend"):
             from xuloom.agents.external.runtime import sample
+            self.model_request_attempts += 1
             return await sample(self, **kwargs)
         from xuloom.core.output_limits import model_reservation
         from xuloom.context.compaction import output_limit, policy
@@ -156,6 +157,8 @@ class ModelSamplingMixin(EngineState):
                 kwargs["max_tokens"] = grant["maximum"]
                 from xuloom.core.model_specs import official
                 adapter = self._model_adapter()
+                # One logical request, including failures. Transport retries stay inside it.
+                self.model_request_attempts += 1
                 if adapter is not None and not adapter.native:
                     response, entries, fallback = await self._receive_adapter_response(adapter, **kwargs)
                 elif policy(self)["backend"] == "openai-responses" or official(self.model_provider, kwargs['model_name'], self.api_base_url):

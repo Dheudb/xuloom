@@ -1,5 +1,5 @@
 import { sessionTitle, t, tServer, tx } from "./i18n";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useDialogFocus } from "./useDialogFocus";
 import { Archive, ChevronDown, ChevronRight, Copy, Folder, FolderOpen,
@@ -8,7 +8,7 @@ import { Archive, ChevronDown, ChevronRight, Copy, Folder, FolderOpen,
 import type { CatalogProject, CatalogSession, SessionCatalog, SessionView } from "./types";
 
 type Menu = { kind: "session"; row: CatalogSession } | { kind: "project"; row: CatalogProject };
-export default function SessionSidebar({ catalog, activeId, live, opening, action, openProject, onError }: {
+export default function SessionSidebar({ catalog: source, activeId, live, opening, action, openProject, onError }: {
   catalog: SessionCatalog;
   activeId: string;
   live: SessionView[];
@@ -17,6 +17,12 @@ export default function SessionSidebar({ catalog, activeId, live, opening, actio
   openProject: (path?: string) => Promise<void>;
   onError: (error: unknown) => void;
 }) {
+  // Keep the full catalog available for drafts, recovery and project cleanup.
+  const catalog = useMemo(() => {
+    const main = (row: CatalogSession) => !row.sideParent;
+    return { ...source, standalone: source.standalone?.filter(main),
+      projects: source.projects.map(project => ({ ...project, sessions: project.sessions.filter(main) })) };
+  }, [source]);
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<Menu | null>(null);
   const [armed, setArmed] = useState("");

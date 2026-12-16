@@ -67,7 +67,8 @@ class SessionCatalog {
           const target = this.file(project, sessionId);
           const stat = fs.statSync(target);
           const raw = JSON.parse(fs.readFileSync(target, "utf8"));
-          const messages = Array.isArray(raw) ? raw : raw.messages || [];
+          const journal = raw.messages?.format === "xuloom-journal-v1" ? raw.messages : null;
+          const messages = Array.isArray(raw) ? raw : journal ? [] : raw.messages || [];
           const first = messages.find((message) => message.role === "user" && !message._is_meta &&
             !["team", "subagent"].includes(message._origin));
           const text = typeof first?._display_text === "string" ? first._display_text : typeof first?.content === "string" ? first.content :
@@ -75,10 +76,10 @@ class SessionCatalog {
           const item = meta[sessionId] || {};
           return [{ id: sessionKey(project, sessionId), sessionId, project,
             scope: item.scope === "standalone" ? "standalone" : "project",
-            sideParent: item.sideParent,
+            sideParent: item.sideParent || raw.metadata?.side_chat?.parentSessionId,
             // No stored title and no first message: untitled. The renderer shows the default name in the
             // interface language; a stored title is always the user's (or derived) and shown as written.
-            title: item.title || text.split("\n")[0].slice(0, 80) || "",
+            title: item.title || journal?.title || text.split("\n")[0].slice(0, 80) || "",
             updated: stat.mtimeMs, created: item.created || stat.birthtimeMs || stat.mtimeMs,
             pinned: !!item.pinned, archived: !!item.archived, draft: item.draft || "", draftEditId: item.draftEditId || "", draftAttachments: item.draftAttachments || [], permissionMode: item.permissionMode === "full" ? "full" : "ask" }];
         } catch (error) {

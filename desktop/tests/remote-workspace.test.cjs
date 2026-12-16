@@ -182,6 +182,7 @@ test('SSH side chat uses a new remote session without changing the active runnin
  assert.notEqual(side.id,parent.id);assert.equal(f.active(),parent.id);
  assert.equal(f.sessions.get(parent.id).busy,true);assert.deepEqual(f.disposed,[]);
  assert.equal(side.savedDraft,'> selected');
+ assert.equal(f.work.projects()[0].sessions.find(row=>row.id===side.id).sideParent, f.sessions.get(parent.id).resumeId);
  assert(f.calls.some(call=>call.method==='sessions.side'));
  assert(!f.calls.some(call=>['stop','prompt','storage.mutate'].includes(call.method)));
 });

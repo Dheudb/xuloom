@@ -64,9 +64,12 @@ class SequenceReplayTests(Fixture):
         rows = load_cassette(cassette)
         self.assertEqual([row.get("purpose") for row in rows if "purpose" in row], ["compaction"])
         with ReplayModel(cassette) as replay:
-            async with QueryEngine(replay.config(self.base)) as engine:
+            async with QueryEngine(replay.config(self.base, max_cost_usd=0.000001)) as engine:
                 replayed = await self.scenario(engine)
                 summary = json.dumps(engine.messages, ensure_ascii=False)
+                self.assertEqual(engine.cost_meter.task_usd, 0)
+                self.assertEqual(engine.session_cost["unpriced_requests"], 0)
+                self.assertEqual(engine.auxiliary_usage["compaction"]["calls"], 1)
         self.assertEqual(replayed, recorded)
         self.assertEqual(replayed[-1], "final answer")
         self.assertIn("SUMMARY: six questions were answered.", summary)

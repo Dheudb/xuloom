@@ -6,6 +6,7 @@ and summarize evidence. Every actual model turn uses the existing harness.
 import asyncio
 import copy
 import json
+from itertools import islice
 import math
 from pathlib import Path
 import secrets
@@ -105,6 +106,7 @@ class Controller:
         self.clients, self.busy, self.jobs = {}, set(), {}
         self.create_lock = asyncio.Lock()
         self.advance_cursors = {}
+        self.run_cursor = ""
         self.registered = set()
         self.acceptance_stops = {}
         self.loop_task = None
@@ -159,6 +161,12 @@ class Controller:
         value["groups"] = [{k: row.get(k) for k in ("id", "label", "status", "round")} for row in self.store.walk("group", run["id"], brief=True)]
         return value
 
+    def _list_runs(self, offset, limit):
+        # A run and its counts, groups and budget must describe the same instant.
+        with self.store.read_snapshot():
+            rows = self.store.list("run", offset=offset, limit=limit, brief=True, newest_first=True)
+            return [self.view(row) for row in rows]
+
     async def dispatch(self, method, params):
         if method == "create":
             async with self.create_lock:
@@ -178,7 +186,7 @@ class Controller:
                 raise ValueError("Update execution host Xuloom to v0.1.30 or a compatible grouped-worker runtime")
             return checked
         if method == "list":
-            return [self.view(row) for row in reversed(self.store.list("run", limit=1000, brief=True))]
+            return await asyncio.to_thread(self._list_runs, params.get("offset", 0), params.get("limit", 1000))
         if method == "create":
             if params.get("accept_high_usage") is not True:
                 raise ValueError("Explicitly acknowledge Scaling's high model/API usage")
@@ -421,7 +429,13 @@ class Controller:
             await asyncio.sleep(.5)
 
     def schedule(self):
-        candidates = {r["id"]:r for r in self.store.list("run", statuses=["running", "paused", "cancelling"], limit=1000)}
+        # Updated timestamps move on every tick. Advance by stable ID instead.
+        active = ["running", "paused", "cancelling"]
+        page = list(islice(self.store.walk("run", statuses=active, after=self.run_cursor), 1001))
+        if not page and self.run_cursor:
+            page = list(islice(self.store.walk("run", statuses=active), 1001))
+        self.run_cursor = page[999]["id"] if len(page) > 1000 else ""
+        candidates = {r["id"]: r for r in page[:1000]}
         for message in self.store.walk("message", statuses=["queued","responding","applying"], brief=True):
             candidates.setdefault(message["run_id"], self.store.get("run",message["run_id"]))
         for run in self.store.walk("run", statuses=["blocked"], brief=True):

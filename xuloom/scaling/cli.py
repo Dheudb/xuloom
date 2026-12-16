@@ -37,6 +37,7 @@ def add_parser(sub):
     p.add_argument("--question", help="Pending question ID")
     p.add_argument("--choice", choices=("allow", "deny"), help="Permission response; never imply approval from a timeout")
     p.add_argument("--offset", type=int, default=0)
+    p.add_argument("--limit", type=int, default=1000, help="Runs per list page (1–1000)")
     p.add_argument("--cursor", type=int, default=0)
     p.add_argument("--kind", choices=("claim","note","artifact"), help="Shared record kind")
     p.add_argument("--query", default="", help="Search shared records")
@@ -75,7 +76,7 @@ async def dispatch(args, emit):
             raise ValueError("--accept-cwd and --accept-timeout require --accept-command")
         if args.request_id: params["request_id"] = args.request_id
         value = await invoke("create", params)
-    elif action == "list": value = await invoke("list")
+    elif action == "list": value = await invoke("list", {"offset": args.offset, "limit": args.limit})
     elif action == "watch":
         if not args.id: raise ValueError("Supply a run ID")
         while True:

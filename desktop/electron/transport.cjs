@@ -89,19 +89,18 @@ class EngineTransport {
     });
   }
   close() {
-    return this.closePromise ||= this.dispose();
-  }
-  async dispose() {
-    if (this.closed) return this.exited;
-    this.closing = true;
-    try {
-      await this.request("shutdown");
-    } catch (error) {
+    return this.closePromise ||= this.dispose().catch((error) => {
       this.closeError = error;
       this.closing = false;
       this.closePromise = undefined;
       throw error;
-    }
+    });
+  }
+  async dispose() {
+    if (this.closed) return this.exited;
+    this.closing = true;
+    const reply = await this.request("shutdown");
+    if (reply?.closed !== true) throw new Error("引擎未确认关闭，请重试");
     this.closeError = undefined;
     this.child.stdin.end();
     const timeout = setTimeout(() => {

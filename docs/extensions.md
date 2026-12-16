@@ -22,6 +22,8 @@
 
 最简单的工具是带类型注解的函数加 `@tool`（`from xuloom import tool`）：参数结构来自类型注解（支持 `Literal`、`list[str]`、`Annotated[int, Field(ge=1)]` 等），说明来自文档字符串第一段，参数说明来自 `Args:` 段；名为 `context` 的参数接收工具上下文而不暴露给模型；同步函数在线程中运行，非字符串结果以 JSON 交给模型。可选参数 `name`、`description`、`read_only`、`risk_level`、`workspace_paths`。`@tool` 返回 `BaseAgenticTool` 子类，`extra_tools`、`register_tool` 和插件的 `add_tool` 都接受类，并为每个引擎各建一个实例。
 
+同步和异步 `@tool` 函数均接收经过校验的 Python 参数。例如 `ticket: Ticket` 和 `related: list[Ticket]` 中的 `Ticket` 为 Pydantic 模型时，可直接读取 `ticket.number` 和 `related[0].number`。审批和回执摘要仍使用可序列化的参数表示。
+
 需要更细的控制时，工具定义继承 `xuloom.BaseAgenticTool`，输入使用 Pydantic 2 模型。工具是用户信任的本地 Python 代码，与宿主进程同权；`is_read_only` 等声明必须真实，不能把它们当作 OS 隔离保证。运行时工具回执的状态和值沿用现有协议；工具执行成功和 worker 的 `completed` 是不同层次。
 
 工具可覆盖 `check_permissions(permission_context)`（同步或异步）提供额外检查。返回 `None` 表示没有额外决定，或返回决定字符串、含 `behavior` / `action` 的字典；内部 `PermissionDecision` 对象也兼容。决定使用 `allow` / `deny` / `ask`（保留既有别名）；布尔值、列表、数字等不支持的返回类型会拒绝调用并记录 `tool_check_invalid`，即使会话为完全访问也不忽略失效检查。合法的放行不能覆盖已有拒绝规则。`approve` / `accept` 等放行别名先归一化再进入权限流程，不跳过显式询问或委派审批。
@@ -50,6 +52,12 @@ async with QueryEngine(config) as engine:
 ```
 
 `QueryEngine(model=..., cwd=...)` 与上面等价。`disabled_tools` 移除的内置工具不会出现在模型工具列表中，自定义工具可以使用该名称。`xuloom.default_tools()` 返回内置工具的新实例，可用于检查名称。
+
+每次 `run()` 和 `submit_message()` 都会在请求模型前保存用户输入，包括后续回合和显式恢复。保存失败时，本次调用返回 `persistence_error`，不会继续请求模型。普通并发只读工具可合并同一轮事件循环里的检查点。工具执行前必须保存意图，向调用方报告成功前必须保存结果。写操作仍逐次确认。
+
+主会话已有快照达到 256 KiB、消息达到 128 条，或末条消息含至少 262,144 个字符的文本时，内置引擎会在回合边界复制会话数据，并在线程池中校验版本、编码和原子发布。调用方仍等待写入确认。取消期间保留写者锁，直到已提交的发布完成。显式同步保存、写工具意图和结果确认仍可能等待磁盘。
+
+取消同步 `@tool` 的等待无法强制停止正在运行的 Python 线程。工具可以通过 `context["abort_event"].is_set()` 检查停止请求，并为自身的阻塞调用设置超时。线程未退出时，新回合返回 `session_busy`。引擎停止所属任务后，`aclose()` 最多再等 3 秒让同步工具退出。超时会抛出 `RuntimeError` 并保留写者锁。宿主应保留引擎实例，在线程结束后再次等待 `aclose()`，并检查被中断操作的实际结果。
 
 执行边界：`request_abort()` 也等待空闲主回合遗留的所属命令停止；`load_session()` 在命令或后台任务仍活跃时拒绝切换，避免丢失清理所有权。加载普通会话会清除旧侧边聊天关联。`switch_model_runtime(..., persist=True)` 保存失败会抛出异常并恢复原模型、客户端、配置及历史；`persist=False` 仍供宿主显式管理保存。
 

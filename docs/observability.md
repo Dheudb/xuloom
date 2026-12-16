@@ -7,7 +7,7 @@
 | kind | 名称 | 主要属性 |
 | --- | --- | --- |
 | `run` | `xuloom.run` | `xuloom.session_id`、`xuloom.agent_id`、`xuloom.agent_depth`、`xuloom.result.reason`、`xuloom.task.cost_usd`、`xuloom.session.cost_usd` |
-| `model` | `xuloom.model` | `gen_ai.request.model`、`gen_ai.usage.input_tokens` / `output_tokens` / `cache_read_input_tokens` / `cache_creation_input_tokens`、`gen_ai.response.finish_reasons`、`xuloom.cost_usd`、`xuloom.usage.source`（`api_usage` 或本地估算）、`xuloom.replayed`（旧的哈希录像回放） |
+| `model` | `xuloom.model` | `gen_ai.request.model`、`gen_ai.usage.input_tokens` / `output_tokens` / `cache_read_input_tokens` / `cache_creation_input_tokens`、`gen_ai.response.finish_reasons`、`xuloom.cost_usd`、`xuloom.usage.source`（`api_usage` 或本地估算）、`xuloom.replayed`（顺序录像或旧的哈希录像回放） |
 | `tool` | `xuloom.tool` | `gen_ai.tool.name`、`gen_ai.tool.call.id`；工具返回错误时状态为 `error` |
 
 - 每个 span 带 `start_time` / `end_time`（epoch 秒）和 `duration_ms`。异常、取消以及非 `completed` 的结束原因记为 `status="error"`，`error` 字段写明原因。
@@ -71,7 +71,7 @@ Xuloom 不内置价格表（价格经常变化，不同服务商也不一样）�
 - `engine.session_cost`（随会话保存，`unpriced_requests` 统计未计价的请求数）；
 - `/status` 输出和 span 属性。
 
-从录像回放的响应（`ReplayModel` 或旧的哈希录像）费用为 0。
+从录像回放的响应（`ReplayModel` 或旧的哈希录像）费用为 0。回放仍记录 Token，未配置价格时也不增加 `unpriced_requests`。费用上限不会拦截离线回放。实时模型和普通 `ScriptedModel` 保持原计价和预算规则。
 
 ## 任务花费上限
 

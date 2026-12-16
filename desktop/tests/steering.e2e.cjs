@@ -10,7 +10,10 @@ const server=http.createServer((req,res)=>{let raw='';req.on('data',c=>raw+=c);r
  const user=body.messages.filter(m=>m.role==='user').map(text).join('\n');
  res.writeHead(200,{'Content-Type':'text/event-stream'});
  const chunk=(delta,finish=null)=>res.write('data: '+JSON.stringify({choices:[{index:0,delta,finish_reason:finish}]})+'\n\n');
- if(!user.includes('CHANGE_A')&&!user.includes('CHANGE_C')){
+ if(user.includes('REDIRECT_NOW')||user.includes('REDIRECT_QUEUED')){
+   chunk({content:user.includes('REDIRECT_QUEUED')?'REDIRECTED_QUEUE':'REDIRECTED_NOW'});
+   chunk({},'stop');res.end('data: [DONE]\n\n');
+ }else if(!user.includes('CHANGE_A')&&!user.includes('CHANGE_C')){
    chunk({content:user.includes('RUN_TWO')?'PARTIAL_TWO':'PARTIAL_ONE'});
    held=()=>{chunk({},'stop');res.end('data: [DONE]\n\n');};
    const timer=setInterval(()=>res.write(': alive\n\n'),200);res.on('close',()=>clearInterval(timer));
@@ -62,6 +65,20 @@ async function append(value){await input().fill(value);assert.equal(await page.l
  assert.equal(await page.getByText('PARTIAL_TWOPARTIAL_TWO',{exact:true}).count(),0,'Resume does not duplicate the prefix when applying saved input');
  assert.equal(await page.locator('.message.user').count(),2);assert.equal(await page.locator('.message.assistant').count(),2);
  assert.equal(requests.length,4);assert.deepEqual(errors,[]);
+ for(const queued of [false,true]){
+   await page.locator(".new-task").click();await send("RUN_BUSY");
+   await page.getByText("PARTIAL_ONE",{exact:true}).waitFor();
+   const redirect=queued?"REDIRECT_QUEUED":"REDIRECT_NOW";
+   if(queued) await append(redirect); else await input().fill(redirect);
+   await page.getByRole("button",{name:"立即接管",exact:true}).click();
+   await page.getByText(queued?"REDIRECTED_QUEUE":"REDIRECTED_NOW",{exact:true}).waitFor();
+   await page.waitForFunction(()=>!document.querySelector(".send-button.stop"));
+   assert.equal(await page.locator(".pending-inputs").count(),0);
+   assert.equal(await page.locator(".message.user").count(),2);
+   assert.equal(JSON.stringify(requests.at(-1).messages).split(redirect).length,2);
+   assert(!JSON.stringify(requests.at(-1).messages).includes("Continue the original interrupted task"));
+ }
+ assert.equal(requests.length,8);assert.deepEqual(errors,[]);
  fs.mkdirSync(path.join(root,'test-results'),{recursive:true});
  const png=await app.evaluate(async({BrowserWindow})=>(await BrowserWindow.getAllWindows()[0].webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG().toString('base64'));
  fs.writeFileSync(path.join(root,'test-results/steering.png'),Buffer.from(png,'base64'));

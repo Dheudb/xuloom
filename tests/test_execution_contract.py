@@ -46,7 +46,14 @@ class ExecutionContractTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_success_receipt_requires_final_session_flush(self):
         self.fixture(["DONE"])
-        with patch.object(self.engine.session_manager, "save_session_state", return_value=False):
+        save = self.engine.session_manager.save_session_state
+
+        def fail_completion(session_id, messages, metadata):
+            if (metadata.get("last_run_result") or {}).get("reason") == "completed":
+                return False
+            return save(session_id, messages, metadata)
+
+        with patch.object(self.engine.session_manager, "save_session_state", side_effect=fail_completion):
             result = await self.engine.run("test")
         self.assertEqual(result.text, "DONE")
         self.assertEqual(result.reason, "persistence_error")
@@ -82,6 +89,7 @@ class ExecutionContractTests(unittest.IsolatedAsyncioTestCase):
             row = await self.child()
         self.assertEqual(row["status"], "crashed")
         self.assertEqual(row["receipt"]["reason"], "budget_exhausted")
+        self.assertEqual(row["receipt"]["status"], "budget_exhausted")
         self.assertFalse(row["receipt"]["ok"])
 
     async def test_final_child_transcript_write_failure_cannot_complete(self):
