@@ -21,7 +21,8 @@ import CommandActivity from "./CommandActivity";
 import { ReasoningControls } from "./ReasoningControls";
 import SkillInput from "./SkillInput";
 import { CORE } from "./edition";
-import { displayName, t, tServer, tx } from "./i18n";
+import ModelPicker from "./ModelPicker";
+import { t, tServer, tx } from "./i18n";
 
 interface WorkbenchComposerProps {
   active?: SessionView;
@@ -365,32 +366,10 @@ export default function WorkbenchComposer({
             </select>
             {active?.controlledExecution ? (
               <span className="model-button">{active.controlledModel || t("子代理历史")}</span>
-            ) : selectedModel?.connections?.some((connection) => connection.models.length) ? (
-              <select
-                className="model-picker"
-                aria-label={t("选择模型")}
-                title={`${selectedModel.connectionName || "API"} · ${selectedModel.model}`}
-                disabled={opening || modelChanging || active?.busy || !!runningWorkers || !!runningCommands}
-                value={JSON.stringify([selectedModel.connectionId, selectedModel.model])}
-                onChange={(event) => void selectModel(event.target.value)}
-              >
-                {selectedModel.connections
-                  .filter((connection) => connection.models.length)
-                  .map((connection) => (
-                    <optgroup key={connection.connectionId} label={displayName(connection.connectionName)}>
-                      {connection.models.map((model) => (
-                        <option key={model} value={JSON.stringify([connection.connectionId, model])}>
-                          {model}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-              </select>
             ) : (
-              <button className="model-button" onClick={() => void openSettings()}>
-                {t("连接模型")}
-                <ChevronRight size={12} />
-              </button>
+              <ModelPicker config={selectedModel} label={t("选择模型")}
+                disabled={opening || modelChanging || !!active?.busy || !!runningWorkers || !!runningCommands}
+                select={selectModel} openSettings={openSettings} />
             )}
             {!active?.controlledExecution && (
               <ReasoningControls

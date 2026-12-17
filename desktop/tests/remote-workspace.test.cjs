@@ -13,7 +13,7 @@ function fixture(options={}) {
    calls.push({method,params});
    if(method==='remote.connection')return {profile,machine:{hostname:'remote-host',platform:'linux',cwd:profile.cwd,...(options.attachments?{attachments:1}:{})}};
    if(method==='sessions.create')return {sessionId:'saved-1'};
-   if(method==='sessions.side')return {sessionId:'side-1'};
+   if(method==='sessions.side')return {sessionId:'side-'+calls.filter(c=>c.method==='sessions.side').length};
    if(method==='initialize')return {project:profile.cwd,history:[],config:{model:'remote-model'},capabilities:{skills:[],agents:[]}};
    if(method==='permissions.set'&&failPermission)throw new Error('lost reply');
    if(method==='schedule.due')return due;
@@ -185,4 +185,19 @@ test('SSH side chat uses a new remote session without changing the active runnin
  assert.equal(f.work.projects()[0].sessions.find(row=>row.id===side.id).sideParent, f.sessions.get(parent.id).resumeId);
  assert(f.calls.some(call=>call.method==='sessions.side'));
  assert(!f.calls.some(call=>['stop','prompt','storage.mutate'].includes(call.method)));
+});
+
+test('SSH side chats can be created and independently reopened only under their own parent', async()=>{
+ const f=fixture(), {value:parent}=await f.work.handle('remote.open',{id:'lab'});
+ const open=async params=>(await f.work.handle('session.side',{session:parent.id,title:'Side',draft:'',...params})).value;
+ const first=await open({create:true,draft:'first'}), second=await open({create:true,draft:'second'});
+ assert.ok(first.id && second.id && first.id!==second.id);
+ f.sessions.delete(second.id);
+ const saved=await open({sideId:second.id});
+ assert.equal(saved.id,second.id);assert.equal(saved.savedDraft,'second');
+ assert.equal((await open({sideId:first.id})).existingId,first.id);
+ await assert.rejects(open({sideId:parent.id}),/侧聊/);
+ await assert.rejects(open({sideId:'missing'}),/侧聊/);
+ assert.equal(f.calls.filter(c=>c.method==='sessions.side').length,2);
+ assert.equal(f.active(),parent.id);
 });

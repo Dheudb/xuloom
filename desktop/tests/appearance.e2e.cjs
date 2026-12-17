@@ -54,7 +54,7 @@ async function checkLayout() {
   assert(result.scrollWidth <= result.viewport, "App must not overflow horizontally");
   assert(result.input.left >= result.main.left && result.input.right <= result.main.right, "Composer must stay within conversation");
   if (result.panel) {
-    assert.deepEqual(await page.locator('.panel-tabs button').allTextContents(), ['变更', '活动', '代理', '文件', '上下文']);
+    assert.deepEqual(await page.locator('.panel-tabs button').allTextContents(), ['变更', '活动', '代理', '文件', '上下文', '侧聊']);
     assert(result.tabs.every((tab) => tab.left >= result.panel.left && tab.right <= result.panel.right), "All panel tabs must fit");
     const overflow = await page.locator(".panel-tabs").evaluate(element => element.scrollWidth > element.clientWidth);
     assert.equal(overflow, false, "Tab labels must stay on a single row without clipping");
@@ -124,6 +124,6 @@ async function checkLayout() {
     await page.getByRole("heading", { name: "开始一个新会话。", exact: true }).waitFor();
     await capture("appearance-welcome");
     assert.deepEqual(errors, []);
-    console.log("Appearance E2E passed: focused default, cool palette and consistent icon weight, 1440/1100 layouts, five single-row panel tabs, composer goal entry without legacy side panel, direct tools, Skill picker, three settings pages and welcome; screenshots saved");
+    console.log("Appearance E2E passed: focused default, cool palette and consistent icon weight, 1440/1100 layouts, six single-row panel tabs, composer goal entry without legacy side panel, direct tools, Skill picker, three settings pages and welcome; screenshots saved");
   } finally { if (app) await app.close().catch(() => {}); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

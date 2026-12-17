@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Blocks,
@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import type { SessionView, ModelConfig, SessionCatalog, PermissionMode, FileChange, Attachment } from "./types";
 import { applyEvent, beginTurn, createSession } from "./state";
-import CapabilityPanel from "./CapabilityPanel";
+import CapabilityPanel, { PanelTabs } from "./CapabilityPanel";
 import { InteractionCard } from "./Dialogs";
 import Markdown from "./Markdown";
 import { ReferenceNavigation } from "./ReferenceNavigation";
@@ -65,10 +65,11 @@ export default function App() {
   const [collaborationChanging, setCollaborationChanging] = useState(false);
   const [executionDialog, setExecutionDialog] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
-  const [panelOpen, setPanelOpen] = useState(false);
+  const [rightPanel, setRightPanel] = useState<"tools" | "side" | null>(null);
+  const panelOpen = rightPanel === "tools", sideOpen = rightPanel === "side";
   const [sideWidth, setSideWidth] = useState(() => Number(localStorage.getItem("xuloom.sideWidth")) || 410);
-  const [sideOpen, setSideOpen] = useState(false), [sidePending, setSidePending] = useState(false);
-  useEffect(() => { if (panelOpen) setSideOpen(false); }, [panelOpen]);
+  const [sidePending, setSidePending] = useState(false);
+  const [sideChoice, setSideChoice] = useState<{ parent: string; id: string }>();
   const sideCreating = useRef(false), sideSending = useRef(new Set<string>());
   const [panelTab, setPanelTab] = useState("");
   const [settingsTab, setSettingsTab] = useState<string>();
@@ -95,7 +96,23 @@ export default function App() {
   const navigation = useRef(0);
   const turnOutcomes = useRef(new Map<string, TurnOutcome>());
   const active = sessions.find((item) => item.id === activeId);
-  const sideSession = active && sessions.find(item => item.sideChat?.parentSessionId === active.persistedId && item.project === active.project && item.remote?.key === active.remote?.key);
+  // A cold start restores only the parent. Keep the picker independent of loaded engine processes.
+  const sideRows = useMemo(() => {
+    const rows = active?.scope === "standalone" ? catalog.standalone || [] :
+      catalog.projects.find(group => group.sessions.some(row => row.id === activeId))?.sessions || [];
+    // Compare catalog paths to each other: Python may resolve Windows casing differently.
+    const parent = rows.find(row => row.id === activeId);
+    if (!parent || parent.sideParent) return [];
+    return rows.filter(row => row.sideParent === parent.sessionId && row.project === parent.project &&
+      row.remote?.key === parent.remote?.key && !row.archived && !row.error)
+      .sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
+  }, [catalog, active?.scope, activeId]);
+  const sideKey = "xuloom.sideSelection." + activeId;
+  const preferredSide = useMemo(() => sideChoice?.parent === activeId ? sideChoice.id : localStorage.getItem(sideKey),
+    [sideChoice, activeId, sideKey]);
+  const sideRow = sideRows.find(row => row.id === preferredSide) || sideRows[0];
+  const sideSession = sessions.find(item => item.id === sideRow?.id);
+  const runningSides = new Set(sessions.filter(item => item.sideChat && item.busy).map(item => item.id));
   const selectedModel = active?.config || globalModel;
   const shownPanelTab = panelTab || (active?.fileChanges?.length ? "changes" : "activity");
   const conversationScroll = useConversationScroll(activeId, active?.messages, active?.interactions);
@@ -209,7 +226,7 @@ export default function App() {
   }, [sideSession?.id, sideSession?.draft, opening, sidePending]);
   useEffect(() => {
     if (activeId) window.xuloom.invoke("session.activate", { session: activeId }).catch(onError);
-    setSideOpen(false);
+    setRightPanel(panel => panel === "side" ? null : panel);
     setGoalDialog(null);
     setExecutionDialog(false);
     setActivityQuery("");
@@ -225,8 +242,7 @@ export default function App() {
     let owner = active.id;
     if (remoteUrl) { const loaded = await workspaceAction("chat.open", { url: remoteUrl }); if (!loaded) return; owner = loaded.activeId || loaded.existingId || loaded.id; }
     if (intent !== navigation.current) return;
-    setSideOpen(false);
-    setPanelOpen(true);
+    setRightPanel("tools");
     let info;
     try { info = await window.xuloom.invoke("files.reference", { session: owner, path: target.path, basePath: target.basePath }); }
     catch (error) {
@@ -236,15 +252,14 @@ export default function App() {
     }
     if (intent !== navigation.current) return;
     setFilePreview({ path: info.path, initialView: "content", directory: info.directory, line: target.line, column: target.column, ownerId: owner });
-    setPanelOpen(true);
+    setRightPanel("tools");
   }
   function openFile(path: string, change?: FileChange) {
-    setSideOpen(false);
     if (!active) return;
     const initialView = change ? "diff" : "content";
     change ||= active.fileChanges?.find((file) => file.path === path || relativeFile(file.path, active.project) === path.replace(/^\.[\\/]/, ""));
     setFilePreview({ path, change, initialView, ownerId: active.id });
-    setPanelOpen(true);
+    setRightPanel("tools");
   }
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -274,6 +289,10 @@ export default function App() {
   }
   const invoke = useCallback((method: string, params: Record<string, unknown> = {}) =>
     window.xuloom.invoke(method, { session: activeId, ...params }), [activeId]);
+  async function saveSideDraft() {
+    if (sideSession && sideSession.draft !== (sideRow?.draft || ""))
+      await window.xuloom.invoke("session.update", { id: sideSession.id, patch: { draft: sideSession.draft } });
+  }
   async function workspaceAction(method: string, params: Record<string, unknown>) {
     const preferenceWrite = method === "catalog.view" ? preferences.current.begin(params as Partial<SessionCatalog["view"]>) : undefined;
     if (preferenceWrite) setCatalog(preferenceWrite.catalog);
@@ -284,8 +303,10 @@ export default function App() {
     if (changesSelection) setOpening(true);
     setNotice("");
     try {
-      if (active && ["remote.open", "chat.open", "project.open", "project.create", "session.new", "session.open", "session.select", "session.move", "session.fork"].includes(method))
+      if (active && ["remote.open", "chat.open", "project.open", "project.create", "session.new", "session.open", "session.select", "session.move", "session.fork"].includes(method)) {
+        await saveSideDraft();
         await window.xuloom.invoke("session.update", { id: active.id, patch: { draft: active.draft, draftEditId: active.editingId || "", draftAttachments: active.attachments.map((item) => item.id) } });
+      }
       const result = await window.xuloom.invoke(method, params);
       if (!result) return;
       if (result.notice) setNotice(result.notice);
@@ -350,7 +371,7 @@ export default function App() {
     } });
   }
   function composerAction(name: string) {
-    if (name === "context") { setFilePreview(undefined); setPanelTab("context"); setPanelOpen(true); return; }
+    if (name === "context") { setFilePreview(undefined); setPanelTab("context"); setRightPanel("tools"); return; }
     if (name === "isolation") { setExecutionDialog(true); return; }
     if (name === "files") fileInput.current?.click();
     else if (name === "goal") {
@@ -465,29 +486,49 @@ export default function App() {
     update({ draft: quoteDraft(owner.draft, quote) }, owner.id);
     if (owner.id === activeId) requestAnimationFrame(() => input.current?.focus());
   }
-  async function openSide(quote?: QuotedSelection) {
-    const owner = draftSessions.current.find(item => item.id === (quote?.owner || activeId));
-    if (!owner || owner.sideChat || sideCreating.current) return;
-    const intent = navigation.current;
-    setPanelOpen(false); setSideOpen(true);
-    const existing = draftSessions.current.find(item => item.sideChat?.parentSessionId === owner.persistedId &&
-      item.project === owner.project && item.remote?.key === owner.remote?.key);
-    if (existing) {
-      if (quote) update({ draft: quoteDraft(existing.draft, quote) }, existing.id);
-      if (!existing.sideContext && !existing.busy) await syncSide(existing, owner);
+  function selectPanel(tab: string) {
+    if (tab === "side") {
+      if (!sideOpen) void openSide();
       return;
     }
-    sideCreating.current = true; setSidePending(true);
+    setPanelTab(tab);
+    setRightPanel("tools");
+  }
+  async function openSide(quote?: QuotedSelection, target: string = sideRow?.id || "new") {
+    if (!active || active.sideChat || (quote && quote.owner !== active.id) || sideCreating.current || sidePending) return;
+    const owner = active, intent = navigation.current;
+    const create = target === "new";
+    const existing = !create && draftSessions.current.find(item => item.id === target && !item.disconnected);
+    setFilePreview(undefined);
+    setRightPanel("side");
+    sideCreating.current = true;
+    setSidePending(true);
     try {
-      const result = await window.xuloom.invoke("session.side", { session: owner.id,
-        title: t("侧聊：{title}", { title: owner.title || t("新会话") }), draft: quote ? quoteDraft("", quote) : "" });
-      if (result.catalog) receiveCatalog(result.catalog);
-      if (quote && result.savedDraft !== quoteDraft("", quote)) result.savedDraft = quoteDraft(result.savedDraft || "", quote);
-      setSessions(previous => previous.some(item => item.id === result.id) ? previous : [...previous, createSession(result)]);
-      if (result.sideChat && !result.sideContext) await syncSide(result, owner);
-      if (intent !== navigation.current) setSideOpen(false);
-    } catch (error) { onError(error); setSideOpen(false); }
-    finally { sideCreating.current = false; setSidePending(false); }
+      // Persist a just-typed draft before switching, even if opening another engine evicts this one.
+      if (sideSession?.id !== target) await saveSideDraft();
+      let next = existing || undefined;
+      if (!next) {
+        const result = await window.xuloom.invoke("session.side", { session: owner.id,
+          ...(create ? { create: true } : { sideId: target }),
+          title: t("侧聊：{title}", { title: owner.title || t("新会话") }), draft: create && quote ? quoteDraft("", quote) : "" });
+        if (result.catalog) receiveCatalog(result.catalog);
+        if (result.id) {
+          const initial = createSession(result);
+          setSessions(previous => previous.some(item => item.id === initial.id)
+            ? previous.map(item => item.id === initial.id && item.disconnected ? initial : item)
+            : [...previous, initial]);
+          next = initial;
+        } else next = draftSessions.current.find(item => item.id === result.existingId);
+      }
+      if (!next || next.sideChat?.parentSessionId !== owner.persistedId) throw new Error(t("找不到当前主对话下的指定侧聊"));
+      localStorage.setItem(sideKey, next.id);
+      setSideChoice({ parent: owner.id, id: next.id });
+      if (quote && !create) update({ draft: quoteDraft(next.draft, quote) }, next.id);
+      if (!next.sideContext && !next.busy) await syncSide(next, owner);
+    } catch (error) {
+      onError(error);
+      if (!sideSession && intent === navigation.current) setRightPanel(panel => panel === "side" ? null : panel);
+    } finally { sideCreating.current = false; setSidePending(false); }
   }
   async function syncSide(side = sideSession, parent = active) {
     if (!parent || !side || side.busy || sidePending) return;
@@ -500,9 +541,22 @@ export default function App() {
       update({ error: String(error) }, id);
     } finally { setSidePending(false); }
   }
+  async function changeSideModel(value: string | { thinking?: "default" | "enabled" | "disabled"; effort?: string }) {
+    if (!sideSession || sideSession.busy || sideSession.modelChanging || sidePending) return;
+    const { id, config } = sideSession;
+    update({ modelChanging: true }, id);
+    try {
+      const [connectionId, model] = typeof value === "string" ? JSON.parse(value) : [config.connectionId, config.model];
+      const next = typeof value === "string"
+        ? await window.xuloom.invoke("config.select", { session: id, connectionId, model })
+        : await window.xuloom.invoke("config.reasoning", { session: id, connectionId, model, ...value });
+      update({ config: next }, id);
+    } catch (error) { onError(error); }
+    finally { update({ modelChanging: false }, id); }
+  }
   async function sendSide() {
     const session = sideSession;
-    if (!session || session.busy || sideSending.current.has(session.id) || !session.draft.trim()) return;
+    if (!session || session.modelChanging || session.busy || sideSending.current.has(session.id) || !session.draft.trim()) return;
     const text = session.draft.trim(), id = session.id;
     sideSending.current.add(id);
     setSessions(previous => previous.map(item => item.id === id ? beginTurn(item, text) : item));
@@ -555,7 +609,13 @@ export default function App() {
   }
   function applyModel(config: ModelConfig, owner = activeId) {
     if (!owner) setGlobalModel(config);
-    setSessions(previous => previous.map(session => session.id === owner ? { ...session, config } : session));
+    setSessions(previous => previous.map(session => {
+      if (session.id === owner) return { ...session, config };
+      // Only the catalog is shared. Each side chat owns its selection and reasoning profile.
+      if (session.sideChat && session.remote?.key === active?.remote?.key)
+        return { ...session, config: { ...session.config, connections: config.connections } };
+      return session;
+    }));
   }
   async function saveModel(value: ModelConfig & { apiKey: string }) {
     const owner = activeId;
@@ -677,7 +737,7 @@ export default function App() {
             <Folder size={15} />
             <button
               title={active?.project}
-              onClick={() => { if (active?.remote) { setFilePreview(undefined); setPanelTab("files"); setPanelOpen(true); } else if (active) void invoke("project.reveal").catch(onError); }}
+              onClick={() => { if (active?.remote) { setFilePreview(undefined); setPanelTab("files"); setRightPanel("tools"); } else if (active) void invoke("project.reveal").catch(onError); }}
             >
               {active?.remote ? <span>{`${active.remote.name} · ${active.remote.host}`}</span> : active?.scope === "standalone" ? t("独立会话") : active ? <span>{catalog.projects.find((project) => project.path.toLowerCase() === active.project.toLowerCase())?.name || basename(active.project)}</span> : t("工作台")}
             </button>
@@ -686,9 +746,9 @@ export default function App() {
           </div>
           <div className="topbar-actions">
             {active && !active.sideChat && <button className="icon-button" aria-label={t("打开侧边聊天")} title={t("打开侧边聊天")}
-              aria-pressed={sideOpen} data-running={!!sideSession?.busy} disabled={sidePending} onClick={() => sideOpen ? setSideOpen(false) : void openSide()}><MessageSquare size={17} /></button>}
+              aria-pressed={sideOpen} data-running={sideRows.some(row => runningSides.has(row.id))} disabled={sidePending} onClick={() => sideOpen ? setRightPanel(null) : void openSide()}><MessageSquare size={17} /></button>}
             {active && <SessionSummary key={active.id} sessionId={active.id} busy={active.busy} openFile={openFile}
-              openActivity={tool => { setActivityQuery(tool || ""); setFilePreview(undefined); setPanelTab("activity"); setPanelOpen(true); }} />}
+              openActivity={tool => { setActivityQuery(tool || ""); setFilePreview(undefined); setPanelTab("activity"); setRightPanel("tools"); }} />}
             {active && <GitStatus key={active.id + active.project} sessionId={active.id} project={active.project} busy={active.busy} />}
             <span className="local-tag">
               <span />
@@ -701,19 +761,19 @@ export default function App() {
               ].map(({ id, label, icon: Icon }) => (
                 <button key={id} className="icon-button" title={label} aria-label={t("打开{label}面板", { label })}
                   aria-pressed={panelOpen && !filePreview && shownPanelTab === id}
-                  onClick={() => { setActivityQuery(""); setFilePreview(undefined); setPanelTab(id); setPanelOpen(true); }}>
+                  onClick={() => { setActivityQuery(""); setFilePreview(undefined); setPanelTab(id); setRightPanel("tools"); }}>
                   <Icon size={17} />
                 </button>
               ))}
             </div>
             <button
               className="icon-button"
-              title={panelOpen ? t("收起侧栏") : t("变更、活动、子代理与文件")}
-              aria-label={panelOpen ? t("收起能力面板") : t("展开能力面板")}
-              aria-expanded={panelOpen}
-              onClick={() => setPanelOpen(!panelOpen)}
+              title={rightPanel ? t("收起侧栏") : t("变更、活动、代理、文件、上下文与侧聊")}
+              aria-label={rightPanel ? t("收起能力面板") : t("展开能力面板")}
+              aria-expanded={!!rightPanel}
+              onClick={() => setRightPanel(rightPanel ? null : "tools")}
             >
-              {panelOpen ? (
+              {rightPanel ? (
                 <PanelRightClose size={18} />
               ) : (
                 <PanelRightOpen size={18} />
@@ -837,10 +897,10 @@ export default function App() {
           openActivityPanel={() => {
             setFilePreview(undefined);
             setPanelTab("activity");
-            setPanelOpen(true);
+            setRightPanel("tools");
           }}
           openAgentsPanel={() => {
-            setPanelOpen(true);
+            setRightPanel("tools");
             setPanelTab("agents");
           }}
           openGoalDetails={() => setGoalDialog("goal")}
@@ -858,14 +918,18 @@ export default function App() {
       </main>
       <SelectionActions scope={activeId} add={addQuote} side={quote => void openSide(quote)}
         canSide={owner => !!sessions.find(item => item.id === owner && !item.sideChat)} onError={onError} />
-      {sideOpen && active && <SideChat key={activeId} session={sideSession} pending={sidePending} sync={() => void syncSide()}
+      {sideOpen && active && <SideChat key={sideSession?.id || activeId} session={sideSession}
+        changeModel={changeSideModel} openSettings={openSettings}
+        tabs={<PanelTabs tab="side" setTab={selectPanel} />}
+        choices={sideRows.map(row => ({ id: row.id, busy: runningSides.has(row.id) }))}
+        choose={id => void openSide(undefined, id)} create={() => void openSide(undefined, "new")} pending={sidePending} sync={() => void syncSide()}
         resizer={<PanelResizer width={sideSize} defaultWidth={410} viewport={viewport} bounds={sideBounds}
           label={t("调整侧聊宽度")} change={setSideWidth} save={width => localStorage.setItem("xuloom.sideWidth", String(width))} />}
-        close={() => { setSideOpen(false); input.current?.focus(); }}
+        close={() => { setRightPanel(null); input.current?.focus(); }}
         takeover={() => void appendInput(true, undefined, sideSession)} sending={steeringSending}
         update={draft => { if (sideSession) update({ draft }, sideSession.id); }} send={() => void sendSide()}
         stop={() => { if (sideSession) void window.xuloom.invoke("stop", { session: sideSession.id }).catch(onError); }} onError={onError} />}
-      {panelOpen && !sideOpen && (
+      {panelOpen && (
         <div className="inspector-shell">
         <PanelResizer width={clampPanelWidth(filePreview ? filePanelWidth : panelWidth, viewport, effectiveSidebarWidth)} viewport={viewport} sidebarWidth={effectiveSidebarWidth} change={filePreview ? setFilePanelWidth : setPanelWidth}
           save={(width) => { void window.xuloom.invoke("layout.save", { [filePreview ? "filePreviewWidth" : "inspectorWidth"]: width }).catch(onError); }} />
@@ -883,7 +947,7 @@ export default function App() {
           activityQuery={activityQuery}
           contextBusy={opening || modelChanging || !!active?.busy || !!runningWorkers || !!runningCommands || !!active?.controlledExecution}
           tab={shownPanelTab}
-          setTab={setPanelTab}
+          setTab={selectPanel}
           invoke={invoke}
           refresh={refresh}
           update={update}

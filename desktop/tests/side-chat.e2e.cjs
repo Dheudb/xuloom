@@ -41,7 +41,12 @@ async function select(){
 }
 (async()=>{try{
  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
- atomicJSON(path.join(config,"config.json"),{model_provider:"openai",openai_model:"side-fixture",openai_api_key:"OWNED_FIXTURE_KEY",openai_base_url:`http://127.0.0.1:${server.address().port}/v1`,network_mode:"direct",new_session_preferences:{permissionMode:"full",collaborationMode:"solo"}});
+ atomicJSON(path.join(config,"config.json"),{model_provider:"openai",active_model_connection:"main",
+  model_connections:[{id:"main",name:"Main",provider:"openai",model:"side-fixture",models:["side-fixture","alternate"],
+   api_key:"OWNED_FIXTURE_KEY",base_url:`http://127.0.0.1:${server.address().port}/v1`},
+   {id:"other",name:"Other",provider:"openai",model:"alternate",models:["alternate"],
+    model_reasoning:{alternate:{adapter:"openai",efforts:["low","high"],effort:"low",thinking:"default",canDisable:false}},
+    api_key:"OTHER_FIXTURE_KEY",base_url:`http://127.0.0.1:${server.address().port}/v1`}],network_mode:"direct",new_session_preferences:{permissionMode:"full",collaborationMode:"solo"}});
  await launch();await page.locator(".new-task").click();await sendMain("BASE_CONTEXT");
  await page.getByText("A selected phrase for a side question. 原文不可翻译。",{exact:true}).last().waitFor();
  await page.waitForFunction(()=>!document.querySelector(".send-button.stop"));
@@ -68,16 +73,61 @@ async function select(){
  const sideConfig=await page.evaluate(id=>window.xuloom.invoke("config.get",{session:id}),sideId);assert.equal(sideConfig.model,"side-fixture");
  const sideDraft=await side.getByRole("textbox",{name:"侧聊输入",exact:true}).inputValue();
  assert(sideDraft.includes("> A selected phrase"));
+ const model=side.getByRole("combobox",{name:"选择侧聊模型",exact:true});
+ const original=JSON.stringify(["main","side-fixture"]), alternate=JSON.stringify(["other","alternate"]);
+ assert.equal(await model.count(),1,"Side chat needs its own model picker");
+ assert.equal(await model.inputValue(),original);
+ assert.equal(await model.isEnabled(),true,"Running parent must not lock the side chat");
+ await model.selectOption(alternate);
+ await page.waitForFunction(value=>document.querySelector(".side-chat .model-picker:enabled")?.value===value,alternate);
+ await side.getByLabel("推理强度",{exact:true}).selectOption("high");
+ await page.waitForFunction(()=>document.querySelector(".side-chat .reasoning-picker:enabled")?.value==="high");
+ assert.equal(await side.locator("textarea").inputValue(),sideDraft);
+ assert.equal(await page.getByLabel("选择模型",{exact:true}).inputValue(),original);
+ assert.equal(requests.length,2);
+ await page.waitForFunction(()=> {
+  const controls=document.querySelector(".side-model-controls");
+  return controls && controls.scrollWidth<=controls.clientWidth &&
+   controls.querySelector(".model-picker").offsetTop===controls.querySelector(".reasoning-picker").offsetTop;
+ });
+ await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+ const preview=await app.evaluate(async({BrowserWindow})=>(await BrowserWindow.getAllWindows()[0].webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG().toString("base64"));
+ fs.mkdirSync(path.join(root,"build"),{recursive:true});
+ fs.writeFileSync(path.join(root,"build","side-model-"+(process.env.XULOOM_EDITION||"full")+".png"),Buffer.from(preview,"base64"));
  await side.getByRole("textbox",{name:"侧聊输入",exact:true}).fill(sideDraft+"SIDE_QUESTION");
  await side.getByRole("button",{name:"发送侧聊",exact:true}).click();await side.getByText("SIDE_ANSWER",{exact:true}).waitFor();
  assert(mainResponse&&!mainResponse.writableEnded,"The main task must continue");
+ assert.equal(requests.at(-1).model,"alternate");
+ assert.equal(requests.at(-1).reasoning_effort,"high");
  const inherited=JSON.stringify(requests.at(-1).messages);
  for(const text of ["BASE_CONTEXT","MAIN_RUNNING","MAIN_IS_RUNNING","reference only"])assert(inherited.includes(text),text);
  assert(!requests.at(-1).tools.some(tool=>["spawn_agent","agent_tool"].includes(tool.function.name)));
  assert.equal(await side.getByText("MAIN_RUNNING",{exact:true}).count(),0);
  await page.waitForFunction(()=>!document.querySelector(".side-chat textarea")?.disabled);
+ await model.selectOption(original);
+ await page.waitForFunction(value=>document.querySelector(".side-chat .model-picker:enabled")?.value===value,original);
+ assert.equal(await side.locator(".reasoning-picker").count(),0);
+ await model.selectOption(alternate);
+ await page.waitForFunction(()=>document.querySelector(".side-chat .reasoning-picker:enabled")?.value==="high");
  await side.getByRole("textbox",{name:"侧聊输入",exact:true}).fill("SIDE_HOLD");
  await side.getByRole("button",{name:"发送侧聊",exact:true}).click();await side.getByText("SIDE_IS_RUNNING",{exact:true}).waitFor();
+ assert.equal(await model.isDisabled(),true);
+ const switcher=side.getByRole("combobox",{name:"切换侧聊"});
+ const add=side.getByRole("button",{name:"新建侧聊"});
+ const tab=page.locator(".panel-tabs").getByRole("button",{name:"侧聊",exact:true});
+ assert.equal(await tab.count(),1);
+ await add.click();await page.waitForFunction(()=>document.querySelectorAll(".side-picker option").length===2);
+ await side.locator("textarea:enabled").waitFor();
+ assert.equal(await switcher.evaluate(el=>el.selectedIndex),1);
+ assert.equal(await model.inputValue(),original,"New side chat must inherit the parent model");
+ assert.equal(await side.locator("textarea").inputValue(),"");
+ assert.equal(await side.getByText("SIDE_IS_RUNNING",{exact:true}).count(),0);
+ await side.locator("textarea").fill("SECOND_DRAFT");
+ await switcher.selectOption({index:0});
+ await side.getByText("SIDE_IS_RUNNING",{exact:true}).waitFor();
+ assert(sideResponse&&!sideResponse.writableEnded);
+ await page.locator(".panel-tabs").getByRole("button",{name:"活动",exact:true}).click();
+ await tab.click();await side.getByText("SIDE_IS_RUNNING",{exact:true}).waitFor();
  await side.getByRole("button",{name:"关闭侧边聊天",exact:true}).click();
  assert(sideResponse&&!sideResponse.writableEnded,"Closing the panel must not cancel its task");
  await page.getByRole("button",{name:"打开侧边聊天",exact:true}).click();await side.getByText("SIDE_IS_RUNNING",{exact:true}).waitFor();
@@ -91,15 +141,47 @@ async function select(){
  await side.getByRole("status").filter({hasText:"已同步"}).waitFor();
  assert.equal(requests.length,count);
  assert.equal(await side.locator("textarea").inputValue(),"Unsaved side draft 原文");
- await page.waitForTimeout(800);await app.close();app=null;
- await launch();await page.getByRole("button",{name:"打开侧边聊天",exact:true}).click();
+ await switcher.selectOption({index:1});
+ await page.waitForFunction(()=>document.querySelector(".side-chat textarea:enabled")?.value==="SECOND_DRAFT");
+ await add.click();await page.waitForFunction(()=>document.querySelectorAll(".side-picker option").length===3);
+ await side.locator("textarea:enabled").waitFor();
+ assert.equal(await switcher.evaluate(el=>el.selectedIndex),2);
+ await side.locator("textarea").fill("THIRD_DRAFT");
+ await switcher.selectOption({index:1});
+ await page.waitForFunction(()=>document.querySelector(".side-chat textarea:enabled")?.value==="SECOND_DRAFT");
+ assert.equal(requests.length,count);
+ assert.equal(await page.locator(".session-item").filter({hasText:"侧聊："}).count(),0);
+ await app.close();app=null;
+ await launch();
+ await page.getByRole("button",{name:"展开能力面板",exact:true}).click();
+ await page.locator(".panel-tabs").getByRole("button",{name:"侧聊",exact:true}).click();
+ const restored=page.locator(".side-chat");
+ await restored.locator("textarea:enabled").waitFor();
+ const picker=restored.getByRole("combobox",{name:"切换侧聊"});
+ assert.deepEqual(await picker.locator("option").allTextContents(),["侧聊 1","侧聊 2","侧聊 3"]);
+ assert.equal(await restored.locator("textarea").inputValue(),"SECOND_DRAFT");
+ await picker.selectOption({index:2});
+ await page.waitForFunction(()=>document.querySelector(".side-chat textarea")?.value==="THIRD_DRAFT");
+ await restored.locator("textarea").fill("SIDE_QUESTION_THREE");
+ await restored.getByRole("button",{name:"发送侧聊",exact:true}).click();
+ await restored.getByText("SIDE_ANSWER",{exact:true}).waitFor();
+ assert.equal(requests.at(-1).model,"side-fixture");
+ const thirdMessages=JSON.stringify(requests.at(-1).messages);
+ assert(thirdMessages.includes("MAIN_FINISHED") && !thirdMessages.includes("SIDE_HOLD"));
+ await picker.selectOption({index:0});
+ await page.waitForFunction(()=>document.querySelector(".side-chat textarea")?.value==="Unsaved side draft 原文");
  assert.equal(await page.getByRole("textbox",{name:"侧聊输入",exact:true}).inputValue(),"Unsaved side draft 原文");
  await page.getByRole("region",{name:"侧边聊天",exact:true}).getByText("SIDE_ANSWER",{exact:true}).waitFor();
  const reopened=page.getByRole("region",{name:"侧边聊天",exact:true});
+ assert.equal(await reopened.getByLabel("选择侧聊模型",{exact:true}).inputValue(),alternate);
+ assert.equal(await reopened.getByLabel("推理强度",{exact:true}).inputValue(),"high");
  await reopened.locator("textarea").fill("SIDE_QUESTION_AFTER_RESTART");
  await reopened.getByRole("button",{name:"发送侧聊",exact:true}).click();
  await reopened.getByText("SIDE_ANSWER",{exact:true}).nth(1).waitFor();
+ assert.equal(requests.at(-1).model,"alternate");
+ assert.equal(requests.at(-1).reasoning_effort,"high");
  assert(JSON.stringify(requests.at(-1).messages).includes("MAIN_FINISHED"));
+ assert(!JSON.stringify(requests.at(-1).messages).includes("SIDE_QUESTION_THREE"));
  assert.equal(JSON.stringify(requests.at(-1).messages).split("BASE_CONTEXT").length,2);
  await reopened.locator("textarea").fill("Unsaved side draft 原文");
  await page.waitForTimeout(800);
@@ -121,7 +203,7 @@ async function select(){
   return image.toPNG().toString("base64");
  });
  fs.writeFileSync(path.join(root,"build","side-chat-e2e.png"),Buffer.from(snapshot,"base64"));
- console.log("Side chat E2E passed: quote, concurrent main, independent cancel, close/reopen, persisted history/draft; no remote providers.");
+ console.log("Side chat E2E passed: per-chat model and effort, panel tab, three chats, background stream, separate drafts and histories, last selection, quotes, independent stop and sync; no remote providers.");
 }finally{
  finishMain?.();finishSide?.();if(app)await app.close();server.closeAllConnections?.();await new Promise(resolve=>server.close(resolve));
  fs.rmSync(fixture,{recursive:true,force:true,maxRetries:8,retryDelay:100});

@@ -233,7 +233,10 @@ function remoteWorkspaces(context) {
       if (parent.disconnected || parent.moving) throw new Error("SSH 连接已断开，请重新打开父会话");
       if (typeof params.draft !== "string" || params.draft.length > 20000 || typeof params.title !== "string")
         throw new Error("侧聊引用无效");
-      const savedSide = rows().find(side => side.sideParent === row.sessionId && keyOf(side.binding) === keyOf(row.binding) && !side.archived);
+      const savedSide = params.create !== true && rows().find(side => side.sideParent === row.sessionId &&
+        keyOf(side.binding) === keyOf(row.binding) && side.project === row.project && !side.archived &&
+        (params.sideId === undefined || side.id === params.sideId));
+      if (params.sideId !== undefined && !savedSide) throw new Error("找不到当前主对话下的指定侧聊");
       if (savedSide) return { handled: true, value: await openRow(savedSide, { background: true }) };
       const created = await parent.transport.request("sessions.side", { draft: params.draft });
       const result = await openRow({ ...row, id: undefined, sessionId: created.sessionId,

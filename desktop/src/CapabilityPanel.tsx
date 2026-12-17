@@ -8,6 +8,7 @@ import {
   FolderTree,
   ChartPie,
   PanelRight,
+  MessagesSquare,
 } from "lucide-react";
 import type { SessionView, FileChange } from "./types";
 import ChangesPanel from "./ChangesPanel";
@@ -19,6 +20,36 @@ import PipelineTree from "./PipelineTree";
 import { CORE } from "./edition";
 import ContextPanel from "./ContextPanel";
 import { t, tx } from "./i18n";
+
+export function PanelTabs({ tab, setTab, canSide = true }: {
+  tab: string; setTab: (tab: string) => void; canSide?: boolean;
+}) {
+  return (
+    <div className="panel-tabs">
+      {[
+        { id: "changes", label: t("变更"), icon: FileDiff },
+        { id: "activity", label: t("活动"), icon: Activity },
+        { id: "agents", label: t("代理"), icon: Bot },
+        { id: "files", label: t("文件"), icon: FolderTree },
+        { id: "context", label: t("上下文"), icon: ChartPie },
+        { id: "side", label: t("侧聊"), icon: MessagesSquare },
+      ].map(({ id, label, icon: Icon }) => (
+        <button
+          key={id}
+          disabled={id === "side" && !canSide}
+          className={tab === id ? "active" : ""}
+          title={label}
+          aria-label={label}
+          aria-pressed={tab === id}
+          onClick={() => setTab(id)}
+        >
+          <Icon size={14} />
+          <span>{label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
 
 export default function CapabilityPanel({
   session,
@@ -51,27 +82,7 @@ export default function CapabilityPanel({
   useEffect(() => setHistoryWorker(null), [session?.id]);
   return (
     <aside className="inspector">
-      <div className="panel-tabs">
-        {[
-          { id: "changes", label: t("变更"), icon: FileDiff },
-          { id: "activity", label: t("活动"), icon: Activity },
-          { id: "agents", label: t("代理"), icon: Bot },
-          { id: "files", label: t("文件"), icon: FolderTree },
-          { id: "context", label: t("上下文"), icon: ChartPie },
-        ].map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            className={tab === id ? "active" : ""}
-            title={label}
-            aria-label={label}
-            aria-pressed={tab === id}
-            onClick={() => setTab(id)}
-          >
-            <Icon size={14} />
-            <span>{label}</span>
-          </button>
-        ))}
-      </div>
+      <PanelTabs tab={tab} setTab={setTab} canSide={!!session && !session.sideChat} />
       {!session ? (
         <div className="panel-empty">
           <PanelRight size={28} />

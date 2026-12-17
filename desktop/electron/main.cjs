@@ -630,7 +630,10 @@ async function invoke(method, params) {
     if (!parent || parent.transport.closed) throw new Error("请先打开父会话");
     if (typeof params.draft !== "string" || params.draft.length > 20000 || typeof params.title !== "string")
       throw new Error("侧聊引用无效");
-    const savedSide = catalog.list(parent.project).find(row => row.sideParent === parent.resumeId && !row.archived && !row.error);
+    const savedSide = params.create !== true && catalog.list(parent.project).find(row =>
+      row.sideParent === parent.resumeId && !row.archived && !row.error &&
+      (params.sideId === undefined || row.id === params.sideId));
+    if (params.sideId !== undefined && !savedSide) throw new Error("找不到当前主对话下的指定侧聊");
     if (savedSide) {
       const initial = await createSession(savedSide.project, savedSide.sessionId);
       saveWorkspace();
@@ -949,7 +952,7 @@ app.whenReady().then(() => {
     if (typeof method !== "string" || !params || typeof params !== "object")
       throw new Error("Invalid request");
     if (quitting) throw new Error("正在保存并退出，请稍候");
-    if (/^(remote\.(open|forget)|app\.initialize|chat\.(open|copy)|layout\.save|attachments\.import|execution\.set|collaboration\.set|permissions\.set|config\.(save|select|delete|reasoning)|workspace\.save|archive\.restore|project\.(open|create|update|close|remove|delete)|session\.(open|new|select|update|fork|move|delete|close|activate)|catalog\.)/.test(method)) {
+    if (/^(remote\.(open|forget)|app\.initialize|chat\.(open|copy)|layout\.save|attachments\.import|execution\.set|collaboration\.set|permissions\.set|config\.(save|select|delete|reasoning)|workspace\.save|archive\.restore|project\.(open|create|update|close|remove|delete)|session\.(open|new|select|update|fork|move|delete|close|activate|side$)|catalog\.)/.test(method)) {
       const operation = workspaceQueue.then(() => invoke(method, params));
       workspaceQueue = operation.catch(() => {});
       return operation;
