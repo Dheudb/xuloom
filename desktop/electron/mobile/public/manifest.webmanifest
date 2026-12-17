@@ -1,0 +1,13 @@
+{
+  "name": "Xuloom 手机远控",
+  "short_name": "Xuloom",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f8fa",
+  "theme_color": "#ffffff",
+  "icons": [
+    { "src": "/192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

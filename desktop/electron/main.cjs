@@ -30,6 +30,10 @@ process.env.XULOOM_DATA_DIR = dataRoot;
 const sessions = new Map();
 let window;
 let uiReady = false;
+const mobile = require("./mobile/desktop.cjs").createMobile({
+  sessions, catalogRow: id => catalog.find(id),
+  send: payload => { if (window && !window.isDestroyed()) window.webContents.send("mobile:event", payload); },
+});
 const pendingLinks = startupLinks(process.argv);
 // Normal secondary workbenches remain allowed. Only URL launches forward to
 // the primary instance, avoiding another writer and another empty window.
@@ -943,6 +947,10 @@ app.whenReady().then(() => {
   window.webContents.session.setPermissionRequestHandler(
     (_webContents, _permission, callback) => callback(false),
   );
+  window.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) mobile.stop();
+  });
+  window.webContents.on("render-process-gone", mobile.stop);
   ipcMain.handle("workbench:invoke", async (event, method, params) => {
     if (
       event.sender !== window.webContents ||
@@ -952,6 +960,7 @@ app.whenReady().then(() => {
     if (typeof method !== "string" || !params || typeof params !== "object")
       throw new Error("Invalid request");
     if (quitting) throw new Error("正在保存并退出，请稍候");
+    if (method.startsWith("mobile.")) return mobile.invoke(method, params);
     if (/^(remote\.(open|forget)|app\.initialize|chat\.(open|copy)|layout\.save|attachments\.import|execution\.set|collaboration\.set|permissions\.set|config\.(save|select|delete|reasoning)|workspace\.save|archive\.restore|project\.(open|create|update|close|remove|delete)|session\.(open|new|select|update|fork|move|delete|close|activate|side$)|catalog\.)/.test(method)) {
       const operation = workspaceQueue.then(() => invoke(method, params));
       workspaceQueue = operation.catch(() => {});
@@ -994,6 +1003,7 @@ app.whenReady().then(() => {
 });
 app.on("window-all-closed", () => app.quit());
 app.on("before-quit", (event) => {
+  mobile.stop();
   if (quitting || (!sessions.size && !configTransport)) return;
   event.preventDefault();
   quitting = true;

@@ -1,0 +1,43 @@
+* { box-sizing: border-box }
+:root { font: 15px/1.58 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; color: #1b3040; background: #edf1f5 }
+body { margin: auto; max-width: 760px; background: #f6f8fa; height: 100vh; height: 100dvh; display: flex; flex-direction: column }
+[hidden] { display: none !important }
+header, #controls, nav div { display: flex; align-items: center; gap: 8px }
+header, nav, footer { background: white; padding: 12px 16px }
+header { padding-top: calc(12px + env(safe-area-inset-top)); font-size: 18px; letter-spacing: -.4px }
+img { border-radius: 27% }
+button, select, textarea { font: inherit; color: inherit; border: none; background: none; min-width: 0; touch-action: manipulation }
+button { font-weight: 550; border-radius: 12px; padding: 10px 14px; cursor: pointer; white-space: nowrap; background: #e9eff4 }
+button:disabled { opacity: .48 }
+#leave { background: transparent; padding: 6px; color: #657585; font-size: 14px }
+#network { font-size: 12px; color: #997021; margin-left: auto; letter-spacing: 0 }
+#network.live { color: #13785d }
+#network::before { content: ""; display: inline-block; width: 7px; height: 7px; background: currentColor; border-radius: 50%; margin-right: 6px }
+#pair { margin: auto; padding: 24px; text-align: center; max-width: 380px }
+#pair h1 { font-size: 22px; margin-bottom: 4px }
+#pair p { color: #677989 }
+#digits { font-size: 38px; letter-spacing: .16em; font-variant-numeric: tabular-nums }
+main { flex: 1; min-height: 0; display: flex; flex-direction: column }
+nav { border-bottom: 1px solid #e6ebf0; padding-top: 0 }
+select { font-size: 16px; text-overflow: ellipsis; cursor: pointer; padding: 5px 0; border-radius: 6px }
+#sessions { width: 100%; font-weight: 650; font-size: 17px }
+nav div, #activity { font-size: 12px; color: #647988 }
+#access { margin-left: auto }
+#access.full { color: #ac5610 }
+#log { flex: 1; overflow: auto; padding: 8px 17px; overscroll-behavior: contain; overflow-anchor: none }
+article { overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.72; margin: 16px 0 }
+article.user { color: #1f405e; background: #dfedfa; padding: 9px 14px; margin-left: auto; max-width: 88%; width: fit-content; border-radius: 18px 18px 4px 18px }
+article.assistant::before { content: "Xuloom"; color: #627a8a; display: block; font-size: 12px; font-weight: 600; margin-bottom: 4px }
+#activity { padding: 6px 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+#activity:empty { display: none }
+#permission { padding: 12px 16px; background: #fff9ed; overflow: auto; max-height: 42dvh; overflow-wrap: anywhere }
+#detail { white-space: pre-wrap; font-size: 14px }
+#allow { margin-left: 8px }
+footer { padding: 12px 14px max(12px,env(safe-area-inset-bottom)); border-top: 1px solid #e6ebf0 }
+#notice { color: #a34e28; font-size: 13px; margin: 0 0 8px }
+textarea { width: 100%; resize: none; display: block; padding: 6px; font-size: 16px; margin-bottom: 6px }
+#models { flex: 1; width: 0; font-size: 14px; color: #425d71; min-height: 42px }
+#send, #allow, #retry { background: #24475e; color: white }
+#stop { background: #fff0ef; color: #ad3a37 }
+#takeover { background: #e5f1ff; color: #165698 }
+@media (max-width: 380px) { button { padding-inline: 10px } #controls { gap: 5px } }

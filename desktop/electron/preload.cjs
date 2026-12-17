@@ -15,6 +15,11 @@ contextBridge.exposeInMainWorld("xuloom", {
   },
   invoke: (method, params) =>
     ipcRenderer.invoke("workbench:invoke", method, params || {}),
+  onMobile: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("mobile:event", handler);
+    return () => ipcRenderer.removeListener("mobile:event", handler);
+  },
   onEvent: (callback) => {
     const handler = (_event, payload) => callback(payload);
     ipcRenderer.on("workbench:event", handler);

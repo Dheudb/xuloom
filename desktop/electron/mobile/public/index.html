@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <meta name="theme-color" content="#ffffff">
+  <title>Xuloom · 手机远控</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/192.png">
+  <link rel="icon" href="/192.png">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header><img src="/192.png" alt="" width="31" height="31"><b>Xuloom</b>
+    <small id="network" role="status">正在连接</small>
+    <button id="leave" hidden>断开</button>
+  </header>
+  <section id="pair">
+    <img src="/192.png" alt="" width="58" height="58">
+    <h1 id="heading">正在连接电脑</h1>
+    <strong id="digits"></strong>
+    <p id="hint">请保持电脑上的 Xuloom 运行。</p>
+    <button id="retry" hidden>重新连接</button>
+  </section>
+  <main hidden>
+    <nav>
+      <select id="sessions" aria-label="切换会话"></select>
+      <div><span id="status"></span><span id="access"></span></div>
+    </nav>
+    <section id="log" aria-label="最近消息"></section>
+    <div id="activity"></div>
+    <section id="permission" hidden>
+      <strong id="tool"></strong><pre id="detail"></pre>
+      <button id="deny">拒绝</button><button id="allow">允许一次</button>
+    </section>
+    <footer>
+      <p id="notice" role="alert" hidden></p>
+      <textarea id="text" rows="2" maxlength="8000" placeholder="给电脑上的 Xuloom 发消息…" aria-label="输入消息"></textarea>
+      <div id="controls">
+        <select id="models" aria-label="切换模型"></select>
+        <button id="stop" hidden>停止</button>
+        <button id="takeover" hidden>接管</button>
+        <button id="send">发送</button>
+      </div>
+    </footer>
+  </main>
+</body>
+</html>

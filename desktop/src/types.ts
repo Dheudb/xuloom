@@ -236,6 +236,7 @@ declare global {
         method: string,
         params?: Record<string, unknown>,
       ): Promise<T>;
+      onMobile?(callback: (event: import("./Mobile").MobileEvent) => void): () => void;
       onEvent(callback: (event: EngineEvent) => void): () => void;
     };
   }

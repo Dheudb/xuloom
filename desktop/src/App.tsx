@@ -20,6 +20,7 @@ import {
 import type { SessionView, ModelConfig, SessionCatalog, PermissionMode, FileChange, Attachment } from "./types";
 import { applyEvent, beginTurn, createSession } from "./state";
 import CapabilityPanel, { PanelTabs } from "./CapabilityPanel";
+import { Mobile } from "./Mobile";
 import { InteractionCard } from "./Dialogs";
 import Markdown from "./Markdown";
 import { ReferenceNavigation } from "./ReferenceNavigation";
@@ -716,6 +717,8 @@ export default function App() {
         <SessionSidebar catalog={catalog} activeId={activeId} live={sessions} opening={opening}
           action={workspaceAction} openProject={openProject} onError={onError} />
         <div className="sidebar-bottom">
+          <Mobile sessions={sessions} activeId={activeId} setSessions={setSessions}
+            blocked={!!(opening || importing || modelChanging || permissionChanging || collaborationChanging || steeringSending || sidePending)} />
           {!CORE && <button className="sidebar-action" aria-label={t("Scaling 蜂群")} onClick={() => setScalingOpen(true)}><Workflow size={16} />{t("Scaling 蜂群")} <span className="scaling-beta">{t("实验阶段")}</span></button>}
           <button
             className="sidebar-action"
