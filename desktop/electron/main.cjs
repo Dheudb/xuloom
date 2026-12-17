@@ -31,7 +31,51 @@ const sessions = new Map();
 let window;
 let uiReady = false;
 const mobile = require("./mobile/desktop.cjs").createMobile({
-  sessions, catalogRow: id => catalog.find(id), copy: text => clipboard.writeText(text),
+  sessions, snapshot: () => catalog.snapshot(), copy: text => clipboard.writeText(text),
+  activeId: () => activeSessionId,
+  defaultDirectory: () => ensureWorkspace(workspaceSettings().defaultDirectory),
+  workspace: (request, valid, defaults) => {
+    const task = workspaceQueue.then(async () => {
+      if (quitting || !valid()) throw Error("Expired grant");
+      const snapshot = catalog.snapshot();
+      mobile.refresh(snapshot);
+      if (!valid()) throw Error("Unavailable");
+      const { session, action } = request;
+      if (action === "newChat" || action === "newProject") {
+        const { createChat, locations } = require("./mobile/workspace.cjs");
+        const result = await createChat(catalog, snapshot, { ...locations(snapshot, defaults), directory: defaults.directory }, request, valid);
+        broadcastCatalog();
+        return result;
+      }
+      const row = catalog.find(session);
+      if (action === "newSide") {
+        if (row.sideParent || !sessions.has(session)) return { error: "请先打开主对话。" };
+        const result = await invoke("session.side", { session, draft: "", title: "侧聊 · " + (row.title || "新会话"), create: true });
+        return { created: result.id };
+      }
+      if (action === "rename" || action === "pin") {
+        await invoke("session.update", { id: session, patch: action === "pin" ? { pinned: request.pinned } : { title: request.name } });
+        return {};
+      }
+      throw Error("Invalid operation");
+    });
+    workspaceQueue = task.catch(() => {});
+    return task;
+  },
+  load: (grant, valid) => {
+    const task = workspaceQueue.then(async () => {
+      if (quitting || !valid()) throw Error("Expired grant");
+      const snapshot = catalog.snapshot();
+      mobile.refresh(snapshot);
+      if (!valid()) throw Error("Session unavailable");
+      const row = [...snapshot.standalone, ...snapshot.projects.flatMap(p => p.sessions)].find(r => r.id === grant.id);
+      if (!row || row.permissionMode !== grant.permission) throw Error("Session unavailable");
+      const initial = await createSession(grant.project, grant.sessionId, row);
+      if (!initial.existingId) sessions.get(initial.id).mobileLoaded = true;
+    });
+    workspaceQueue = task.catch(() => {});
+    return task;
+  },
   send: payload => { if (window && !window.isDestroyed()) window.webContents.send("mobile:event", payload); },
 });
 const pendingLinks = startupLinks(process.argv);
@@ -162,6 +206,7 @@ function settingsFailure(error, prefix = "工作台设置更新失败，请检�
 }
 function broadcastCatalog() {
   const local = catalog.snapshot();
+  mobile.refresh(local);
   const snapshot = { ...local, projects: [...local.projects, ...remote.projects()], navigationIssues: remote.issues(), revision: ++catalogRevision };
   if (window && !window.isDestroyed())
     window.webContents.send("workbench:event", { type: "catalog_changed", catalog: snapshot });
@@ -329,10 +374,11 @@ function globalConfig() {
   }
   return configTransport;
 }
-async function createSession(project, resumeId) {
+async function createSession(project, resumeId, mobileRow) {
   project = fs.realpathSync(project);
   if (!fs.statSync(project).isDirectory()) throw new Error("项目目录不存在");
-  const row = resumeId ? catalog.find(sessionKey(project, resumeId)) : catalog.create(project);
+  if (mobileRow && mobileRow.id !== sessionKey(project, resumeId)) throw Error("Session changed");
+  const row = mobileRow || (resumeId ? catalog.find(sessionKey(project, resumeId)) : catalog.create(project));
   resumeId = row.sessionId;
   const id = row.id;
   if (sessions.has(id)) {
@@ -340,7 +386,7 @@ async function createSession(project, resumeId) {
     if (previous.closed || previous.closeError) await disposeSession(id);
     else return { existingId: id };
   }
-  await ensureCapacity();
+  await ensureCapacity(!!mobileRow, row.sideParent ? sessionKey(project, row.sideParent) : undefined);
   const transport = new EngineTransport({
     python: resolveEnginePython({
       packaged: app.isPackaged,
@@ -360,8 +406,9 @@ async function createSession(project, resumeId) {
     const initial = await transport.request("initialize", {
       sessionId: resumeId,
       permissionMode: row.permissionMode,
-      inheritPreferences: true,
+      inheritPreferences: !mobileRow,
     });
+    localSource.permissionMode = initial.permissionMode;
     if (initial.permissionMode !== row.permissionMode) await updateRow(row, { permissionMode: initial.permissionMode });
     const value = { id, ...initial, scope: row.scope, title: row.title, savedDraft: row.draft || "", savedDraftEditId: row.draftEditId || "", savedAttachments: attachments.list(row, row.draftAttachments || []) };
     // Background schedule/navigation paths can load a transport before the
@@ -375,9 +422,10 @@ async function createSession(project, resumeId) {
   }
 }
 
-async function ensureCapacity() {
+async function ensureCapacity(mobileLoad = false, keepId) {
   if (sessions.size < 8) return;
-  const idle = [...sessions.entries()].find(([key, source]) => key !== activeSessionId && !running(source));
+  const candidates = [...sessions.entries()].filter(([key, source]) => key !== activeSessionId && key !== keepId && !running(source));
+  const idle = (mobileLoad && candidates.find(([, source]) => source.mobileLoaded)) || candidates[0];
   if (!idle) throw new Error("已有 8 个运行中的会话，请先停止一个任务");
   await disposeSession(idle[0]);
 }
@@ -851,6 +899,7 @@ async function invoke(method, params) {
     await updateRow(row, { permissionMode: params.mode });
     try {
       const result = await source.transport.request(method, { mode: params.mode });
+      source.permissionMode = params.mode;
       broadcastCatalog();
       return result;
     } catch {

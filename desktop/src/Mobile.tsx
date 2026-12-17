@@ -1,14 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { QRCodeSVG } from "qrcode.react";
 import { Smartphone, X } from "lucide-react";
 import { t } from "./i18n";
-import { mobileRequest, title, type MobileContext, type MobileRequest } from "./mobileSession";
+import { mobileRequest, type MobileContext, type MobileRequest } from "./mobileSession";
 import "./mobile.css";
 
 type Status = {
   phase: "off" | "starting" | "checking" | "scan" | "pending" | "online";
-  setup?: string; url?: string; origin?: string; ids?: string[]; expires?: number; code?: string; error?: string;
+  synced?: boolean; setup?: string; url?: string; origin?: string; ids?: string[]; expires?: number; code?: string; error?: string;
 };
 export type MobileEvent = { type: "status"; status: Status } | { type: "request"; request: MobileRequest; id: string };
 
@@ -17,7 +17,13 @@ export function Mobile(props: MobileContext) {
   latest.current = props;
   const [status, setStatus] = useState<Status>({ phase: "off" });
   const [open, setOpen] = useState(false);
-  const [selected, setSelected] = useState<string[]>([]);
+  const [extra, setExtra] = useState<string[]>([]);
+  async function addFolder() {
+    try {
+      const folder = await window.xuloom.invoke<string | null>("project.choose");
+      if (folder) setExtra(old => [...new Set([...old, folder])]);
+    } catch { setError(t("无法打开文件夹选择器")); }
+  }
   const [origin, setOrigin] = useState("");
   const [route, setRoute] = useState("temporary");
   const fixed = route === "custom";
@@ -25,8 +31,18 @@ export function Mobile(props: MobileContext) {
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now());
   const dialog = useRef<HTMLDialogElement>(null);
-  const available = props.sessions.filter(s => !s.remote && !s.disconnected);
-  const ids = selected.filter(id => available.some(s => s.id === id));
+  const available = useMemo(() => {
+    if (!open) return [];
+    const rows = [
+      ...(props.catalog.standalone || []).map(s => ({ ...s, group: t("独立会话") })),
+      ...props.catalog.projects.filter(p => !p.archived && !p.error && !p.remote)
+        .flatMap(p => p.sessions.map(s => ({ ...s, group: p.name }))),
+    ];
+    return rows.filter(s => !s.remote && !s.archived && !s.error)
+      .sort((a, b) => Number(b.id === props.activeId) - Number(a.id === props.activeId) || b.updated - a.updated);
+  }, [props.catalog, props.activeId, open]);
+  const grants = new Set(status.ids);
+  const shared = available.filter(s => grants.has(s.id));
   const off = status.phase === "off";
   useEffect(() => window.xuloom?.onMobile?.(event => {
     if (event.type === "status") {
@@ -55,10 +71,10 @@ export function Mobile(props: MobileContext) {
   const seconds = Math.max(0, Math.ceil(((status.expires || 0) - now) / 1000));
   return <>
     <button className="sidebar-action" onClick={() => {
-      setSelected([props.activeId]); setOpen(true); setError("");
+      setOpen(true); setError("");
     }}>
       <Smartphone size={16}/>{t("手机远控")}
-      {!off && <span className="mobile-live">{status.phase === "online" ? t("已连接") : t("配对中")}</span>}
+      {!off && <span className="mobile-live">{status.synced ? t("已连接") : t("配对中")}</span>}
     </button>
     {open && createPortal(<dialog className="mobile-link" ref={dialog} aria-label={t("手机远控")}
       onCancel={() => setOpen(false)}>
@@ -66,16 +82,17 @@ export function Mobile(props: MobileContext) {
         <button className="icon-button" aria-label={t("关闭")} onClick={() => setOpen(false)}><X size={18}/></button>
       </header>
       {off ? <>
-        <p>{t("选择可在手机上查看和操作的本地会话。电脑需保持运行。")}</p>
-        <div className="mobile-list">
-          {!available.length && <p>{t("请先在电脑上打开一个本地会话。")}</p>}
-          {available.map(s => <label key={s.id}>
-            <input type="checkbox" checked={ids.includes(s.id)} onChange={e =>
-              setSelected(e.target.checked ? [...ids, s.id] : ids.filter(id => id !== s.id))}/>
-            <span>{s.sideChat && !title(s).startsWith(t("侧聊")) && t("侧聊 · ")}{title(s)}</span>
-            <small>{s.permissionMode === "full" ? t("完全访问") : t("按需审批")}</small>
-          </label>)}
+        <p><strong>{t("连接整个本地工作区")}</strong></p>
+        <p>{t("手机可访问现有和新增的本地项目、独立对话与侧聊。归档、异常和 SSH 会话除外。")}</p>
+        <div className="mobile-selection">
+          <strong>{t("项目文件夹")}</strong>
+          <button onClick={addFolder}>{t("添加共享文件夹")}</button>
         </div>
+        <small>{t("可浏览默认工作目录和本地项目目录，在其中创建项目与对话。")}</small>
+        {extra.map(folder => <div className="mobile-selection" key={folder}>
+          <small>{folder}</small>
+          <button aria-label={t("移除")} onClick={() => setExtra(old => old.filter(item => item !== folder))}><X size={14}/></button>
+        </div>)}
         <label className="mobile-custom">{t("连接方式")}
           <select value={route} onChange={e => { setRoute(e.target.value); setError(""); }}>
             <option value="temporary">{t("临时网址 · localhost.run")}</option>
@@ -105,17 +122,20 @@ export function Mobile(props: MobileContext) {
           <p>{t("确认剩余 {seconds} 秒", { seconds })}</p>
         </>}
         {status.phase === "online" && <>
-          <strong>{t("手机已连接")}</strong>
+          <strong>{status.synced ? t("手机已连接") : t("已确认，等待手机同步")}</strong>
+          {!status.synced && <small>{t("若手机仍在等待，请点手机上的「我已确认，立即检查」。")}</small>}
           <p>{t("授权至 {time}，关闭此窗口可继续使用。", { time: new Date(status.expires!).toLocaleTimeString() })}</p>
         </>}
         <small>{status.origin}</small>
-        {available.filter(s => status.ids?.includes(s.id)).map(s =>
-          <small key={s.id}>{title(s)} · {s.permissionMode === "full" ? t("完全访问") : t("按需审批")}</small>)}
+        <small>{t("授权 {count} 个聊天，其中 {full} 个完全访问", { count: shared.length,
+          full: shared.filter(s => s.permissionMode === "full").length })}</small>
+        <small>{t("包括之后新增的本地聊天。手机可在共享目录中创建项目，并按会话权限执行任务。")}</small>
+        {extra.map(folder => <small key={folder}>{folder}</small>)}
       </div>}
       {(status.error || error) && <p role="alert">{error || status.error}</p>}
       <footer>
-        {off ? <button className="primary" disabled={!ids.length || (fixed && !origin.trim())}
-          onClick={() => run("start", { ids, funnel: route === "funnel", origin: fixed ? origin.trim().replace(/\/$/, "") : "" })}>{t("开启外网远控")}</button> :
+        {off ? <button className="primary" disabled={fixed && !origin.trim()}
+          onClick={() => run("start", { extra, funnel: route === "funnel", origin: fixed ? origin.trim().replace(/\/$/, "") : "" })}>{t("开启外网远控")}</button> :
           <button onClick={() => run("stop")}>{status.phase === "pending" ? t("拒绝并关闭") : t("关闭远控")}</button>}
         {(status.url || status.setup) && <button onClick={() => run("copy")}>
           {copied ? t("已复制，请勿分享") : status.setup ? t("复制授权链接") : t("复制配对链接")}</button>}

@@ -2,6 +2,21 @@
 // placeholder filled with a value that is never translated. English may use plural forms:
 // "{count, plural, one {# file} other {# files}}". `npm run i18n:check` lists messages without an entry.
 export const english: Record<string, string> = {
+  "连接整个本地工作区": "Connect to this local workspace",
+  "手机可访问现有和新增的本地项目、独立对话与侧聊。归档、异常和 SSH 会话除外。": "Access current and future local projects, standalone chats and side chats. Archived, unreadable and SSH chats are excluded.",
+  "项目文件夹": "Project folders",
+  "添加共享文件夹": "Share another folder",
+  "可浏览默认工作目录和本地项目目录，在其中创建项目与对话。": "Browse the default workspace and local project folders to create projects and chats.",
+  "包括之后新增的本地聊天。手机可在共享目录中创建项目，并按会话权限执行任务。": "Includes future local chats. The phone can create projects in shared folders and run tasks with each chat’s permissions.",
+  "无法打开文件夹选择器": "Could not open the folder picker",
+  "默认选择现有本地主聊和侧聊。历史聊天在手机打开时加载，电脑需保持运行。": "All current local chats and side chats are selected by default. History loads on demand. Keep this computer running.",
+  "已选 {count} / {total}": "Selected {count} / {total}",
+  "全选": "Select all",
+  "清空": "Clear",
+  "搜索项目、主聊或侧聊": "Search projects, chats or side chats",
+  "已确认，等待手机同步": "Approved, waiting for phone sync",
+  "若手机仍在等待，请点手机上的「我已确认，立即检查」。": "If the phone is still waiting, tap the confirmation check button on the phone.",
+  "授权 {count} 个聊天，其中 {full} 个完全访问": "Sharing {count} chats, {full} with full access",
   "临时网址 · localhost.run": "Temporary URL \u00b7 localhost.run",
   "固定公网网址 · Tailscale Funnel": "Stable public URL \u00b7 Tailscale Funnel",
   "仅电脑需登录 Tailscale。首次使用需在浏览器授权 Funnel，将配对页公开到互联网。手机无需安装客户端。": "Sign in to Tailscale on the computer. First use requires approving Funnel in a browser to make the pairing page public. No mobile app required.",

@@ -9,11 +9,8 @@
 .mobile-link p { color: var(--text-secondary); line-height: 1.65; margin: 12px 0 }
 .mobile-link .mobile-warning { color: var(--warning); background: var(--warning-soft); padding: 10px 12px; border-radius: 10px; font-size: 13px }
 .mobile-link [role=alert] { color: var(--danger) }
-.mobile-list { border-block: 1px solid var(--line); max-height: 175px; overflow: auto }
 .mobile-link label { padding-block: 10px; cursor: pointer }
-.mobile-link label span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .mobile-link small { color: var(--text-muted); overflow-wrap: anywhere }
-.mobile-link input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--action) }
 .mobile-link input[type=url] { width: 100%; border: 1px solid var(--line-strong); border-radius: 8px; padding: 8px }
 .mobile-custom { margin-top: 7px }
 .mobile-center { display: grid; justify-items: center; text-align: center; gap: 6px; padding: 14px 0 }
@@ -21,3 +18,7 @@
 .mobile-code { font-size: 36px; letter-spacing: 8px; font-variant-numeric: tabular-nums }
 .mobile-custom select { flex: 1; min-width: 0; background: var(--surface); color: var(--text); border: 1px solid var(--line-strong); border-radius: 9px; padding: 9px }
 .mobile-center small { max-width: 100%; line-height: 1.6 }
+.mobile-selection { display: flex; align-items: center; gap: 8px; margin: 8px 0 }
+.mobile-selection strong { margin-right: auto }
+.mobile-selection button { padding: 5px 11px; font-size: 13px }
+.mobile-center { grid-template-columns: minmax(0, 1fr) }

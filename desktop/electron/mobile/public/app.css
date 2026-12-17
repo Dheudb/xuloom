@@ -1,43 +1,106 @@
-* { box-sizing: border-box }
-:root { font: 15px/1.58 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; color: #1b3040; background: #edf1f5 }
-body { margin: auto; max-width: 760px; background: #f6f8fa; height: 100vh; height: 100dvh; display: flex; flex-direction: column }
-[hidden] { display: none !important }
-header, #controls, nav div { display: flex; align-items: center; gap: 8px }
-header, nav, footer { background: white; padding: 12px 16px }
-header { padding-top: calc(12px + env(safe-area-inset-top)); font-size: 18px; letter-spacing: -.4px }
-img { border-radius: 27% }
-button, select, textarea { font: inherit; color: inherit; border: none; background: none; min-width: 0; touch-action: manipulation }
-button { font-weight: 550; border-radius: 12px; padding: 10px 14px; cursor: pointer; white-space: nowrap; background: #e9eff4 }
-button:disabled { opacity: .48 }
-#leave { background: transparent; padding: 6px; color: #657585; font-size: 14px }
-#network { font-size: 12px; color: #997021; margin-left: auto; letter-spacing: 0 }
-#network.live { color: #13785d }
-#network::before { content: ""; display: inline-block; width: 7px; height: 7px; background: currentColor; border-radius: 50%; margin-right: 6px }
-#pair { margin: auto; padding: 24px; text-align: center; max-width: 380px }
-#pair h1 { font-size: 22px; margin-bottom: 4px }
-#pair p { color: #677989 }
-#digits { font-size: 38px; letter-spacing: .16em; font-variant-numeric: tabular-nums }
-main { flex: 1; min-height: 0; display: flex; flex-direction: column }
-nav { border-bottom: 1px solid #e6ebf0; padding-top: 0 }
-select { font-size: 16px; text-overflow: ellipsis; cursor: pointer; padding: 5px 0; border-radius: 6px }
-#sessions { width: 100%; font-weight: 650; font-size: 17px }
-nav div, #activity { font-size: 12px; color: #647988 }
-#access { margin-left: auto }
-#access.full { color: #ac5610 }
-#log { flex: 1; overflow: auto; padding: 8px 17px; overscroll-behavior: contain; overflow-anchor: none }
-article { overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.72; margin: 16px 0 }
-article.user { color: #1f405e; background: #dfedfa; padding: 9px 14px; margin-left: auto; max-width: 88%; width: fit-content; border-radius: 18px 18px 4px 18px }
-article.assistant::before { content: "Xuloom"; color: #627a8a; display: block; font-size: 12px; font-weight: 600; margin-bottom: 4px }
-#activity { padding: 6px 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-#activity:empty { display: none }
-#permission { padding: 12px 16px; background: #fff9ed; overflow: auto; max-height: 42dvh; overflow-wrap: anywhere }
-#detail { white-space: pre-wrap; font-size: 14px }
-#allow { margin-left: 8px }
-footer { padding: 12px 14px max(12px,env(safe-area-inset-bottom)); border-top: 1px solid #e6ebf0 }
-#notice { color: #a34e28; font-size: 13px; margin: 0 0 8px }
-textarea { width: 100%; resize: none; display: block; padding: 6px; font-size: 16px; margin-bottom: 6px }
-#models { flex: 1; width: 0; font-size: 14px; color: #425d71; min-height: 42px }
-#send, #allow, #retry { background: #24475e; color: white }
-#stop { background: #fff0ef; color: #ad3a37 }
-#takeover { background: #e5f1ff; color: #165698 }
-@media (max-width: 380px) { button { padding-inline: 10px } #controls { gap: 5px } }
+* { box-sizing:border-box }
+:root { color-scheme:light dark; --bg:#fff; --soft:#f4f5f6; --ink:#1b1c1e; --muted:#6a7078; --line:#e6e7e9; --green:#11805a; --warn:#aa5115; --selected:#e9edf1; font:15px/1.58 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif; color:var(--ink); background:var(--soft) }
+@media(prefers-color-scheme:dark) {
+  :root { --bg:#18191b; --soft:#252629; --ink:#f4f4f4; --muted:#a6abb3; --line:#36383d; --green:#6cdaba; --warn:#ffb984; --selected:#34373c }
+}
+[hidden], .symbols { display:none!important }
+body { margin:auto; max-width:760px; background:var(--bg); height:100vh; height:100dvh; display:flex; flex-direction:column; overflow:hidden }
+svg { width:21px; height:21px; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; fill:none; flex:none }
+img { border-radius:27% }
+button, select, textarea, input { font:inherit; color:inherit; border:none; background:none; min-width:0; touch-action:manipulation }
+input, textarea, select { font-size:16px }
+button { font-weight:500; border-radius:14px; padding:10px 14px; cursor:pointer; background:var(--soft) }
+button:disabled, select:disabled { opacity:.5 }
+button:active { filter:brightness(.88); background:var(--selected) }
+header, .bar, .row, .meta, .info, #controls, .search, .project, .choice { display:flex; align-items:center; gap:9px }
+header { padding:calc(8px + env(safe-area-inset-top)) 10px 9px; border-bottom:1px solid var(--line); gap:4px }
+.icon { display:grid; place-items:center; padding:0; width:42px; height:42px; background:none; flex:none }
+.title, .row span, .search input, .project .row { flex:1; min-width:0 }
+.title { padding:0 6px }
+.title b, .meta small, .row span { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+.title b { font-size:16px; letter-spacing:-.2px }
+.meta small, .info, #activity, .row small, .caption { color:var(--muted); font-size:12px }
+#network { flex:none }
+#network::before { content:""; display:inline-block; width:7px; height:7px; background:var(--warn); border-radius:50%; margin-right:5px }
+#network.live::before { background:var(--green) }
+#group:not(:empty)::before { content:"/"; padding-right:8px }
+#pair, #empty { margin:auto; padding:24px; text-align:center; max-width:380px }
+h1 { font-size:23px; margin-bottom:14px }
+#pair p { color:var(--muted) }
+#digits { font-size:38px; letter-spacing:.15em; font-variant-numeric:tabular-nums }
+#retry { margin-top:12px }
+main { flex:1; min-height:0; display:flex; flex-direction:column }
+#log, #sideLog { flex:1; overflow:auto; padding:8px 19px; overscroll-behavior:contain; overflow-anchor:none }
+article { overflow-wrap:anywhere; white-space:pre-wrap; line-height:1.72; margin:18px 0; font-size:16px }
+article.user { background:var(--soft); padding:10px 16px; margin-left:auto; max-width:88%; width:fit-content; border-radius:21px }
+article.assistant::before { content:"Xuloom"; color:var(--muted); display:block; font-size:12px; font-weight:600; margin-bottom:6px }
+#log:has(.welcome), #sideLog:has(.welcome) { display:grid; place-items:center }
+.welcome { text-align:center; color:var(--muted) }
+.welcome b { display:block; color:var(--ink); font-size:21px; margin-bottom:6px }
+.info, #activity { padding:4px 20px }
+#access, .bar button { margin-left:auto }
+#access.full, #notice, #error { color:var(--warn) }
+#activity { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+#activity:empty, .info:has(#status:empty) { display:none }
+#permission { padding:12px 16px; background:var(--soft); overflow:auto; max-height:42dvh; overflow-wrap:anywhere }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px }
+#allow { margin-left:8px }
+footer { margin:7px 12px max(12px,env(safe-area-inset-bottom)); border:1px solid var(--line); border-radius:25px; box-shadow:0 3px 16px #0000000a; padding:11px }
+footer:has(#text[hidden]):has(#notice[hidden]) { display:none }
+#notice, #error { font-size:13px; margin:0 0 8px }
+textarea { width:100%; resize:none; display:block; padding:3px 6px; margin-bottom:7px }
+select { text-overflow:ellipsis; cursor:pointer; padding:6px 2px; border-radius:8px }
+#models { flex:1; width:0; font-size:14px; color:var(--muted); min-height:40px }
+#effort { max-width:22%; font-size:14px }
+#controls button { flex:none; font-size:14px; padding:8px 10px; border-radius:20px }
+#send, #allow, #retry, #start, .primary { background:var(--ink); color:var(--bg) }
+#controls #send { display:grid; place-items:center; width:39px; height:39px; padding:0 }
+#stop { color:var(--warn) }
+dialog { color:inherit; background:var(--bg); padding:16px; border:0; overscroll-behavior:contain; overflow:auto; max-width:100vw }
+dialog::backdrop { background:#0a111a55 }
+dialog[open] { display:flex; flex-direction:column }
+#drawer { margin:0; width:min(88vw,390px); height:100%; max-height:100%; padding:calc(8px + env(safe-area-inset-top)) 12px max(8px,env(safe-area-inset-bottom)); border-radius:0 20px 20px 0 }
+.bar { font-size:18px; margin:0 0 12px 7px }
+.search { background:var(--soft); border-radius:14px; padding:9px 12px; margin-bottom:12px; color:var(--muted) }
+.search input { outline:0; color:var(--ink); width:0 }
+#sessions { overflow:auto; flex:1; min-height:0; overscroll-behavior:contain }
+.row { width:100%; padding:11px 10px; min-height:46px; gap:12px; border-radius:12px; text-align:left; background:none; font-size:15px; flex:none }
+.row svg { width:19px; height:19px }
+.project .icon { color:var(--muted) }
+.row.active { background:var(--selected); font-weight:600 }
+.caption { padding:16px 10px 5px; font-weight:600 }
+.account { margin:6px 0 0; padding:10px 0 0 10px; border-top:1px solid var(--line); font-size:14px }
+#leave { font-size:13px; background:none; color:var(--muted) }
+#sheet { margin:auto auto 0; width:min(100%,600px); border-radius:24px 24px 0 0; padding-bottom:max(20px,env(safe-area-inset-bottom)); max-height:88dvh }
+#body { overflow:auto; overscroll-behavior:contain }
+#body input[type=text], #body select, .primary { display:block; background:var(--soft); padding:12px; border-radius:13px; width:100%; margin:6px 0 12px }
+#body .primary { background:var(--ink); margin-bottom:0 }
+#body p { overflow-wrap:anywhere; margin:7px 4px; color:var(--muted); font-size:13px }
+.choice { gap:6px; padding:10px 0 }
+#folders { max-height:26dvh; overflow:auto; background:var(--soft); border-radius:14px }
+#folders .row { padding-block:8px }
+summary { overflow-wrap:anywhere; padding:12px 6px; cursor:pointer }
+@media(max-width:380px) { #controls { gap:4px } #controls button { padding-inline:7px } }
+#log .primary, #sideLog .primary, #body .primary:only-child { background:var(--soft); color:var(--muted); font-size:13px }
+.row small.live { color:var(--green) }
+#sideToggle, #sideNew, .side-toolbar, .side-context { display:flex; align-items:center; gap:6px }
+#sideToggle, #sideNew { flex:none; font-size:13px; padding:8px 10px; border-radius:19px }
+#sideToggle svg, #sideNew svg { width:17px; height:17px }
+#sideToggle[aria-expanded=true] { background:var(--ink); color:var(--bg) }
+#sidePane { display:flex; flex:1.7; min-height:0; flex-direction:column; border-top:1px solid var(--line); box-shadow:0 -4px 16px #00000008; border-radius:20px 20px 0 0 }
+.side-toolbar { padding:7px 8px 0 15px }
+#sidePicker { flex:1; font-weight:600; width:0 }
+.side-context { font-size:12px; color:var(--muted); padding:0 17px 4px; border-bottom:1px solid var(--line) }
+#sideSync { margin-left:auto; background:none; color:var(--ink); padding:6px 2px }
+#sideLog { min-height:0 }
+#sideLog article { font-size:15px; margin:10px 0 }
+#sideLog .welcome b { font-size:17px }
+#sideLog .welcome span { font-size:13px }
+@media(max-height:560px) {
+  main:has(#sidePane:not([hidden])) #log { flex:.38 }
+  main:has(#sidePane:not([hidden])) textarea { height:32px }
+  .side-toolbar { padding-top:0 }
+  #sidePane .welcome b { margin:0 }
+  #sidePane .welcome span { display:none }
+}
+#sideToggle.running::after { content:""; width:6px; height:6px; border-radius:50%; background:var(--green) }

@@ -36,19 +36,28 @@ function unpack(key, bytes, origin) {
 
 function command(body, ids) {
   const { action, session, revision, text, model, requestId, answer } = body;
+  if (action === "newChat" && typeof body.project === "string") return { action, project: body.project };
+  if (action === "newProject" && typeof body.name === "string" && body.name.trim() && body.name.length <= 100 &&
+      typeof body.createFolder === "boolean")
+    return { action, name: body.name.trim(), createFolder: body.createFolder, root: body.root, parts: body.parts };
   if (!ids.includes(session) || typeof revision !== "string") return;
   const base = { action, session, revision };
-  if (action === "stop") return base;
+  if (["stop", "newSide", "syncSide"].includes(action)) return base;
+  if (action === "pin" && typeof body.pinned === "boolean") return { ...base, pinned: body.pinned };
+  if (action === "rename" && typeof body.name === "string" && body.name.trim() && body.name.length <= 100)
+    return { ...base, name: body.name.trim() };
   if (["send", "append", "takeover"].includes(action) && typeof text === "string" && text.trim() && text.length <= 8000)
     return { ...base, text: text.trim() };
+  if (action === "effort" && typeof body.effort === "string") return { ...base, effort: body.effort };
   if (action === "model" && typeof model === "string") return { ...base, model };
   if (action === "respond" && typeof requestId === "string" && ["allow", "deny"].includes(answer))
     return { ...base, requestId, answer };
 }
 
 class MobileServer {
-  constructor({ dispatch, changed, tunnel = openTunnel, funnel = openFunnel, check = verify }) {
+  constructor({ dispatch, changed, directory, tunnel = openTunnel, funnel = openFunnel, check = verify }) {
     this.dispatch = dispatch;
+    this.directory = directory;
     this.changed = changed;
     this.tunnel = tunnel;
     this.funnel = funnel;
@@ -57,7 +66,7 @@ class MobileServer {
   status() {
     const s = this.current;
     if (!s) return { phase: "off", error: this.error };
-    return { phase: s.phase, ids: s.ids, origin: s.origin, expires: s.expires, setup: s.setup,
+    return { phase: s.phase, synced: !!s.synced, ids: s.ids, origin: s.origin, expires: s.expires, setup: s.setup,
       url: s.phase === "scan" ? s.origin + "/#" + s.key.toString("base64url") : undefined,
       code: s.phase === "pending" ? s.code : undefined };
   }
@@ -86,7 +95,7 @@ class MobileServer {
     this.phase(s, "online", 8 * 3600000);
   }
   async start(ids, fixed, funnel = false) {
-    if (this.current || (fixed && funnel) || !Array.isArray(ids) || !ids.length || ids.length > 8) throw Error("请先关闭已有连接并选择会话");
+    if (this.current || (fixed && funnel) || !Array.isArray(ids)) throw Error("请先关闭已有连接");
     let port = 0, origin;
     if (fixed) {
       const url = new URL(fixed);
@@ -165,26 +174,60 @@ class MobileServer {
       this.phase(s, "pending", 90000);
       return send({ pending: s.code });
     }
-    if (s.phase === "pending" && body.action === "state") return send({ pending: s.code });
+    if (s.phase === "pending" && ["check", "state"].includes(body.action))
+      return send({ pending: s.code, remaining: Math.max(0, s.expires - Date.now()) });
     if (s.phase !== "online") return reject();
+    // Confirm consent independently of session loading and renderer IPC.
+    if (body.action === "check") return send({ approved: true });
     if (body.action === "leave" && body.challenge === s.challenge) {
       send({ accepted: true });
       this.stop();
       return;
     }
+    if (body.action === "history") {
+      const { index, offset } = body.before || {};
+      if (!s.ids.includes(body.session) || !Number.isSafeInteger(index) || index < 0 ||
+          (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 1))) return reject(409);
+      const result = await this.dispatch({ action: "state", session: body.session, ids: [body.session],
+        before: { index, offset } }, s.abort.signal);
+      if (s !== this.current || Date.now() >= s.expires || !s.ids.includes(body.session)) return reject();
+      return send(result);
+    }
+    if (body.action === "folders") {
+      const result = await this.dispatch({ action: "folders", root: body.root, parts: body.parts }, s.abort.signal);
+      if (s !== this.current || Date.now() >= s.expires) return reject();
+      return send(result);
+    }
     const reading = body.action === "state";
-    const request = reading ? { action: "state", session: s.ids.includes(body.session) ? body.session : s.ids[0] }
+    const items = reading ? this.directory?.().items : undefined;
+    const main = items && (items.find(item => item.id === body.session) || items[0]);
+    const fallback = s.ids.includes(body.session) ? body.session : s.ids[0];
+    const request = reading ? { action: "state", session: items ? main?.id : fallback }
       : command(body, s.ids);
     if (!request || (!reading && body.challenge !== s.challenge)) return reject(409);
     if (s.lock || (reading && s.reading)) return reject(409);
     if (!reading) { s.challenge = secret(); s.lock = true; }
     else s.reading = true;
     try {
-      const answer = await this.dispatch({ ...request, ids: s.ids }, s.abort.signal);
+      if (reading && body.synced === true && !s.synced) {
+        s.synced = true;
+        this.changed(this.status());
+      }
+      const answer = reading && !request.session ? { empty: true, id: "" } : await this.dispatch({ ...request, ids: this.directory ? [request.session] : s.ids }, s.abort.signal);
       if (this.current !== s || Date.now() >= s.expires) return reject();
-      if (!reading) return send({ error: answer.error, accepted: !answer.error });
+      if (!reading) return send({ error: answer.error, accepted: !answer.error, created: answer.created });
+      if (main?.sides.includes(body.side) && s.ids.includes(body.side) && !answer.loading && !answer.unavailable && !answer.error) {
+        const side = await this.dispatch({ action: "state", session: body.side, ids: [body.side] }, s.abort.signal);
+        if (this.current !== s || Date.now() >= s.expires) return reject();
+        if (!this.directory().items.some(item => item.id === main.id && item.sides.includes(body.side))) return reject(409);
+        answer.side = side.error ? { id: body.side, unavailable: true, error: side.error } : side;
+      }
+      if (request.session && !s.ids.includes(request.session)) return reject(409);
       const hash = crypto.createHash("sha256").update(JSON.stringify(answer)).digest("base64url");
-      return send({ challenge: s.challenge, hash, state: hash === body.hash ? undefined : answer });
+      const directory = this.directory?.();
+      return send({ challenge: s.challenge, hash, state: hash === body.hash ? undefined : answer,
+        running: directory?.running, version: directory?.version, ...(directory && directory.version !== body.version ?
+          { sessions: directory.items, projects: directory.projects, roots: directory.roots } : {}) });
     } finally {
       if (reading) s.reading = false;
       else s.lock = false;
