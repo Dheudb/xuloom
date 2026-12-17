@@ -1,7 +1,7 @@
 const { randomUUID } = require("node:crypto");
 const { MobileServer } = require("./server.cjs");
 
-function createMobile({ send, sessions, catalogRow }) {
+function createMobile({ send, sessions, catalogRow, copy }) {
   let owners = [];
   const pending = new Map();
   const owned = () => owners.every(({ id, source, permission }) => {
@@ -48,7 +48,13 @@ function createMobile({ send, sessions, catalogRow }) {
             if (!source || source.remote) throw Error("Session unavailable");
             return { id, source, permission: catalogRow(id).permissionMode };
           });
-          return server.start(params.ids, params.origin).then(() => server.status());
+          return server.start(params.ids, params.origin, params.funnel === true).then(() => server.status());
+        }
+        case "mobile.copy": {
+          const { url, setup } = server.status();
+          if (!url && !setup) throw Error("No active link");
+          copy(url || setup);
+          break;
         }
         case "mobile.approve":
           if (!owned()) server.stop();

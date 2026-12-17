@@ -31,7 +31,7 @@ const sessions = new Map();
 let window;
 let uiReady = false;
 const mobile = require("./mobile/desktop.cjs").createMobile({
-  sessions, catalogRow: id => catalog.find(id),
+  sessions, catalogRow: id => catalog.find(id), copy: text => clipboard.writeText(text),
   send: payload => { if (window && !window.isDestroyed()) window.webContents.send("mobile:event", payload); },
 });
 const pendingLinks = startupLinks(process.argv);

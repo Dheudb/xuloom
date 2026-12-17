@@ -53,7 +53,7 @@ async function sendMain(text){
  const modal=page.locator(".mobile-link");
  assert.equal(await modal.locator(".mobile-list input:checked").count(),1);
  await modal.locator(".mobile-list label").filter({hasText:"侧聊"}).locator("input").check();
- await modal.locator(".mobile-custom input").check();
+ await modal.locator(".mobile-custom select").selectOption("custom");
  await modal.locator('input[type="url"]').fill("https://phone.example.test");
  await modal.getByText("开启外网远控").click();
  await modal.locator("svg[role=img], svg[height='208']").last().waitFor({timeout:6000});

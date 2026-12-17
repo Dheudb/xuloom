@@ -7,8 +7,8 @@ import { mobileRequest, title, type MobileContext, type MobileRequest } from "./
 import "./mobile.css";
 
 type Status = {
-  phase: "off" | "starting" | "scan" | "pending" | "online";
-  url?: string; origin?: string; ids?: string[]; expires?: number; code?: string; error?: string;
+  phase: "off" | "starting" | "checking" | "scan" | "pending" | "online";
+  setup?: string; url?: string; origin?: string; ids?: string[]; expires?: number; code?: string; error?: string;
 };
 export type MobileEvent = { type: "status"; status: Status } | { type: "request"; request: MobileRequest; id: string };
 
@@ -19,7 +19,9 @@ export function Mobile(props: MobileContext) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [origin, setOrigin] = useState("");
-  const [fixed, setFixed] = useState(false);
+  const [route, setRoute] = useState("temporary");
+  const fixed = route === "custom";
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now());
   const dialog = useRef<HTMLDialogElement>(null);
@@ -29,6 +31,7 @@ export function Mobile(props: MobileContext) {
   useEffect(() => window.xuloom?.onMobile?.(event => {
     if (event.type === "status") {
       setStatus(event.status);
+      setCopied(false);
       if (event.status.phase === "pending") setOpen(true);
       return;
     }
@@ -46,7 +49,8 @@ export function Mobile(props: MobileContext) {
   }, [open]);
   function run(method: string, params = {}) {
     setError("");
-    void window.xuloom.invoke("mobile." + method, params).catch(() => setError(t("连接失败，请检查域名和会话后重试。")));
+    void window.xuloom.invoke("mobile." + method, params)
+      .then(() => { if (method === "copy") setCopied(true); }).catch(() => setError(t("连接失败，请检查域名和会话后重试。")));
   }
   const seconds = Math.max(0, Math.ceil(((status.expires || 0) - now) / 1000));
   return <>
@@ -72,19 +76,28 @@ export function Mobile(props: MobileContext) {
             <small>{s.permissionMode === "full" ? t("完全访问") : t("按需审批")}</small>
           </label>)}
         </div>
-        <label className="mobile-custom"><input type="checkbox" checked={fixed} onChange={e => setFixed(e.target.checked)}/>
-          {t("使用自己的 HTTPS 域名")}</label>
+        <label className="mobile-custom">{t("连接方式")}
+          <select value={route} onChange={e => { setRoute(e.target.value); setError(""); }}>
+            <option value="temporary">{t("临时网址 · localhost.run")}</option>
+            <option value="funnel">{t("固定公网网址 · Tailscale Funnel")}</option>
+            <option value="custom">{t("使用自己的 HTTPS 域名")}</option>
+          </select>
+        </label>
         {fixed ? <>
           <input type="url" placeholder="https://mobile.example.com" value={origin} onChange={e => setOrigin(e.target.value)}/>
           <p>{t("请先将域名反向代理到 127.0.0.1:18371，并保留 Host 和 Origin。")}</p>
-        </> : <p>{t("通过系统 OpenSSH 连接 localhost.run。免费地址会变化，服务商提供手机网页并终止 HTTPS，请仅在信任该服务时开启。")}</p>}
+        </> : route === "funnel" ?
+          <p>{t("仅电脑需登录 Tailscale。首次使用需在浏览器授权 Funnel，将配对页公开到互联网。手机无需安装客户端。")}</p>
+        : <p>{t("通过系统 OpenSSH 连接 localhost.run。免费地址会变化，服务商提供手机网页并终止 HTTPS，请仅在信任该服务时开启。")}</p>}
         <p className="mobile-warning">{t("手机可阅读近期消息并发起真实任务，沿用会话权限。完全访问可能直接执行命令。请勿分享二维码。")}</p>
       </> : <div className="mobile-center">
-        {status.phase === "starting" && <p>{t("正在建立外网通道…")}</p>}
+        {status.phase === "starting" && <p>{status.setup ? t("请复制授权链接到电脑浏览器，核对并同意启用 Funnel 后返回。") : t("正在建立外网通道…")}</p>}
+        {status.phase === "checking" && <p>{t("正在通过 HTTPS 检查公网地址…")}</p>}
         {status.phase === "scan" && <>
           <QRCodeSVG value={status.url!} size={208} marginSize={4} level="M"/>
           <strong>{t("用手机相机扫码，在浏览器中打开")}</strong>
           <p>{t("二维码将在 {seconds} 秒后失效", { seconds })}</p>
+          <small>{t("打不开时请用系统浏览器打开完整配对链接。若手机网络超时，请关闭远控，换一种连接方式。")}</small>
         </>}
         {status.phase === "pending" && <>
           <p>{t("仅当手机也显示以下数字时，才允许连接。")}</p>
@@ -102,8 +115,10 @@ export function Mobile(props: MobileContext) {
       {(status.error || error) && <p role="alert">{error || status.error}</p>}
       <footer>
         {off ? <button className="primary" disabled={!ids.length || (fixed && !origin.trim())}
-          onClick={() => run("start", { ids, origin: fixed ? origin.trim().replace(/\/$/, "") : "" })}>{t("开启外网远控")}</button> :
+          onClick={() => run("start", { ids, funnel: route === "funnel", origin: fixed ? origin.trim().replace(/\/$/, "") : "" })}>{t("开启外网远控")}</button> :
           <button onClick={() => run("stop")}>{status.phase === "pending" ? t("拒绝并关闭") : t("关闭远控")}</button>}
+        {(status.url || status.setup) && <button onClick={() => run("copy")}>
+          {copied ? t("已复制，请勿分享") : status.setup ? t("复制授权链接") : t("复制配对链接")}</button>}
         {status.phase === "pending" && <button className="primary" onClick={() => run("approve", { code: status.code })}>{t("确认连接")}</button>}
       </footer>
     </dialog>, document.body)}

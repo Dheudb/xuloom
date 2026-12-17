@@ -2,6 +2,7 @@ const http = require("node:http");
 const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
+const { verify, openFunnel } = require("./access.cjs");
 const { openTunnel } = require("./tunnel.cjs");
 
 const assets = new Map(Object.entries({
@@ -46,15 +47,17 @@ function command(body, ids) {
 }
 
 class MobileServer {
-  constructor({ dispatch, changed, tunnel = openTunnel }) {
+  constructor({ dispatch, changed, tunnel = openTunnel, funnel = openFunnel, check = verify }) {
     this.dispatch = dispatch;
     this.changed = changed;
     this.tunnel = tunnel;
+    this.funnel = funnel;
+    this.check = check;
   }
   status() {
     const s = this.current;
     if (!s) return { phase: "off", error: this.error };
-    return { phase: s.phase, ids: s.ids, origin: s.origin, expires: s.expires,
+    return { phase: s.phase, ids: s.ids, origin: s.origin, expires: s.expires, setup: s.setup,
       url: s.phase === "scan" ? s.origin + "/#" + s.key.toString("base64url") : undefined,
       code: s.phase === "pending" ? s.code : undefined };
   }
@@ -82,8 +85,8 @@ class MobileServer {
     if (!s || s.phase !== "pending" || code !== s.code || Date.now() >= s.expires) throw Error("配对已失效");
     this.phase(s, "online", 8 * 3600000);
   }
-  async start(ids, fixed) {
-    if (this.current || !Array.isArray(ids) || !ids.length || ids.length > 8) throw Error("请先关闭已有连接并选择会话");
+  async start(ids, fixed, funnel = false) {
+    if (this.current || (fixed && funnel) || !Array.isArray(ids) || !ids.length || ids.length > 8) throw Error("请先关闭已有连接并选择会话");
     let port = 0, origin;
     if (fixed) {
       const url = new URL(fixed);
@@ -91,7 +94,7 @@ class MobileServer {
       origin = url.origin;
       port = 18371;
     }
-    const s = { ids, key: random(), challenge: secret(), abort: new AbortController(), hits: 0, since: 0 };
+    const s = { ids, marker: secret(), key: random(), challenge: secret(), abort: new AbortController(), hits: 0, since: 0 };
     const server = s.server = http.createServer({ headersTimeout: 8000, requestTimeout: 12000 }, (req, res) => {
       res.setTimeout(20000, () => res.destroy());
       this.handle(s, req, res).catch(() => {
@@ -101,16 +104,28 @@ class MobileServer {
     });
     server.maxConnections = 32;
     this.current = s;
-    this.phase(s, "starting", 45000);
+    this.phase(s, "starting", funnel ? 180000 : 45000);
     try {
       await new Promise((resolve, reject) => {
         server.once("error", reject);
         server.listen({ host: "127.0.0.1", port, signal: s.abort.signal }, resolve);
       });
       if (s !== this.current) return;
-      s.origin = origin || await this.tunnel(server.address().port, s.abort.signal, reason => {
+      const connect = funnel ? this.funnel : this.tunnel;
+      s.origin = origin || await connect(server.address().port, s.abort.signal, reason => {
         if (this.current === s) this.stop(reason);
+      }, setup => {
+        if (this.current !== s) return;
+        s.setup = setup;
+        this.changed(this.status());
       });
+      if (this.current !== s) return;
+      s.setup = undefined;
+      // A user-managed origin may be resolvable only on the phone's network.
+      if (!origin) {
+        this.phase(s, "checking", 35000);
+        await this.check(s.origin, s.marker, s.abort.signal);
+      }
       if (s === this.current) this.phase(s, "scan", 120000);
     } catch (error) {
       if (s === this.current) this.stop(error.code === "EADDRINUSE" ? "本地端口已被占用" : error.message);
@@ -120,6 +135,9 @@ class MobileServer {
     const reject = (code = 403) => res.writeHead(code, headers).end();
     if (!s.origin || s !== this.current || req.headers.host !== new URL(s.origin).host ||
         req.headers["x-forwarded-proto"] === "http") return reject();
+    if (req.method === "GET" && req.url === "/ready") {
+      return res.writeHead(200, { ...headers, "Content-Type": "text/plain" }).end(s.marker);
+    }
     if (req.method === "GET") {
       const name = req.url === "/" ? "index.html" : req.url.slice(1);
       if (!assets.has(name)) return reject(404);

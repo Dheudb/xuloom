@@ -2,6 +2,15 @@
 // placeholder filled with a value that is never translated. English may use plural forms:
 // "{count, plural, one {# file} other {# files}}". `npm run i18n:check` lists messages without an entry.
 export const english: Record<string, string> = {
+  "临时网址 · localhost.run": "Temporary URL \u00b7 localhost.run",
+  "固定公网网址 · Tailscale Funnel": "Stable public URL \u00b7 Tailscale Funnel",
+  "仅电脑需登录 Tailscale。首次使用需在浏览器授权 Funnel，将配对页公开到互联网。手机无需安装客户端。": "Sign in to Tailscale on the computer. First use requires approving Funnel in a browser to make the pairing page public. No mobile app required.",
+  "请复制授权链接到电脑浏览器，核对并同意启用 Funnel 后返回。": "Copy the authorization link into your desktop browser. Review and approve Funnel, then return here.",
+  "正在通过 HTTPS 检查公网地址…": "Checking the public address over HTTPS\u2026",
+  "打不开时请用系统浏览器打开完整配对链接。若手机网络超时，请关闭远控，换一种连接方式。": "Try opening the full pairing link in your system browser. If the connection times out, disable remote control and try another connection type.",
+  "已复制，请勿分享": "Copied. Keep private.",
+  "复制授权链接": "Copy authorization link",
+  "复制配对链接": "Copy pairing link",
   "未能确认操作结果，请先在电脑上核对。": "Could not confirm the result. Check on your computer first.",
   "连接失败，请检查域名和会话后重试。": "Could not connect. Check the domain and sessions.",
   "手机远控": "Mobile control",

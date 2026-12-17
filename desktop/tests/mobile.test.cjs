@@ -15,7 +15,7 @@ async function fixture(t) {
   let port;
   const calls = [];
   const server = new MobileServer({
-    changed() {},
+    changed() {}, check: async () => {},
     tunnel: async local => { port = local; return origin; },
     dispatch: async request => { calls.push(request); return { ok: true }; },
   });
@@ -76,4 +76,31 @@ test("remote command scope, method and replay restrictions", async t => {
   assert.deepEqual(calls, [{ action: "send", session: "one", ids: ["one"], revision: "a", text: "hello" }]);
   server.current.expires = 0;
   assert.equal(await post(packet(key, { action: "state" })), 403);
+});
+
+test("a tunnel announcement cannot issue a QR until the HTTPS route is verified", async t => {
+  const seen = [];
+  const server = new MobileServer({
+    changed(status) { seen.push(status); },
+    funnel: async () => origin,
+    check: async (address, marker) => {
+      assert.equal(address, origin);
+      assert.notEqual(marker, server.current.key.toString("base64url"));
+      throw Error("route unavailable");
+    },
+  });
+  t.after(() => server.stop());
+  await server.start(["one"], "", true);
+  assert.deepEqual(seen.map(s => s.phase), ["starting", "checking", "off"]);
+  assert.equal(server.status().error, "route unavailable");
+  assert(!seen.some(s => s.url));
+});
+
+test("fixed Funnel uses the connected device and never overrides Serve configuration", () => {
+  const { funnelOrigin } = require("../electron/mobile/access.cjs");
+  const status = { BackendState: "Running", Self: { Online: true, DNSName: "pc.example.ts.net." } };
+  assert.equal(funnelOrigin(status, {}), "https://pc.example.ts.net");
+  assert.throws(() => funnelOrigin(status, { Web: { private: {} } }));
+  assert.throws(() => funnelOrigin({ ...status, BackendState: "NoState" }, {}));
+  assert.throws(() => funnelOrigin({ ...status, Self: { Online: true, DNSName: "pc.ts.net.bad" } }, {}));
 });

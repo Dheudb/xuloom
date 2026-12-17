@@ -19,3 +19,5 @@
 .mobile-center { display: grid; justify-items: center; text-align: center; gap: 6px; padding: 14px 0 }
 .mobile-center svg { border: 1px solid var(--line); border-radius: 14px; margin-bottom: 8px }
 .mobile-code { font-size: 36px; letter-spacing: 8px; font-variant-numeric: tabular-nums }
+.mobile-custom select { flex: 1; min-width: 0; background: var(--surface); color: var(--text); border: 1px solid var(--line-strong); border-radius: 9px; padding: 9px }
+.mobile-center small { max-width: 100%; line-height: 1.6 }
