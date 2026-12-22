@@ -3,6 +3,7 @@ import { mobileHistory, type Cursor } from "./mobileHistory.ts";
 import { applyEvent, beginTurn } from "./state";
 import type { SessionView, SessionCatalog } from "./types";
 import { t } from "./i18n.ts";
+import { outcomeLabel } from "./tool-presentation.ts";
 
 export type MobileContext = {
   catalog: SessionCatalog;
@@ -61,7 +62,7 @@ function snapshot(s: SessionView) {
     reasoning: reasoning(s), sideContext: s.sideContext,
     changes: (s.fileChanges || []).slice(0, 12).map(f => ({ path: f.path, added: f.added, removed: f.removed,
       diff: f.diff?.slice(0, 4000), truncated: f.truncated || f.diff?.length > 4000 })),
-    ...mobileHistory(s.messages), activity: s.tools.slice(-4).map(tool => ({ name: tool.name, status: tool.status })),
+    ...mobileHistory(s.messages), activity: s.tools.slice(-4).map(tool => ({ name: tool.name, status: tool.status, statusLabel: outcomeLabel(tool) })),
     canSend: !blocked(s) && !s.interactions.length && (s.busy ? !!s.steering : !draft(s)),
     hasDraft: !s.busy && draft(s), canStop: !!s.busy && !s.stopping, hasError: !!s.error,
     stopped: s.messages.at(-1)?.trace?.status === "cancelled",

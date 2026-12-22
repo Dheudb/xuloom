@@ -8,7 +8,7 @@ from collections import defaultdict
 from types import SimpleNamespace
 
 from xuloom.core import command_contract as commands
-from xuloom.core.tool_catalog import visible
+from xuloom.core.tool_catalog import visible, worker_catalog
 
 PREFERRED = {
     "file_read_tool": "Read", "file_write_tool": "Write", "file_edit_tool": "Edit",
@@ -180,7 +180,7 @@ def _discoverable(engine):
         from xuloom.security.execution import FILE_TOOLS, CONTROL_TOOLS, PROCESS_TOOLS
         allowed_names = FILE_TOOLS | CONTROL_TOOLS | PROCESS_TOOLS
         tools = {key: tool for key, tool in tools.items() if key in allowed_names}
-    return tools
+    return worker_catalog(engine, tools)
 
 
 def discovery(engine):

@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest.mock import patch
 try:
-    import test_agent_lifecycle as lifecycle
+    import tests.test_agent_lifecycle as lifecycle
 except ImportError:
     from tests import test_agent_lifecycle as lifecycle
 from xuloom.core.engine import QueryEngine

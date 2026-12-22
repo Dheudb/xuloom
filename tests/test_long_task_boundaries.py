@@ -5,7 +5,7 @@ import os
 import sys
 from unittest.mock import patch
 
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom import QueryEngine
 from xuloom.core.run_result import RunResult
 from xuloom.models import model_response

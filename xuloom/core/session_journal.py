@@ -13,6 +13,10 @@ FORMAT = "xuloom-journal-v1"
 MIN_SNAPSHOT_BYTES = 1024 * 1024
 MAX_HEAD_BYTES = 1024 * 1024
 SNAPSHOT_INTERVAL = 32
+# Keep the catalog's message envelope, but make old readers fail closed rather
+# than silently forgetting the receipts carried by a new-format journal head.
+RECEIPT_CHECKSUM = "receipts-v1:"
+MIN_ACTIVITY_BYTES = 24 * 1024
 
 
 def snapshot_path(path):
@@ -83,6 +87,33 @@ def decode(data):
     return json.loads(data)
 
 
+def recent_rows(metadata):
+    activity = metadata.get("tool_activity") if isinstance(metadata, dict) else None
+    rows = activity.get("recent") if isinstance(activity, dict) else None
+    return rows if isinstance(rows, list) else None
+
+
+def needs_baseline(size, metadata):
+    return size >= MIN_SNAPSHOT_BYTES or (
+        size >= MIN_ACTIVITY_BYTES and len(recent_rows(metadata) or ()) >= 16)
+
+
+def _receipt_delta(metadata, base):
+    """Only reuse an exact, unmodified suffix of the immutable full snapshot."""
+    recent = recent_rows(metadata)
+    if not recent or not base:
+        return metadata, 0
+    keep = 0
+    for current, prior in zip(reversed(recent), reversed(base)):
+        if not _same(current, prior):
+            break
+        keep += 1
+    if not keep:
+        return metadata, 0
+    activity = {**metadata["tool_activity"], "recent": recent[:-keep]}
+    return {**metadata, "tool_activity": activity}, keep
+
+
 def snapshot_chunks(payload):
     """Keep ordinary JSON readable by existing snapshot readers."""
     yield b'{"messages":['
@@ -92,7 +123,29 @@ def snapshot_chunks(payload):
             yield b","
         yield memoryview(encode(messages[start:start + 32]))[1:-1]
     yield b'],'
-    yield memoryview(encode({"metadata": payload["metadata"], "revision": payload["revision"]}))[1:]
+    meta = payload["metadata"]
+    recent = recent_rows(meta)
+    if not recent:
+        yield memoryview(encode({"metadata": meta, "revision": payload["revision"]}))[1:]
+        return
+    # Bound peak allocations when merging a large receipt set. Keep the
+    # complete snapshot a plain, self-contained checkpoint.
+    rest = {k: v for k, v in meta.items() if k != "tool_activity"}
+    activity = {k: v for k, v in meta["tool_activity"].items() if k != "recent"}
+    yield b'"metadata":{'
+    if rest:
+        yield memoryview(encode(rest))[1:-1]
+        yield b','
+    yield b'"tool_activity":{'
+    if activity:
+        yield memoryview(encode(activity))[1:-1]
+        yield b','
+    yield b'"recent":['
+    for start in range(0, len(recent), 32):
+        if start:
+            yield b","
+        yield memoryview(encode(recent[start:start + 32]))[1:-1]
+    yield b']}},"revision":' + encode(payload["revision"]) + b'}'
 
 
 def _copy_tree(value):
@@ -127,10 +180,12 @@ class Baseline:
     entries: list
     stamp: tuple | None = None
     numeric: bytes = b""
+    # The original snapshot's receipt list, never the mutable live list.
+    recent: list | None = None
 
     def detached(self):
         return replace(self, messages=_copy_tree(self.messages), entries=_copy_tree(self.entries),
-                       numeric=bytes(map(_numeric, self.messages)))
+                       numeric=bytes(map(_numeric, self.messages)), recent=_copy_tree(self.recent))
 
     def flags(self, messages, keep):
         if keep == len(self.messages) == len(messages):
@@ -174,17 +229,22 @@ class Baseline:
         return self
 
     def prepare(self, payload, keep):
-        if keep == 0 or len(self.entries) + 1 >= SNAPSHOT_INTERVAL:
+        if len(self.entries) + 1 >= SNAPSHOT_INTERVAL:
+            return None
+        metadata, carry = _receipt_delta(payload["metadata"], self.recent)
+        if keep == 0 and not carry:
             return None
         messages = payload["messages"]
         entries = [*self.entries, {"revision": payload["revision"], "keep": keep, "append": messages[keep:]}]
         log = {"format": FORMAT, "base_revision": self.revision, "sha256": self.digest, "entries": entries,
                "length": len(messages), "title": _title(messages)}
-        head = {**payload, "messages": log}
+        if carry:
+            log["receipt_tail"] = carry
+        head = {**payload, "metadata": metadata, "messages": log}
         # Reserve space for the SHA-256 field before hashing a potentially oversized edit.
         if len(encode(head)) + 100 >= min(MAX_HEAD_BYTES, self.size // 2):
             return None
-        head["checksum"] = _checksum(head)
+        head["checksum"] = (RECEIPT_CHECKSUM if carry else "") + _checksum(head)
         base = snapshot_path(self.path)
         if not self.entries:
             # Until the head is replaced the complete primary wins, even after a crash.
@@ -196,13 +256,14 @@ class Baseline:
             except OSError:
                 atomic_copy(base, self.path, self.digest)
         stamp = _stamp(base)
-        return head, Baseline(self.path, self.revision, self.digest, self.size, messages, entries, stamp, self.flags(messages, keep))
+        return head, replace(self, messages=messages, entries=entries, stamp=stamp, numeric=self.flags(messages, keep))
 
 
 def _replay(path, head):
     log = head["messages"]
     checksum = head.pop("checksum", None)
-    if log.get("format") != FORMAT or checksum != _checksum(head):
+    prefix = RECEIPT_CHECKSUM if "receipt_tail" in log else ""
+    if log.get("format") != FORMAT or checksum != prefix + _checksum(head):
         raise ValueError("invalid session journal format or checksum")
     base = snapshot_path(path)
     stamp = _stamp(base)
@@ -230,8 +291,15 @@ def _replay(path, head):
             or type(log["length"]) is not int or len(messages) != log["length"]
             or not isinstance(head["metadata"], dict)):
         raise ValueError("invalid session journal head")
+    base_rows = recent_rows(full.get("metadata"))
+    if "receipt_tail" in log:
+        carry = log["receipt_tail"]
+        rows = recent_rows(head["metadata"])
+        if type(carry) is not int or not base_rows or not 0 < carry <= len(base_rows) or rows is None:
+            raise ValueError("invalid receipt journal suffix")
+        rows.extend(base_rows[-carry:])
     head["messages"] = messages
-    return Baseline(str(path), revision, log["sha256"], len(data), messages, entries, stamp)
+    return Baseline(str(path), revision, log["sha256"], len(data), messages, entries, stamp, recent=base_rows)
 
 
 def read_state(path):

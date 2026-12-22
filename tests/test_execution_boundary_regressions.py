@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from pydantic import ValidationError
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom.models import ToolCall, model_response
 from xuloom.tools.command_tool import CommandInput, CommandTool
 

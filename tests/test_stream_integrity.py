@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, patch
 from contextlib import asynccontextmanager
 
 try:
-    import test_tool_recovery as recovery
-    from test_model_adapters import AdapterFixture
+    import tests.test_tool_recovery as recovery
+    from tests.test_model_adapters import AdapterFixture
 except ImportError:
     from tests import test_tool_recovery as recovery
     from tests.test_model_adapters import AdapterFixture

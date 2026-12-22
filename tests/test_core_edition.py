@@ -97,6 +97,12 @@ class CoreEntryTests(unittest.TestCase):
             argv = [sys.executable, "-X", "utf8", "-c", code] if code else [sys.executable, "-X", "utf8", "-m", "xuloom.core_entry", *arguments]
             return subprocess.run(argv, cwd=folder, env=env, input=text, encoding="utf-8", text=True, capture_output=True, timeout=40)
 
+    def test_cli_version_uses_the_installed_engine(self):
+        from xuloom import __version__
+        result = self.run_core("--version")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), f"xuloom-core {__version__}")
+
     def test_core_cli_help_has_no_bundled_features_or_advanced_commands(self):
         result = self.run_core("--help")
         self.assertEqual(result.returncode, 0, result.stderr)

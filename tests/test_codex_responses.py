@@ -11,7 +11,7 @@ import httpx
 if __package__:
     from . import test_external_agents as fixtures
 else:
-    import test_external_agents as fixtures
+    import tests.test_external_agents as fixtures
 from xuloom.agents.external.host import LocalHost, SOURCE_ID
 
 

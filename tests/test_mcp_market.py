@@ -156,7 +156,14 @@ class MCPConnectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         self.server.terminate()
-        await self.server.wait()
+        try:
+            await asyncio.wait_for(self.server.wait(), 10)
+        except (asyncio.TimeoutError, TimeoutError):
+            # Windows: the child can be reaped (returncode set) while wait()
+            # still pends on its unread stdout pipe. Close the transport to
+            # release the pipe instead of hanging the whole test run.
+            self.server._transport.close()
+            await self.server.wait()
 
     async def test_real_stdio_and_http_tool_lifecycle(self):
         self.store.save("local", {"command": shutil.which("node"), "args": [self.fixture], "env": {"SEARCH_API_KEY": "explicit-fixture"}})

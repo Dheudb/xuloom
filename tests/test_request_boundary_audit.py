@@ -3,7 +3,7 @@ import copy
 import json
 from unittest.mock import patch
 
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom.context.responses import inputs
 from xuloom.core.messages import create_assistant_message, create_tool_result_message
 from xuloom.core.model_inputs import UnsupportedInput

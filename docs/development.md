@@ -1,5 +1,19 @@
 # 开发与打包
 
+## 可靠性与性能验收
+
+离线运行 [工具与大输出](bench-tools.md) 和 [会话存储](bench-sessions.md) 两套基准，先指定独立的旧版检出目录，再比较当前工作区。两轮使用同一 Python 环境、同一基准脚本和相同的模式。快速检查将两处 `full` 均换成 `quick`。输出目录分别保存 `tools.json`、`sessions.json`。
+
+```powershell
+python scripts/bench_runtime.py --mode full --root $baseline --output-dir desktop/build/before
+python scripts/bench_runtime.py --mode full --compare-dir desktop/build/before --output-dir desktop/build/after
+python scripts/gen_engine_state.py --check
+python scripts/check-python-names.py
+python scripts/check_local.py --allow-dirty --jobs 3 --output desktop/build/local-validation.json
+```
+
+最后一条在隔离目录执行全部 Python 测试，并校验输入文件哈希。工作区有修改时，仅能用于本地诊断和更新。正式发布需从干净提交重新验证。CI 继续运行确定性的计数、线程和恢复测试。时间分位数供同机排查，避免将本机负载引起的抖动设为跨平台的硬限制。参见 [0.3.1 验证记录](history/v031-validation.md)。
+
 ## 开发环境
 
 建议 Python 3.12+、Node.js 24+、Git、ripgrep。使用仓库根目录 `.venv` 管理 Python 依赖：
@@ -97,7 +111,7 @@ codemod 不改比较、`switch` 分支、对象键、类型和字符串方法参
 
 ## 类型检查覆盖范围
 
-`mypy` 检查 `pyproject.toml` 的 `files` 列表（0.3.0 本地检查覆盖 98 个源文件），包括 `QueryEngine`（`engine.py`）、全部混入类（`engine_parts/`）、`model_stream.py`、`security/`、`memory/`、`utils/`、核心工具（`tools/`）以及拆分后的终端/桌面 RPC 子模块。引擎文件的方法大多没有注解，所以对它们打开了 `check_untyped_defs`，方法体照样检查。
+`mypy` 检查 `pyproject.toml` 的 `files` 列表（0.3.1 本地检查覆盖 109 个源文件），包括 `QueryEngine`（`engine.py`）、全部混入类（`engine_parts/`）、`model_stream.py`、`security/`、`memory/`、`utils/`、核心工具（`tools/`）以及拆分后的终端/桌面 RPC 子模块。引擎文件的方法大多没有注解，所以对它们打开了 `check_untyped_defs`，方法体照样检查。
 
 混入类彼此使用对方的属性和方法，单独检查一个混入类时 mypy 看不到这些成员。`xuloom/core/engine_state.py` 的 `EngineState` 把它们集中声明：实例属性写成注解，方法写成只在类型检查时存在的签名。所有混入类继承它；运行时它是空类，排在 MRO 最后（`object` 之前），不改变行为。每个真实方法都按对它所声明签名的覆盖来检查，签名改了没同步时 mypy 会报错。
 

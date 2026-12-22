@@ -133,7 +133,7 @@ class ChatReadTests(unittest.IsolatedAsyncioTestCase):
 
 class ChatReadEngineTests(unittest.IsolatedAsyncioTestCase):
     try:
-        from test_tool_recovery import RecoveryTests as _Fixture
+        from tests.test_tool_recovery import RecoveryTests as _Fixture
     except ImportError:
         from tests.test_tool_recovery import RecoveryTests as _Fixture
     asyncSetUp = _Fixture.asyncSetUp

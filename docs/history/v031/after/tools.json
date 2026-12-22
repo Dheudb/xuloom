@@ -1,0 +1,1092 @@
+{
+  "version": "0.3.1",
+  "python": "3.12.16",
+  "platform": "Windows",
+  "mode": "full",
+  "cpus": 20,
+  "script_sha256": "861c066e08989a939d46db87e76f35eaf4cc55193fce33fdd461b339f02517ce",
+  "section": "all",
+  "complete": true,
+  "calls": {
+    "100": {
+      "n": 100,
+      "total_ms": 5555.853,
+      "max_ms": 67.07,
+      "p50_ms": 54.898,
+      "p95_ms": 64.091,
+      "p99_ms": 66.92,
+      "atomic_bytes": 2299382,
+      "atomic_writes": 200,
+      "archives": 0,
+      "archives_on_loop": 0,
+      "archive_bytes": 0,
+      "archive_ms": 0.0,
+      "rss_start": 75673600,
+      "rss_peak": 77078528,
+      "rss_end": 77078528,
+      "window": {
+        "n": 100,
+        "total_ms": 5555.853,
+        "max_ms": 67.07,
+        "p50_ms": 54.898,
+        "p95_ms": 64.091,
+        "p99_ms": 66.92
+      }
+    },
+    "500": {
+      "n": 500,
+      "total_ms": 30952.072,
+      "max_ms": 162.22,
+      "p50_ms": 57.723,
+      "p95_ms": 87.844,
+      "p99_ms": 122.746,
+      "atomic_bytes": 14572688,
+      "atomic_writes": 1000,
+      "archives": 0,
+      "archives_on_loop": 0,
+      "archive_bytes": 0,
+      "archive_ms": 0.0,
+      "rss_start": 75673600,
+      "rss_peak": 80678912,
+      "rss_end": 80678912,
+      "window": {
+        "n": 100,
+        "total_ms": 6756.231,
+        "max_ms": 161.141,
+        "p50_ms": 61.518,
+        "p95_ms": 99.305,
+        "p99_ms": 151.903
+      }
+    },
+    "1000": {
+      "n": 1000,
+      "total_ms": 66912.325,
+      "max_ms": 214.303,
+      "p50_ms": 60.084,
+      "p95_ms": 102.915,
+      "p99_ms": 149.514,
+      "atomic_bytes": 38711570,
+      "atomic_writes": 2000,
+      "archives": 0,
+      "archives_on_loop": 0,
+      "archive_bytes": 0,
+      "archive_ms": 0.0,
+      "rss_start": 75673600,
+      "rss_peak": 81739776,
+      "rss_end": 81739776,
+      "window": {
+        "n": 100,
+        "total_ms": 7266.671,
+        "max_ms": 163.681,
+        "p50_ms": 62.904,
+        "p95_ms": 124.549,
+        "p99_ms": 160.425
+      }
+    },
+    "structured": {
+      "n": 30,
+      "total_ms": 2086.672,
+      "max_ms": 113.133,
+      "p50_ms": 66.506,
+      "p95_ms": 106.975,
+      "p99_ms": 113.133,
+      "atomic_bytes": 863246,
+      "atomic_writes": 60,
+      "archives": 0,
+      "archives_on_loop": 0,
+      "archive_bytes": 0,
+      "archive_ms": 0.0
+    },
+    "effect": {
+      "n": 30,
+      "total_ms": 2156.013,
+      "max_ms": 143.113,
+      "p50_ms": 61.826,
+      "p95_ms": 127.263,
+      "p99_ms": 143.113,
+      "atomic_bytes": 576968,
+      "atomic_writes": 60,
+      "archives": 0,
+      "archives_on_loop": 0,
+      "archive_bytes": 0,
+      "archive_ms": 0.0
+    },
+    "read_batch": {
+      "n": 30,
+      "total_ms": 9098.961,
+      "max_ms": 410.408,
+      "p50_ms": 287.57,
+      "p95_ms": 406.015,
+      "p99_ms": 410.408,
+      "atomic_bytes": 1892274,
+      "atomic_writes": 60,
+      "archives": 0,
+      "archives_on_loop": 0,
+      "archive_bytes": 0,
+      "archive_ms": 0.0
+    }
+  },
+  "outputs": {
+    "1024": {
+      "atomic_bytes": 190848,
+      "atomic_writes": 14,
+      "archives": 0,
+      "archives_on_loop": 0,
+      "archive_bytes": 0,
+      "archive_ms": 0.0,
+      "latency": {
+        "n": 7,
+        "total_ms": 684.309,
+        "max_ms": 175.059,
+        "p50_ms": 97.302,
+        "p95_ms": 175.059,
+        "p99_ms": 175.059
+      },
+      "render_including_archive": {
+        "n": 7,
+        "total_ms": 0.02,
+        "max_ms": 0.003,
+        "p50_ms": 0.003,
+        "p95_ms": 0.003,
+        "p99_ms": 0.003
+      },
+      "archive": {
+        "n": 7,
+        "total_ms": 0.0,
+        "max_ms": 0.0,
+        "p50_ms": 0.0,
+        "p95_ms": 0.0,
+        "p99_ms": 0.0
+      },
+      "loop_gap": {
+        "n": 7,
+        "total_ms": 306.556,
+        "max_ms": 60.24,
+        "p50_ms": 51.698,
+        "p95_ms": 60.24,
+        "p99_ms": 60.24
+      },
+      "heap_peak": 83461
+    },
+    "102400": {
+      "atomic_bytes": 972300,
+      "atomic_writes": 21,
+      "archives": 7,
+      "archives_on_loop": 0,
+      "archive_bytes": 716800,
+      "archive_ms": 41.23599990271032,
+      "latency": {
+        "n": 7,
+        "total_ms": 466.827,
+        "max_ms": 83.856,
+        "p50_ms": 61.564,
+        "p95_ms": 83.856,
+        "p99_ms": 83.856
+      },
+      "render_including_archive": {
+        "n": 7,
+        "total_ms": 45.132,
+        "max_ms": 23.057,
+        "p50_ms": 3.671,
+        "p95_ms": 23.057,
+        "p99_ms": 23.057
+      },
+      "archive": {
+        "n": 7,
+        "total_ms": 41.236,
+        "max_ms": 22.532,
+        "p50_ms": 3.022,
+        "p95_ms": 22.532,
+        "p99_ms": 22.532
+      },
+      "loop_gap": {
+        "n": 7,
+        "total_ms": 156.004,
+        "max_ms": 35.063,
+        "p50_ms": 19.712,
+        "p95_ms": 35.063,
+        "p99_ms": 35.063
+      },
+      "heap_peak": 290905
+    },
+    "1048576": {
+      "atomic_bytes": 7595661,
+      "atomic_writes": 21,
+      "archives": 7,
+      "archives_on_loop": 0,
+      "archive_bytes": 7340032,
+      "archive_ms": 36.70489997602999,
+      "latency": {
+        "n": 7,
+        "total_ms": 547.313,
+        "max_ms": 115.323,
+        "p50_ms": 70.116,
+        "p95_ms": 115.323,
+        "p99_ms": 115.323
+      },
+      "render_including_archive": {
+        "n": 7,
+        "total_ms": 44.767,
+        "max_ms": 13.735,
+        "p50_ms": 5.143,
+        "p95_ms": 13.735,
+        "p99_ms": 13.735
+      },
+      "archive": {
+        "n": 7,
+        "total_ms": 36.705,
+        "max_ms": 12.567,
+        "p50_ms": 3.945,
+        "p95_ms": 12.567,
+        "p99_ms": 12.567
+      },
+      "loop_gap": {
+        "n": 7,
+        "total_ms": 183.69,
+        "max_ms": 61.493,
+        "p50_ms": 20.377,
+        "p95_ms": 61.493,
+        "p99_ms": 61.493
+      },
+      "heap_peak": 2147930
+    },
+    "10485760": {
+      "atomic_bytes": 73656121,
+      "atomic_writes": 21,
+      "archives": 7,
+      "archives_on_loop": 0,
+      "archive_bytes": 73400320,
+      "archive_ms": 91.70079987961799,
+      "latency": {
+        "n": 7,
+        "total_ms": 696.939,
+        "max_ms": 131.815,
+        "p50_ms": 93.684,
+        "p95_ms": 131.815,
+        "p99_ms": 131.815
+      },
+      "render_including_archive": {
+        "n": 7,
+        "total_ms": 132.024,
+        "max_ms": 23.875,
+        "p50_ms": 18.129,
+        "p95_ms": 23.875,
+        "p99_ms": 23.875
+      },
+      "archive": {
+        "n": 7,
+        "total_ms": 91.701,
+        "max_ms": 18.476,
+        "p50_ms": 12.293,
+        "p95_ms": 18.476,
+        "p99_ms": 18.476
+      },
+      "loop_gap": {
+        "n": 7,
+        "total_ms": 242.608,
+        "max_ms": 73.954,
+        "p50_ms": 29.484,
+        "p95_ms": 73.954,
+        "p99_ms": 73.954
+      },
+      "heap_peak": 21022017
+    },
+    "52428800": {
+      "atomic_bytes": 367257404,
+      "atomic_writes": 21,
+      "archives": 7,
+      "archives_on_loop": 0,
+      "archive_bytes": 367001600,
+      "archive_ms": 1384.0873999288306,
+      "latency": {
+        "n": 7,
+        "total_ms": 2249.341,
+        "max_ms": 717.206,
+        "p50_ms": 220.163,
+        "p95_ms": 717.206,
+        "p99_ms": 717.206
+      },
+      "render_including_archive": {
+        "n": 7,
+        "total_ms": 1618.575,
+        "max_ms": 643.355,
+        "p50_ms": 127.957,
+        "p95_ms": 643.355,
+        "p99_ms": 643.355
+      },
+      "archive": {
+        "n": 7,
+        "total_ms": 1384.087,
+        "max_ms": 615.211,
+        "p50_ms": 93.55,
+        "p95_ms": 615.211,
+        "p99_ms": 615.211
+      },
+      "loop_gap": {
+        "n": 7,
+        "total_ms": 318.989,
+        "max_ms": 57.556,
+        "p50_ms": 49.705,
+        "p95_ms": 57.556,
+        "p99_ms": 57.556
+      },
+      "heap_peak": 104908252
+    }
+  },
+  "agents": {
+    "1": {
+      "wall": {
+        "n": 3,
+        "total_ms": 1558.812,
+        "max_ms": 563.613,
+        "p50_ms": 538.594,
+        "p95_ms": 563.613,
+        "p99_ms": 563.613
+      },
+      "trials": [
+        {
+          "width": 1,
+          "injected_faults": false,
+          "elapsed_ms": 456.605,
+          "latency": {
+            "n": 1,
+            "total_ms": 456.343,
+            "max_ms": 456.343,
+            "p50_ms": 456.343,
+            "p95_ms": 456.343,
+            "p99_ms": 456.343
+          },
+          "first_model_wait": {
+            "n": 1,
+            "total_ms": 250.065,
+            "max_ms": 250.065,
+            "p50_ms": 250.065,
+            "p95_ms": 250.065,
+            "p99_ms": 250.065
+          },
+          "loop_gap": {
+            "n": 38,
+            "total_ms": 456.549,
+            "max_ms": 214.079,
+            "p50_ms": 4.861,
+            "p95_ms": 33.699,
+            "p99_ms": 214.079
+          },
+          "closed_clients": 2,
+          "reachable_while_parent_open": 0,
+          "pending_tasks": 0,
+          "atomic_bytes": 66337,
+          "atomic_writes": 11,
+          "archives": 0,
+          "archives_on_loop": 0,
+          "archive_bytes": 0,
+          "archive_ms": 0.0
+        },
+        {
+          "width": 1,
+          "injected_faults": false,
+          "elapsed_ms": 563.613,
+          "latency": {
+            "n": 1,
+            "total_ms": 563.343,
+            "max_ms": 563.343,
+            "p50_ms": 563.343,
+            "p95_ms": 563.343,
+            "p99_ms": 563.343
+          },
+          "first_model_wait": {
+            "n": 1,
+            "total_ms": 322.584,
+            "max_ms": 322.584,
+            "p50_ms": 322.584,
+            "p95_ms": 322.584,
+            "p99_ms": 322.584
+          },
+          "loop_gap": {
+            "n": 44,
+            "total_ms": 563.554,
+            "max_ms": 229.391,
+            "p50_ms": 7.697,
+            "p95_ms": 16.017,
+            "p99_ms": 229.391
+          },
+          "closed_clients": 2,
+          "reachable_while_parent_open": 0,
+          "pending_tasks": 0,
+          "atomic_bytes": 66331,
+          "atomic_writes": 11,
+          "archives": 0,
+          "archives_on_loop": 0,
+          "archive_bytes": 0,
+          "archive_ms": 0.0
+        },
+        {
+          "width": 1,
+          "injected_faults": false,
+          "elapsed_ms": 538.594,
+          "latency": {
+            "n": 1,
+            "total_ms": 538.182,
+            "max_ms": 538.182,
+            "p50_ms": 538.182,
+            "p95_ms": 538.182,
+            "p99_ms": 538.182
+          },
+          "first_model_wait": {
+            "n": 1,
+            "total_ms": 157.461,
+            "max_ms": 157.461,
+            "p50_ms": 157.461,
+            "p95_ms": 157.461,
+            "p99_ms": 157.461
+          },
+          "loop_gap": {
+            "n": 47,
+            "total_ms": 538.509,
+            "max_ms": 122.172,
+            "p50_ms": 6.086,
+            "p95_ms": 17.437,
+            "p99_ms": 122.172
+          },
+          "closed_clients": 2,
+          "reachable_while_parent_open": 0,
+          "pending_tasks": 0,
+          "atomic_bytes": 66337,
+          "atomic_writes": 11,
+          "archives": 0,
+          "archives_on_loop": 0,
+          "archive_bytes": 0,
+          "archive_ms": 0.0
+        }
+      ],
+      "heap_peak": 1350429
+    },
+    "4": {
+      "wall": {
+        "n": 3,
+        "total_ms": 5210.464,
+        "max_ms": 2305.908,
+        "p50_ms": 1690.748,
+        "p95_ms": 2305.908,
+        "p99_ms": 2305.908
+      },
+      "trials": [
+        {
+          "width": 4,
+          "injected_faults": false,
+          "elapsed_ms": 1690.748,
+          "latency": {
+            "n": 4,
+            "total_ms": 5074.46,
+            "max_ms": 1400.889,
+            "p50_ms": 1219.604,
+            "p95_ms": 1400.889,
+            "p99_ms": 1400.889
+          },
+          "first_model_wait": {
+            "n": 4,
+            "total_ms": 1874.031,
+            "max_ms": 687.773,
+            "p50_ms": 377.906,
+            "p95_ms": 687.773,
+            "p99_ms": 687.773
+          },
+          "loop_gap": {
+            "n": 129,
+            "total_ms": 1690.687,
+            "max_ms": 667.463,
+            "p50_ms": 4.214,
+            "p95_ms": 25.95,
+            "p99_ms": 101.169
+          },
+          "closed_clients": 8,
+          "reachable_while_parent_open": 0,
+          "pending_tasks": 0,
+          "atomic_bytes": 311702,
+          "atomic_writes": 44,
+          "archives": 0,
+          "archives_on_loop": 0,
+          "archive_bytes": 0,
+          "archive_ms": 0.0
+        },
+        {
+          "width": 4,
+          "injected_faults": false,
+          "elapsed_ms": 2305.908,
+          "latency": {
+            "n": 4,
+            "total_ms": 6774.982,
+            "max_ms": 1792.542,
+            "p50_ms": 1676.825,
+            "p95_ms": 1792.542,
+            "p99_ms": 1792.542
+          },
+          "first_model_wait": {
+            "n": 4,
+            "total_ms": 1949.88,
+            "max_ms": 650.711,
+            "p50_ms": 438.721,
+            "p95_ms": 650.711,
+            "p99_ms": 650.711
+          },
+          "loop_gap": {
+            "n": 135,
+            "total_ms": 2305.844,
+            "max_ms": 633.455,
+            "p50_ms": 6.78,
+            "p95_ms": 49.161,
+            "p99_ms": 205.583
+          },
+          "closed_clients": 8,
+          "reachable_while_parent_open": 0,
+          "pending_tasks": 0,
+          "atomic_bytes": 311189,
+          "atomic_writes": 44,
+          "archives": 0,
+          "archives_on_loop": 0,
+          "archive_bytes": 0,
+          "archive_ms": 0.0
+        },
+        {
+          "width": 4,
+          "injected_faults": false,
+          "elapsed_ms": 1213.808,
+          "latency": {
+            "n": 4,
+            "total_ms": 3945.935,
+            "max_ms": 1044.742,
+            "p50_ms": 962.49,
+            "p95_ms": 1044.742,
+            "p99_ms": 1044.742
+          },
+          "first_model_wait": {
+            "n": 4,
+            "total_ms": 1306.014,
+            "max_ms": 406.509,
+            "p50_ms": 299.217,
+            "p95_ms": 406.509,
+            "p99_ms": 406.509
+          },
+          "loop_gap": {
+            "n": 124,
+            "total_ms": 1213.747,
+            "max_ms": 389.496,
+            "p50_ms": 3.747,
+            "p95_ms": 20.68,
+            "p99_ms": 43.073
+          },
+          "closed_clients": 8,
+          "reachable_while_parent_open": 0,
+          "pending_tasks": 0,
+          "atomic_bytes": 311697,
+          "atomic_writes": 44,
+          "archives": 0,
+          "archives_on_loop": 0,
+          "archive_bytes": 0,
+          "archive_ms": 0.0
+        }
+      ],
+      "heap_peak": 1707544
+    },
+    "8": {
+      "wall": {
+        "n": 3,
+        "total_ms": 8119.238,
+        "max_ms": 2779.648,
+        "p50_ms": 2673.28,
+        "p95_ms": 2779.648,
+        "p99_ms": 2779.648
+      },
+      "trials": [
+        {
+          "width": 8,
+          "injected_faults": false,
+          "elapsed_ms": 2673.28,
+          "latency": {
+            "n": 8,
+            "total_ms": 16756.246,
+            "max_ms": 2260.768,
+            "p50_ms": 2106.428,
+            "p95_ms": 2260.768,
+            "p99_ms": 2260.768
+          },
+          "first_model_wait": {
+            "n": 8,
+            "total_ms": 5389.894,
+            "max_ms": 931.118,
+            "p50_ms": 665.933,
+            "p95_ms": 931.118,
+            "p99_ms": 931.118
+          },
+          "loop_gap": {
+            "n": 237,
+            "total_ms": 2673.219,
+            "max_ms": 911.586,
+            "p50_ms": 3.793,
+            "p95_ms": 25.497,
+            "p99_ms": 50.161
+          },
+          "closed_clients": 16,
+          "reachable_while_parent_open": 0,
+          "pending_tasks": 0,
+          "atomic_bytes": 752150,
+          "atomic_writes": 88,
+          "archives": 0,
+          "archives_on_loop": 0,
+          "archive_bytes": 0,
+          "archive_ms": 0.0
+        },
+        {
+          "width": 8,
+          "injected_faults": false,
+          "elapsed_ms": 2666.31,
+          "latency": {
+            "n": 8,
+            "total_ms": 16703.473,
+            "max_ms": 2238.044,
+            "p50_ms": 2081.796,
+            "p95_ms": 2238.044,
+            "p99_ms": 2238.044
+          },
+          "first_model_wait": {
+            "n": 8,
+            "total_ms": 5457.506,
+            "max_ms": 889.094,
+            "p50_ms": 674.486,
+            "p95_ms": 889.094,
+            "p99_ms": 889.094
+          },
+          "loop_gap": {
+            "n": 236,
+            "total_ms": 2666.247,
+            "max_ms": 865.273,
+            "p50_ms": 4.22,
+            "p95_ms": 28.55,
+            "p99_ms": 43.221
+          },
+          "closed_clients": 16,
+          "reachable_while_parent_open": 0,
+          "pending_tasks": 0,
+          "atomic_bytes": 752190,
+          "atomic_writes": 88,
+          "archives": 0,
+          "archives_on_loop": 0,
+          "archive_bytes": 0,
+          "archive_ms": 0.0
+        },
+        {
+          "width": 8,
+          "injected_faults": false,
+          "elapsed_ms": 2779.648,
+          "latency": {
+            "n": 8,
+            "total_ms": 17155.181,
+            "max_ms": 2298.814,
+            "p50_ms": 2116.801,
+            "p95_ms": 2298.814,
+            "p99_ms": 2298.814
+          },
+          "first_model_wait": {
+            "n": 8,
+            "total_ms": 5211.764,
+            "max_ms": 887.343,
+            "p50_ms": 615.553,
+            "p95_ms": 887.343,
+            "p99_ms": 887.343
+          },
+          "loop_gap": {
+            "n": 259,
+            "total_ms": 2779.591,
+            "max_ms": 869.172,
+            "p50_ms": 4.563,
+            "p95_ms": 26.957,
+            "p99_ms": 39.387
+          },
+          "closed_clients": 16,
+          "reachable_while_parent_open": 0,
+          "pending_tasks": 0,
+          "atomic_bytes": 752116,
+          "atomic_writes": 88,
+          "archives": 0,
+          "archives_on_loop": 0,
+          "archive_bytes": 0,
+          "archive_ms": 0.0
+        }
+      ],
+      "heap_peak": 2195362
+    },
+    "16": {
+      "wall": {
+        "n": 3,
+        "total_ms": 15920.114,
+        "max_ms": 5523.427,
+        "p50_ms": 5387.07,
+        "p95_ms": 5523.427,
+        "p99_ms": 5523.427
+      },
+      "trials": [
+        {
+          "width": 16,
+          "injected_faults": false,
+          "elapsed_ms": 5523.427,
+          "latency": {
+            "n": 16,
+            "total_ms": 65822.527,
+            "max_ms": 4446.857,
+            "p50_ms": 4077.028,
+            "p95_ms": 4446.857,
+            "p99_ms": 4446.857
+          },
+          "first_model_wait": {
+            "n": 16,
+            "total_ms": 21197.062,
+            "max_ms": 1908.136,
+            "p50_ms": 1292.378,
+            "p95_ms": 1908.136,
+            "p99_ms": 1908.136
+          },
+          "loop_gap": {
+            "n": 471,
+            "total_ms": 5523.365,
+            "max_ms": 1889.183,
+            "p50_ms": 3.518,
+            "p95_ms": 27.371,
+            "p99_ms": 59.368
+          },
+          "closed_clients": 32,
+          "reachable_while_parent_open": 0,
+          "pending_tasks": 0,
+          "atomic_bytes": 2018842,
+          "atomic_writes": 176,
+          "archives": 0,
+          "archives_on_loop": 0,
+          "archive_bytes": 0,
+          "archive_ms": 0.0
+        },
+        {
+          "width": 16,
+          "injected_faults": false,
+          "elapsed_ms": 5387.07,
+          "latency": {
+            "n": 16,
+            "total_ms": 65314.693,
+            "max_ms": 4361.2,
+            "p50_ms": 4068.977,
+            "p95_ms": 4361.2,
+            "p99_ms": 4361.2
+          },
+          "first_model_wait": {
+            "n": 16,
+            "total_ms": 18725.939,
+            "max_ms": 1643.403,
+            "p50_ms": 1095.881,
+            "p95_ms": 1643.403,
+            "p99_ms": 1643.403
+          },
+          "loop_gap": {
+            "n": 489,
+            "total_ms": 5387.009,
+            "max_ms": 1616.376,
+            "p50_ms": 3.786,
+            "p95_ms": 24.974,
+            "p99_ms": 59.154
+          },
+          "closed_clients": 32,
+          "reachable_while_parent_open": 0,
+          "pending_tasks": 0,
+          "atomic_bytes": 2018773,
+          "atomic_writes": 176,
+          "archives": 0,
+          "archives_on_loop": 0,
+          "archive_bytes": 0,
+          "archive_ms": 0.0
+        },
+        {
+          "width": 16,
+          "injected_faults": false,
+          "elapsed_ms": 5009.617,
+          "latency": {
+            "n": 16,
+            "total_ms": 59747.068,
+            "max_ms": 4177.108,
+            "p50_ms": 3638.122,
+            "p95_ms": 4177.108,
+            "p99_ms": 4177.108
+          },
+          "first_model_wait": {
+            "n": 16,
+            "total_ms": 18626.68,
+            "max_ms": 1703.416,
+            "p50_ms": 1063.925,
+            "p95_ms": 1703.416,
+            "p99_ms": 1703.416
+          },
+          "loop_gap": {
+            "n": 489,
+            "total_ms": 5009.56,
+            "max_ms": 1685.824,
+            "p50_ms": 3.552,
+            "p95_ms": 25.485,
+            "p99_ms": 43.359
+          },
+          "closed_clients": 32,
+          "reachable_while_parent_open": 0,
+          "pending_tasks": 0,
+          "atomic_bytes": 2019406,
+          "atomic_writes": 176,
+          "archives": 0,
+          "archives_on_loop": 0,
+          "archive_bytes": 0,
+          "archive_ms": 0.0
+        }
+      ],
+      "heap_peak": 3136146
+    },
+    "faults": {
+      "width": 4,
+      "injected_faults": true,
+      "elapsed_ms": 1070.862,
+      "latency": {
+        "n": 4,
+        "total_ms": 2578.062,
+        "max_ms": 722.583,
+        "p50_ms": 619.959,
+        "p95_ms": 722.583,
+        "p99_ms": 722.583
+      },
+      "first_model_wait": {
+        "n": 4,
+        "total_ms": 1688.522,
+        "max_ms": 508.185,
+        "p50_ms": 373.988,
+        "p95_ms": 508.185,
+        "p99_ms": 508.185
+      },
+      "loop_gap": {
+        "n": 77,
+        "total_ms": 1070.804,
+        "max_ms": 490.473,
+        "p50_ms": 3.409,
+        "p95_ms": 35.373,
+        "p99_ms": 490.473
+      },
+      "closed_clients": 8,
+      "reachable_while_parent_open": 0,
+      "pending_tasks": 0,
+      "atomic_bytes": 197578,
+      "atomic_writes": 33,
+      "archives": 0,
+      "archives_on_loop": 0,
+      "archive_bytes": 0,
+      "archive_ms": 0.0
+    }
+  },
+  "profile": {
+    "1": {
+      "calls": 25,
+      "main_thread": {
+        "pathlib.stat": {
+          "primitive": 800,
+          "total": 800,
+          "own_ms": 1.098,
+          "inclusive_ms": 87.271
+        },
+        "copy.deepcopy": {
+          "primitive": 1050,
+          "total": 4025,
+          "own_ms": 8.894,
+          "inclusive_ms": 19.795
+        },
+        "session._make_json_safe": {
+          "primitive": 100,
+          "total": 9700,
+          "own_ms": 15.458,
+          "inclusive_ms": 20.062
+        },
+        "__init__.dumps": {
+          "primitive": 125,
+          "total": 125,
+          "own_ms": 0.719,
+          "inclusive_ms": 3.622
+        },
+        "tool_results.serialize_tool_result": {
+          "primitive": 25,
+          "total": 25,
+          "own_ms": 0.065,
+          "inclusive_ms": 0.091
+        },
+        "tool_feedback.scope": {
+          "primitive": 75,
+          "total": 75,
+          "own_ms": 2.567,
+          "inclusive_ms": 17.249
+        },
+        "tool_execution._input_digest": {
+          "primitive": 50,
+          "total": 50,
+          "own_ms": 0.257,
+          "inclusive_ms": 2.365
+        },
+        "session._freeze": {
+          "primitive": 50,
+          "total": 50,
+          "own_ms": 0.2,
+          "inclusive_ms": 20.263
+        },
+        "tool_feedback._digest": {
+          "primitive": 75,
+          "total": 75,
+          "own_ms": 0.445,
+          "inclusive_ms": 3.672
+        },
+        "~.<built-in method nt.stat>": {
+          "primitive": 800,
+          "total": 800,
+          "own_ms": 60.364,
+          "inclusive_ms": 86.026
+        },
+        "~.<built-in method nt.lstat>": {
+          "primitive": 25,
+          "total": 25,
+          "own_ms": 0.923,
+          "inclusive_ms": 0.923
+        },
+        "~.<built-in method _hashlib.openssl_sha256>": {
+          "primitive": 350,
+          "total": 350,
+          "own_ms": 4.413,
+          "inclusive_ms": 4.413
+        }
+      },
+      "micro": {
+        "scope": {
+          "n": 250,
+          "total_ms": 14.455,
+          "max_ms": 0.401,
+          "p50_ms": 0.05,
+          "p95_ms": 0.077,
+          "p99_ms": 0.346
+        },
+        "deepcopy": {
+          "n": 250,
+          "total_ms": 1.286,
+          "max_ms": 0.028,
+          "p50_ms": 0.005,
+          "p95_ms": 0.006,
+          "p99_ms": 0.006
+        },
+        "input_digest": {
+          "n": 250,
+          "total_ms": 3.103,
+          "max_ms": 0.076,
+          "p50_ms": 0.012,
+          "p95_ms": 0.014,
+          "p99_ms": 0.02
+        }
+      }
+    },
+    "128": {
+      "calls": 25,
+      "main_thread": {
+        "pathlib.stat": {
+          "primitive": 883,
+          "total": 883,
+          "own_ms": 1.327,
+          "inclusive_ms": 109.757
+        },
+        "copy.deepcopy": {
+          "primitive": 1050,
+          "total": 83400,
+          "own_ms": 133.844,
+          "inclusive_ms": 298.41
+        },
+        "session._make_json_safe": {
+          "primitive": 67,
+          "total": 9403,
+          "own_ms": 15.31,
+          "inclusive_ms": 20.185
+        },
+        "__init__.dumps": {
+          "primitive": 157,
+          "total": 157,
+          "own_ms": 1.196,
+          "inclusive_ms": 58.468
+        },
+        "tool_results.serialize_tool_result": {
+          "primitive": 25,
+          "total": 25,
+          "own_ms": 0.063,
+          "inclusive_ms": 0.09
+        },
+        "tool_feedback.scope": {
+          "primitive": 75,
+          "total": 75,
+          "own_ms": 3.089,
+          "inclusive_ms": 21.542
+        },
+        "tool_execution._input_digest": {
+          "primitive": 50,
+          "total": 50,
+          "own_ms": 0.652,
+          "inclusive_ms": 59.244
+        },
+        "session._freeze": {
+          "primitive": 50,
+          "total": 50,
+          "own_ms": 0.505,
+          "inclusive_ms": 21.352
+        },
+        "tool_feedback._digest": {
+          "primitive": 75,
+          "total": 75,
+          "own_ms": 0.527,
+          "inclusive_ms": 4.558
+        },
+        "~.<built-in method nt.stat>": {
+          "primitive": 883,
+          "total": 883,
+          "own_ms": 71.634,
+          "inclusive_ms": 107.911
+        },
+        "~.<built-in method nt.lstat>": {
+          "primitive": 25,
+          "total": 25,
+          "own_ms": 1.146,
+          "inclusive_ms": 1.146
+        },
+        "~.<built-in method _hashlib.openssl_sha256>": {
+          "primitive": 382,
+          "total": 382,
+          "own_ms": 10.843,
+          "inclusive_ms": 10.843
+        }
+      },
+      "micro": {
+        "scope": {
+          "n": 250,
+          "total_ms": 15.497,
+          "max_ms": 0.347,
+          "p50_ms": 0.054,
+          "p95_ms": 0.098,
+          "p99_ms": 0.226
+        },
+        "deepcopy": {
+          "n": 250,
+          "total_ms": 103.144,
+          "max_ms": 1.581,
+          "p50_ms": 0.379,
+          "p95_ms": 0.536,
+          "p99_ms": 1.481
+        },
+        "input_digest": {
+          "n": 250,
+          "total_ms": 318.257,
+          "max_ms": 5.319,
+          "p50_ms": 1.084,
+          "p95_ms": 2.471,
+          "p99_ms": 4.77
+        }
+      }
+    }
+  }
+}

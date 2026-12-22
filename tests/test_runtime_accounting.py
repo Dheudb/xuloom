@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from test_replay_eval import Isolated
+from tests.test_replay_eval import Isolated
 from xuloom import QueryEngine, ToolCall, model_response
 from xuloom.scaling import cli
 from xuloom.scaling.control import Controller
@@ -44,7 +44,7 @@ class AccountingTests(Isolated):
                  "usage": {"input_tokens": 100, "output_tokens": 10}}}]
         for prices in ({"recorded": {"input": 1, "output": 2}}, {}):
             with self.subTest(prices=prices), ReplayModel(tape) as model:
-                from test_observability import Collect
+                from tests.test_observability import Collect
                 trace = Collect()
                 config = model.config(self.base, model="recorded", model_prices=prices, max_cost_usd=0.00001,
                                       trace_exporters=(trace,))

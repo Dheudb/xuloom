@@ -9,7 +9,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom.core.command_contract import TASK_NAMES, definitions, normalize, project, shell_name, task_names
 from xuloom.core.tool_catalog import compact_definition
 from xuloom.models import ToolCall, model_response

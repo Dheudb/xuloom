@@ -1,4 +1,7 @@
 from abc import ABC, abstractmethod
+from collections.abc import MutableMapping
+from dataclasses import replace
+from xuloom.tools.result import ToolErrorText, ToolResult, legacy_envelope
 from typing import Type, Any, Dict
 import os
 from pydantic import BaseModel
@@ -20,7 +23,7 @@ class BaseAgenticTool(ABC):
     workspace_paths: Dict[str, bool] = {}
 
     @property
-    def context(self) -> Dict[str, Any]:
+    def context(self) -> MutableMapping[str, Any]:
         """Engine-provided runtime context; each tool instance owns its own binding."""
         value = self.__dict__.get("_context")
         if value is None:
@@ -28,7 +31,7 @@ class BaseAgenticTool(ABC):
         return value
 
     @context.setter
-    def context(self, value: Dict[str, Any]):
+    def context(self, value: MutableMapping[str, Any]):
         self.__dict__["_context"] = value
 
     def prepare_input(self, values):
@@ -130,9 +133,19 @@ class BaseAgenticTool(ABC):
 
         raw_res = await self.execute(**normalized_kwargs)
 
-        if isinstance(raw_res, dict) and {"ok", "content", "metadata", "is_error"}.issubset(raw_res.keys()) and res_str:
+        if res_str and (isinstance(raw_res, ToolResult) or legacy_envelope(raw_res)):
+            def routed(content):
+                if isinstance(content, list):
+                    return [{"type": "text", "text": res_str}, *content]
+                return res_str + "\n" + str(content)
+
+            if isinstance(raw_res, ToolResult) and sandbox and sandbox.active_sandbox:
+                details = dict(raw_res.metadata)
+                details.update(sandbox_branch=sandbox.active_sandbox["branch"], sandbox_path=sandbox.active_sandbox["path"])
+                return replace(raw_res, metadata=details, content=routed(raw_res.content))
+
             enriched = dict(raw_res)
-            enriched["content"] = res_str + "\n" + str(enriched.get("content", ""))
+            enriched["content"] = routed(enriched["content"])
             metadata = dict(enriched.get("metadata", {}) or {})
             metadata["sandbox_branch"] = sandbox.active_sandbox["branch"] if sandbox and sandbox.active_sandbox else None
             metadata["sandbox_path"] = sandbox.active_sandbox["path"] if sandbox and sandbox.active_sandbox else None
@@ -143,5 +156,10 @@ class BaseAgenticTool(ABC):
             if self.name == "command_tool":
                 # Control receipts must stay JSON. Their cwd already records workspace routing.
                 return raw_res
-            return res_str + "\n" + raw_res
+            text = res_str + "\n" + raw_res
+            if isinstance(raw_res, ToolErrorText):
+                return ToolErrorText(text, error_code=raw_res.error_code or "execution_failure",
+                                     execution_status=raw_res.execution_status, execution_started=raw_res.execution_started,
+                                     metadata=raw_res.metadata, delivery_status=raw_res.outcome.delivery_status)
+            return text
         return raw_res

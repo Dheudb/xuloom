@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from pydantic import ValidationError
 
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom.agents.agent_tool import AgentToolInput, SpawnAgentTool
 from xuloom.core.tool_catalog import compact_definition
 from xuloom.models import ToolCall, model_response

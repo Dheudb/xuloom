@@ -11,6 +11,7 @@ import time
 from typing import List
 from pydantic import BaseModel, Field
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.tools.result import ToolErrorText
 
 
 class BriefToolInput(BaseModel):
@@ -107,7 +108,7 @@ class BriefTool(BaseAgenticTool):
         if attachments:
             resolved, error = _resolve_attachments(attachments, cwd)
             if error:
-                return f"Error: {error}"
+                return ToolErrorText(f"Error: {error}", error_code="invalid_arguments", execution_status="not_executed")
             resolved_attachments = resolved
 
         brief_callback = self.context.get("brief_callback")

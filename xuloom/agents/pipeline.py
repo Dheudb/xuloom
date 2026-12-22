@@ -52,8 +52,8 @@ def parameters(run_id, item, stage, previous):
 
 
 def matching(context, run_id, item, stage):
-    rows = [r for r in context.get("subagent_registry", [])
-        if r.get("request_id") == request_id(run_id, item["id"], stage["id"])]
+    identity = request_id(run_id, item["id"], stage["id"])
+    rows = [r for r in context.get("subagent_registry", []) if r.get("request_id") == identity]
     if len(rows) > 1:
         raise ValueError("Pipeline step has ambiguous worker records")
     return rows[0] if rows else None
@@ -165,21 +165,30 @@ def read_tree(cwd, session_id, run_id=None):
             "subagent_tasks": SimpleNamespace(tasks={})}, run_id)
 
 
-async def execute(tool, run_id, items=None, stages=None):
-    context = tool.context
-    runs = context.setdefault("pipelines", {})
-    active = context.setdefault("pipeline_active", set())
+def checked_inputs(tool, run_id, items=None, stages=None):
+    """Pure preflight. Recheck on dispatch after permissions may have suspended."""
+    runs = tool.context.get("pipelines", {})
+    active = tool.context.get("pipeline_active", set())
     if run_id in active:
         raise ValueError("Pipeline already has an active coordinator")
     if run_id in runs:
         verify_definition(runs[run_id])
         if (items is not None or stages is not None) and validate(run_id, items or [], stages or []) != runs[run_id]["spec"]:
             raise ValueError("Pipeline run_id already has different inputs")
-    else:
-        spec = validate(run_id, items or [], stages or [])
-        for stage in spec["stages"]:
-            if stage.get("subagent_type") and stage["subagent_type"] not in tool._roles():
-                raise ValueError("Unknown pipeline subagent role")
+        return runs[run_id]["spec"]
+    spec = validate(run_id, items or [], stages or [])
+    for stage in spec["stages"]:
+        if stage.get("subagent_type") and stage["subagent_type"] not in tool._roles():
+            raise ValueError("Unknown pipeline subagent role")
+    return spec
+
+
+async def execute(tool, run_id, items=None, stages=None):
+    spec = checked_inputs(tool, run_id, items, stages)
+    context = tool.context
+    runs = context.setdefault("pipelines", {})
+    active = context.setdefault("pipeline_active", set())
+    if run_id not in runs:
         runs[run_id] = {"run_id": run_id, "spec": copy.deepcopy(spec), "digest": digest(spec), "created_at": int(time.time() * 1000)}
         try:
             if context["persist_pipeline"]() is False:
@@ -188,7 +197,8 @@ async def execute(tool, run_id, items=None, stages=None):
             runs.pop(run_id, None)
             raise
     active.add(run_id)
-    owned = []
+    owned = {}
+    workers = context["subagent_tasks"]
     api = context["coordinate_agents"]
     stopped = asyncio.create_task(context["abort_event"].wait())
 
@@ -211,14 +221,23 @@ async def execute(tool, run_id, items=None, stages=None):
             if row:
                 task = context["subagent_tasks"].tasks.get(row["agent_id"])
                 if row["status"] == "queued" and not (task and not task.done()):
-                    await call("resume_queue", agent_ids=[row["agent_id"]])
-                    owned.append(row["agent_id"])
+                    try:
+                        await call("resume_queue", agent_ids=[row["agent_id"]])
+                    finally:
+                        owned[row["agent_id"]] = workers.tasks.get(row["agent_id"])
                 elif not (task and not task.done()):
                     return  # Interrupted/failed/uncertain work requires explicit host recovery.
             else:
-                launched = await call("spawn", **args)
+                try:
+                    launched = await call("spawn", **args)
+                finally:
+                    # Admission precedes receipt delivery. A cancellation during
+                    # delivery must also drain a worker that has already started.
+                    accepted = matching(context, run_id, item, stage)
+                    if accepted:
+                        identity = accepted["agent_id"]
+                        owned[identity] = workers.tasks.get(identity)
                 row = tool._worker(launched["agents"][0]["agent_id"])
-                owned.append(row["agent_id"])
             task = context["subagent_tasks"].tasks.get(row["agent_id"])
             if task and not task.done():
                 await asyncio.wait([task, stopped], return_when=asyncio.FIRST_COMPLETED)
@@ -247,8 +266,12 @@ async def execute(tool, run_id, items=None, stages=None):
             if not task.done():
                 task.cancel()
         await asyncio.gather(*work, return_exceptions=True)
-        for identity in owned:
-            task = context["subagent_tasks"].tasks.get(identity)
-            if task and not task.done():
-                await context["subagent_tasks"].cancel(identity)
-        active.discard(run_id)
+        try:
+            results = await asyncio.gather(*(workers.cancel(identity) for identity, task in owned.items()
+                if task and workers.tasks.get(identity) is task and (not task.done() or workers.receipt_pending(identity))),
+                return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+        finally:
+            active.discard(run_id)

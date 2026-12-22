@@ -15,9 +15,7 @@ from xuloom.skills.registry import SkillRegistry
 if __package__:
     from . import test_tool_recovery as recovery
 else:
-    import test_tool_recovery as recovery
-
-
+    import tests.test_tool_recovery as recovery
 class WorkspaceBindingTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = recovery.RecoveryTests.asyncSetUp
     asyncTearDown = recovery.RecoveryTests.asyncTearDown

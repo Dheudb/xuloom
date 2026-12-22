@@ -6,7 +6,7 @@ from anthropic import AsyncAnthropic
 from anthropic import _base_client as anthropic_transport
 from openai import AsyncOpenAI
 try:
-    import test_tool_recovery as recovery
+    import tests.test_tool_recovery as recovery
 except ImportError:
     from tests import test_tool_recovery as recovery
 

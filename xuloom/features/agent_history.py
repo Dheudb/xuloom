@@ -12,6 +12,7 @@ import uuid
 from xuloom.core.session_journal import snapshot_path
 from xuloom.core.storage import IOPath, history_root, artifact_directory, logical_path
 from xuloom.features.chat_links import _read
+from xuloom.features.receipt_view import activity_status
 
 IDENTITY = re.compile(r"[A-Za-z0-9_-]{1,128}\Z", re.ASCII)
 CHUNK = 8192
@@ -203,8 +204,11 @@ def events(backend, path, raw, state):
                 yield {**base, 'kind': 'tool_call', 'callId': block.get('id'), 'name': block.get('name'),
                     'text': value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)}
             elif kind == 'tool_result':
-                yield from events('native', None, {'messages': [{'role': 'tool', 'toolCallId': block.get('tool_use_id'),
-                    'isError': block.get('is_error'), 'content': block.get('content', '')}]}, None)
+                receipt = activity_status(block)
+                result = {'role': 'tool', 'toolCallId': block.get('tool_use_id'),
+                          'isError': receipt["status"] == "error", 'content': block.get('content', '')}
+                for part in events('native', None, {'messages': [result]}, None):
+                    yield {**part, **receipt}
             elif kind in {'image', 'image_url', 'input_image'}:
                 yield {**base, 'kind': 'image', 'text': '', '_image': block}
             elif kind == 'redacted_thinking':

@@ -6,17 +6,6 @@ class PersistenceError(OSError):
     """Execution cannot safely continue without its durable checkpoint."""
 
 
-def checkpoint_for_continuation(engine):
-    """A failed write must stop the next request, even when storage returns False."""
-    detail = "Could not save the current task. Check storage and inspect existing results before resuming."
-    try:
-        saved = engine.persist_session_state()
-    except OSError as error:
-        raise PersistenceError(detail) from error
-    if not saved:
-        raise PersistenceError(detail)
-
-
 def failure_help(reason, diagnostic=None):
     """A display projection of existing receipts, not another execution state."""
     if reason in {"api_error", "stream_interrupted"} and diagnostic:
@@ -120,8 +109,8 @@ def finish_run(engine, text, reason, *, diagnostic=None):
     return _settle_result(engine, result, saved)
 
 
-async def finish_completed(engine, text):
-    result = _stage_result(engine, text, "completed")
+async def finish_run_async(engine, text, reason, *, diagnostic=None):
+    result = _stage_result(engine, text, reason, diagnostic)
     try:
         saved = await engine._persist_checkpoint()
     except Exception:

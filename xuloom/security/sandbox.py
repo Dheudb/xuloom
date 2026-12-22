@@ -1,6 +1,7 @@
 from typing import Any, Optional
 import os
 import shutil
+from xuloom.tools.result import ToolErrorText
 git: Any
 try:
     import git
@@ -92,7 +93,7 @@ class SandboxManager:
     def create_sandbox(self, branch_name: str) -> str:
         root_dir, is_git_repo = self._get_workspace_root()
         if self.active_sandbox:
-            return f"Error: Sandbox '{self.active_sandbox['branch']}' is already active."
+            return ToolErrorText(f"Error: Sandbox '{self.active_sandbox['branch']}' is already active.", error_code="sandbox_state", execution_status="not_executed")
 
         sandbox_base = (
             os.path.join(root_dir, self.sandbox_root)
@@ -101,7 +102,7 @@ class SandboxManager:
         )
         sb_path = os.path.join(sandbox_base, branch_name)
         if os.path.exists(sb_path):
-            return f"Error: Sandbox branch {branch_name} already actively mounted."
+            return ToolErrorText(f"Error: Sandbox branch {branch_name} already actively mounted.", error_code="sandbox_state", execution_status="not_executed")
             
         try:
             if is_git_repo:
@@ -109,11 +110,14 @@ class SandboxManager:
                 return self._create_git_sandbox(root_dir, branch_name, sb_path)
             return self._create_filesystem_sandbox(root_dir, branch_name, sb_path)
         except Exception as e:
-            return f"Error creating Git worktree boundary: {e}"
+            return ToolErrorText(f"Error creating Git worktree boundary: {e}",
+                                 execution_status="uncertain", error_code="uncertain_execution")
             
     def abort_sandbox(self) -> str:
         """Detonates the current sandbox and restores reality."""
-        if not self.active_sandbox: return "Error: No active sandbox currently mounted."
+        if not self.active_sandbox:
+            return ToolErrorText("Error: No active sandbox currently mounted.",
+                                 error_code="sandbox_state", execution_status="not_executed")
         try:
             root_dir = self.active_sandbox["root"]
             sb_path = self.active_sandbox["path"]
@@ -133,7 +137,8 @@ class SandboxManager:
             self.active_sandbox = None
             return f"Sandbox '{branch}' was successfully discarded. Back to reality."
         except Exception as e:
-            return f"Crashed while trying to exit sandbox: {e}"
+            return ToolErrorText(f"Crashed while trying to exit sandbox: {e}",
+                                 execution_status="uncertain", error_code="uncertain_execution")
 
     def _merge_filesystem_sandbox(self, root_dir: str, sb_path: str):
         ignored = self._ignored_names()
@@ -153,7 +158,9 @@ class SandboxManager:
             
     def merge_sandbox(self) -> str:
         """Promotes experimental chaos back into main branch upon user/AI approval."""
-        if not self.active_sandbox: return "Error: No active sandbox currently mounted."
+        if not self.active_sandbox:
+            return ToolErrorText("Error: No active sandbox currently mounted.",
+                                 error_code="sandbox_state", execution_status="not_executed")
         try:
             root_dir = self.active_sandbox["root"]
             sb_path = self.active_sandbox["path"]
@@ -185,7 +192,8 @@ class SandboxManager:
                 "Sandbox dismantled."
             )
         except Exception as e:
-            return f"Critical transplant failure! Sandbox remains active. Fix merge collision manually: {e}"
+            return ToolErrorText(f"Critical transplant failure! Sandbox remains active. Fix merge collision manually: {e}",
+                                 execution_status="uncertain", error_code="uncertain_execution")
             
     def resolve_path(self, path_value: str) -> str:
         """Map workspace paths without confusing similarly named sibling directories."""

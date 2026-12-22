@@ -8,6 +8,7 @@ broadcast to all, or send structured control messages (shutdown, etc.).
 
 from pydantic import BaseModel, Field
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.tools.result import ToolErrorText
 
 
 class SendMessageInput(BaseModel):
@@ -58,9 +59,9 @@ class SendMessageTool(BaseAgenticTool):
     async def execute(self, to: str, message: str, msg_type: str = "text") -> str:
         team_mgr = self.context.get("team_manager")
         if not team_mgr:
-            return "Error: Team manager not available."
+            return ToolErrorText("Error: Team manager not available.", error_code="dependency_unavailable", execution_status="not_executed")
         if not team_mgr.is_active:
-            return "Error: No active team. Create one with team_create_tool first."
+            return ToolErrorText("Error: No active team. Create one with team_create_tool first.", error_code="team_unavailable", execution_status="not_executed")
 
         from_name = self.context.get("team_member_name", "team-lead")
 
@@ -72,7 +73,7 @@ class SendMessageTool(BaseAgenticTool):
         )
 
         if not result.get("ok"):
-            return f"Error: {result.get('error', 'Message delivery failed.')}"
+            return ToolErrorText(f"Error: {result.get('error', 'Message delivery failed.')}")
 
         if result.get("broadcast"):
             return f"Broadcast delivered to {result['delivered_to']} member(s)."

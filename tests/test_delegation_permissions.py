@@ -10,9 +10,7 @@ from xuloom.core.storage import atomic_json
 if __package__:
     from . import test_agent_lifecycle as lifecycle
 else:
-    import test_agent_lifecycle as lifecycle
-
-
+    import tests.test_agent_lifecycle as lifecycle
 class DelegationPermissionTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = lifecycle.LifecycleTests.asyncSetUp
     asyncTearDown = lifecycle.LifecycleTests.asyncTearDown

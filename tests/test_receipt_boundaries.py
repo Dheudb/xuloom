@@ -2,7 +2,7 @@
 import asyncio
 from unittest.mock import patch
 
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom.core.messages import create_assistant_message, create_tool_result_message, create_user_message
 from xuloom.core.run_result import PersistenceError
 from xuloom.core.tool_execution import restore_tool_activity, tool_identity

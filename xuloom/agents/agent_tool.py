@@ -4,18 +4,20 @@ import hashlib
 import json
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext
 from typing import Callable, List, Optional, Literal
 from pydantic import BaseModel, Field, field_validator
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.tools.result import ToolErrorText
 from xuloom.agents.registry import AgentRegistry
-from xuloom.agents.tasks import SubagentTasks
+from xuloom.agents.tasks import SubagentTasks, cancelled_worker
 from xuloom.agents.lifecycle import AgentLifecycle, concurrency_limit
 from xuloom.agents.role_runtime import configure_role
 from xuloom.skills.registry import SkillRegistry
 from xuloom.agents.pipeline import PipelineItem, PipelineStage
 
 MAX_SUBAGENT_DEPTH = 2
+DELEGATION_ACTIONS = frozenset({"spawn", "pipeline", "followup", "resume_queue"})
 
 
 class AgentToolInput(BaseModel):
@@ -93,7 +95,24 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
                 schema["properties"]["action"]["enum"] = [name for name in schema["properties"]["action"]["enum"] if name != "pipeline"]
             if "count" in schema["properties"]:
                 schema["properties"]["count"]["description"] = "Independent workers for this assignment; excess work is queued."
-        field = definition["input_schema"]["properties"]["subagent_type"]
+        schema = definition["input_schema"]
+        fields = schema["properties"]
+        if (self.context.get("collaboration") or {}).get("mode") == "solo" and "action" in fields:
+            definition["description"] = self.prompt()
+            for name in ("items", "stages", "request_id", "reasoning_effort", "description", "count",
+                         "subagent_type", "model", "run_in_background", "inherit_context"):
+                fields.pop(name, None)
+            schema.pop("$defs", None)
+            schema["required"] = ["action"]
+            action = fields["action"]
+            action.pop("default", None)
+            action["enum"] = [name for name in action["enum"] if name not in DELEGATION_ACTIONS]
+            fields["agent_id"]["description"] = "One existing worker ID."
+            fields["agent_ids"]["description"] = "Worker IDs to wait for. Omit both ID fields for all."
+            fields["prompt"]["description"] = "Message for send."
+            fields["response_format"]["description"] = "Use json for structured wait results."
+            return definition
+        field = fields["subagent_type"]
         for option in field.get("anyOf", [field]):
             if option.get("type") == "string":
                 option["enum"] = sorted(self._roles())
@@ -102,6 +121,18 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
     def validate_input(self, action="spawn", subagent_type=None, **kwargs):
         if self.context.get("edition") == "core" and (action == "pipeline" or any(kwargs.get(key) for key in ("run_id", "items", "stages"))):
             return "Pipelines are not included in Xuloom Core; use ordinary subagents"
+        if action in DELEGATION_ACTIONS and (self.context.get("collaboration") or {}).get("mode") == "solo":
+            from xuloom.agents.collaboration import require_delegation
+            try:
+                require_delegation(self.context)
+            except ValueError as error:
+                return str(error)
+        if action == "pipeline":
+            from xuloom.agents.pipeline import checked_inputs
+            try:
+                checked_inputs(self, kwargs.get("run_id"), kwargs.get("items"), kwargs.get("stages"))
+            except ValueError as error:
+                return str(error)
         if action == "spawn" and subagent_type is not None and subagent_type not in self._roles():
             return "Unknown or invalid subagent: " + str(subagent_type) + ". Available roles: " + ", ".join(sorted(self._roles())) + "; omit subagent_type for general-purpose."
 
@@ -112,6 +143,8 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         return action in {"capacity", "list", "result", "wait", "tree"}
 
     def prompt(self) -> str:
+        if (self.context.get("collaboration") or {}).get("mode") == "solo":
+            return "Inspect existing workers, wait for results, send messages, cancel or close. Solo disables delegation."
         if self.context.get("edition") == "core":
             return "Delegate bounded independent work when useful. Provide relevant context. Use real worker IDs to wait, message, continue or cancel; collect results and failures before the final answer."
         registry = self.context.get("agent_registry") or AgentRegistry(self.context.get("session_cwd"))
@@ -214,69 +247,8 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
             if update is not None and registry_writer(update) is False:
                 raise OSError("Could not persist subagent registry")
 
-    async def _run_single_subagent(
-        self,
-        task: str,
-        allowed_tools: List[str],
-        inherit_context: bool,
-        parent_depth: int,
-        parent_agent_id: str,
-        agent_role: str = "subagent",
-        builtin_agent_def: dict = None,
-        model: str = None,
-        child_agent_id: str = None,
-        background: bool = False,
-        description: str = "",
-        resume_state: dict = None,
-        connection_binding: dict = None,
-        owner_turn_id: str = None,
-    ) -> dict:
-        from xuloom.core.engine import QueryEngine
-
-        effective_role = agent_role
-        if builtin_agent_def:
-            effective_role = builtin_agent_def.get("agent_role", agent_role)
-
-        child_agent_id = child_agent_id or f"{effective_role}-{uuid.uuid4()}"
-        child_model = model or (builtin_agent_def or {}).get("model") or self.context.get("primary_model")
-        options = self.context["model_client_options"]() if callable(self.context.get("model_client_options")) else {}
-        provider, base = self.context.get("model_provider"), self.context.get("api_base_url")
-        if connection_binding is not None:
-            from xuloom.agents.connections import resolve_connection
-            binding, options = resolve_connection(connection_binding["connection_id"], connection_binding["model"], frozen=connection_binding)
-            child_model, provider, base = binding["model"], binding["provider"], binding["api_base_url"]
-        same_model = connection_binding is None and child_model == self.context.get("primary_model")
-        input_contract = self.context.get("model_input_contract")
-        inherited_contract = {"inputs": input_contract(child_model), "reasoning": copy.deepcopy(self.context.get("reasoning_profile"))} if same_model and callable(input_contract) else None
-        if inherited_contract is not None and callable(self.context.get("context_profile")):
-            inherited_contract["context"] = copy.deepcopy(self.context["context_profile"]())
-        if inherited_contract is not None and callable(self.context.get('native_search_options')):
-            inherited_contract['search'] = copy.deepcopy(self.context['native_search_options']()['profile'])
-        sub_engine = QueryEngine(
-            edition=self.context.get("edition"),
-            model=child_model,
-            fallback_model=child_model if connection_binding is not None else self.context.get("fallback_model"),
-            permission_handler=self.context.get("permission_handler"),
-            agent_id=child_agent_id,
-            parent_agent_id=parent_agent_id,
-            agent_depth=parent_depth + 1,
-            agent_role=effective_role,
-            model_provider=provider,
-            api_base_url=base,
-            local_tokenizer_path=None if connection_binding is not None else self.context.get("local_tokenizer_path"),
-            cwd=self.context.get("session_cwd"),
-            thinking_config=self.context.get("thinking_config") if same_model else None,
-            mode_thinking_overrides=self.context.get("mode_thinking_overrides") if same_model else None,
-            reasoning_effort=(builtin_agent_def or {}).get("reasoning_effort") or (self.context.get("reasoning_effort") if same_model else None),
-            collaboration_mode="solo",
-            execution_mode=getattr(self.context.get("execution_sandbox"), "mode", "host"),
-            model_connection_id=connection_binding["connection_id"] if connection_binding is not None else self.context.get("pricing_connection_id"),
-            model_contract=connection_binding["contract"] if connection_binding is not None else inherited_contract,
-            disabled_tools=self._disabled_tools(),
-            plugins=self.context.get("plugin_specs", ()),
-            bundled_plugins=False,  # inherit exactly the parent's loaded plugins
-            **options,
-        )
+    def _configure_child(self, sub_engine, *, child_agent_id, effective_role, builtin_agent_def,
+                         same_model, connection_binding, owner_turn_id, allowed_tools, inherit_context, resume_state):
         # One trace and one task cost cap across the parent and its subagents.
         sub_engine.share_observability(self.context)
         if same_model and self.context.get("reasoning_profile") is not None:
@@ -320,34 +292,26 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         team_tool = None
         if team and team.is_active:
             team_tool = self.context.get("engine_available_tools", {}).get("send_message_tool") or latent.get("send_message_tool")
-        try:
-            configure_role(sub_engine, definition, allowed_tools=allowed_tools,
-                parent_tools=self.context.get("engine_available_tools"), latent_tools=latent,
-                skills=sub_engine.tool_context["skill_registry"], team_tool=team_tool,
-                context_messages=self._filter_incomplete_tool_messages(self.context.get("messages", [])) if inherit_context else None,
-                frozen_prompt=(resume_state or {}).get("metadata", {}).get("delegation", {}).get("system_prompt") or None)
-        except BaseException:
-            await sub_engine.aclose()
-            raise
+        configure_role(sub_engine, definition, allowed_tools=allowed_tools,
+            parent_tools=self.context.get("engine_available_tools"), latent_tools=latent,
+            skills=sub_engine.tool_context["skill_registry"], team_tool=team_tool,
+            context_messages=self._filter_incomplete_tool_messages(self.context.get("messages", [])) if inherit_context else None,
+            frozen_prompt=(resume_state or {}).get("metadata", {}).get("delegation", {}).get("system_prompt") or None)
         if resume_state:
             sub_engine.messages = copy.deepcopy(resume_state["messages"])
             metadata = resume_state.get("metadata", {})
             from xuloom.agents.external.runtime import restore as restore_external
-            try:
-                restore_external(sub_engine, metadata)
-                sub_engine.native_context = copy.deepcopy(metadata.get("native_context"))
-                if sub_engine.native_context is not None:
-                    from xuloom.context.compaction import policy, ContextLimitError
-                    from xuloom.context.responses import native_tail
-                    if policy(sub_engine)["backend"] != "openai-responses":
-                        raise ContextLimitError("Restore the worker's Responses connection before continuing")
-                    # Validate the route and anchor before writing a new transcript.
-                    native_tail(sub_engine, sub_engine.native_context)
-                sub_engine.last_compaction = copy.deepcopy(metadata.get("last_compaction"))
-                sub_engine.context_calibration = copy.deepcopy(metadata.get("context_calibration", {}))
-            except BaseException:
-                await sub_engine.aclose()
-                raise
+            restore_external(sub_engine, metadata)
+            sub_engine.native_context = copy.deepcopy(metadata.get("native_context"))
+            if sub_engine.native_context is not None:
+                from xuloom.context.compaction import policy, ContextLimitError
+                from xuloom.context.responses import native_tail
+                if policy(sub_engine)["backend"] != "openai-responses":
+                    raise ContextLimitError("Restore the worker's Responses connection before continuing")
+                # Validate the route and anchor before writing a new transcript.
+                native_tail(sub_engine, sub_engine.native_context)
+            sub_engine.last_compaction = copy.deepcopy(metadata.get("last_compaction"))
+            sub_engine.context_calibration = copy.deepcopy(metadata.get("context_calibration", {}))
             sub_engine.permission_manager.load_state({**metadata.get("permissions", {}), "always_allow_tools": [], "pending_request": None})
             from xuloom.core.tool_execution import restore_tool_activity, restore_tool_catalog
             restore_tool_activity(sub_engine, metadata)
@@ -366,6 +330,85 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
             sub_engine._update_compact_boundary()
             sub_engine._sync_message_context()
         sub_engine.tool_context["delegation"]["system_prompt"] = sub_engine.tool_context["agent_system_prompt"]
+
+    async def _run_single_subagent(
+        self,
+        task: str,
+        allowed_tools: List[str],
+        inherit_context: bool,
+        parent_depth: int,
+        parent_agent_id: str,
+        agent_role: str = "subagent",
+        builtin_agent_def: dict = None,
+        model: str = None,
+        child_agent_id: str = None,
+        background: bool = False,
+        description: str = "",
+        resume_state: dict = None,
+        connection_binding: dict = None,
+        owner_turn_id: str = None,
+    ) -> dict:
+        from xuloom.core.engine import QueryEngine
+
+        effective_role = agent_role
+        if builtin_agent_def:
+            effective_role = builtin_agent_def.get("agent_role", agent_role)
+
+        child_agent_id = child_agent_id or f"{effective_role}-{uuid.uuid4()}"
+        child_model = model or (builtin_agent_def or {}).get("model") or self.context.get("primary_model")
+        options = self.context["model_client_options"]() if callable(self.context.get("model_client_options")) else {}
+        provider, base = self.context.get("model_provider"), self.context.get("api_base_url")
+        if connection_binding is not None:
+            from xuloom.agents.connections import resolve_connection
+            binding, options = resolve_connection(connection_binding["connection_id"], connection_binding["model"], frozen=connection_binding)
+            child_model, provider, base = binding["model"], binding["provider"], binding["api_base_url"]
+        same_model = connection_binding is None and child_model == self.context.get("primary_model")
+        input_contract = self.context.get("model_input_contract")
+        inherited_contract = {"inputs": input_contract(child_model), "reasoning": copy.deepcopy(self.context.get("reasoning_profile"))} if same_model and callable(input_contract) else None
+        if inherited_contract is not None and callable(self.context.get("context_profile")):
+            inherited_contract["context"] = copy.deepcopy(self.context["context_profile"]())
+        if inherited_contract is not None and callable(self.context.get('native_search_options')):
+            inherited_contract['search'] = copy.deepcopy(self.context['native_search_options']()['profile'])
+        from xuloom.core.runtime_policy import DEFAULT_POLICY
+        sub_engine = QueryEngine(
+            edition=self.context.get("edition"),
+            runtime_policy=self.context.get("runtime_policy", DEFAULT_POLICY),
+            model=child_model,
+            fallback_model=child_model if connection_binding is not None else self.context.get("fallback_model"),
+            permission_handler=self.context.get("permission_handler"),
+            agent_id=child_agent_id,
+            parent_agent_id=parent_agent_id,
+            agent_depth=parent_depth + 1,
+            agent_role=effective_role,
+            model_provider=provider,
+            api_base_url=base,
+            local_tokenizer_path=None if connection_binding is not None else self.context.get("local_tokenizer_path"),
+            cwd=self.context.get("session_cwd"),
+            thinking_config=self.context.get("thinking_config") if same_model else None,
+            mode_thinking_overrides=self.context.get("mode_thinking_overrides") if same_model else None,
+            reasoning_effort=(builtin_agent_def or {}).get("reasoning_effort") or (self.context.get("reasoning_effort") if same_model else None),
+            collaboration_mode="solo",
+            execution_mode=getattr(self.context.get("execution_sandbox"), "mode", "host"),
+            model_connection_id=connection_binding["connection_id"] if connection_binding is not None else self.context.get("pricing_connection_id"),
+            model_contract=connection_binding["contract"] if connection_binding is not None else inherited_contract,
+            disabled_tools=self._disabled_tools(),
+            plugins=self.context.get("plugin_specs", ()),
+            bundled_plugins=False,  # inherit exactly the parent's loaded plugins
+            **options,
+        )
+        team = self.context.get("team_manager")
+        try:
+            self._configure_child(sub_engine, child_agent_id=child_agent_id, effective_role=effective_role,
+                builtin_agent_def=builtin_agent_def, same_model=same_model, connection_binding=connection_binding,
+                owner_turn_id=owner_turn_id, allowed_tools=allowed_tools, inherit_context=inherit_context,
+                resume_state=resume_state)
+        except BaseException:
+            try:
+                if team and team.is_active and sub_engine.tool_context.get("team_member_name") == child_agent_id:
+                    team.deactivate_member(child_agent_id)
+            finally:
+                await sub_engine.aclose()
+            raise
         user_input_text = task
         completed = False
         from xuloom.agents.external.runtime import recovery_status
@@ -440,7 +483,7 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
             completed = receipt["ok"]
             return payload
         except asyncio.CancelledError:
-            await self._write_subagent_registry_record({"agent_id": child_agent_id, "status": "cancelled", "finished_at": int(time.time() * 1000),
+            await self._write_subagent_registry_record({**cancelled_worker(child_agent_id), "finished_at": int(time.time() * 1000),
                 "external_recovery": recovery_status(sub_engine.tool_context.get("external_agent"))})
             raise
         except Exception as e:
@@ -478,16 +521,19 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
             }
         finally:
             input_events.pop(child_agent_id, None)
-            if team and team.is_active:
-                team.deactivate_member(child_agent_id)
-            if not completed and sub_engine.tool_context.get("command_sessions"):
-                await sub_engine.tool_context["command_sessions"].close(owner=child_agent_id)
-            if not completed:
-                await sub_engine.shell_task_manager.close(owner=child_agent_id)
-            if sub_engine.client is not None:
-                await sub_engine.client.close()
-            if getattr(sub_engine.compactor, "client", None):
-                await sub_engine.compactor.client.close()
+            # Release every client even when teardown of an earlier resource fails.
+            # Successful workers can leave background commands under parent ownership.
+            async with AsyncExitStack() as cleanup:
+                if getattr(sub_engine.compactor, "client", None):
+                    cleanup.push_async_callback(sub_engine.compactor.client.close)
+                if sub_engine.client is not None:
+                    cleanup.push_async_callback(sub_engine.client.close)
+                if not completed:
+                    cleanup.push_async_callback(sub_engine.shell_task_manager.close, owner=child_agent_id)
+                    if sub_engine.tool_context.get("command_sessions"):
+                        cleanup.push_async_callback(sub_engine.tool_context["command_sessions"].close, owner=child_agent_id)
+                if team and team.is_active:
+                    team.deactivate_member(child_agent_id)
 
     def _format_single_report(self, payload: dict) -> str:
         uncertainty = "Remote execution or resource cleanup still requires confirmation.\n" if payload.get("outcome_unknown") else ""
@@ -566,7 +612,7 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         if type(count) is not int or not 1 <= count <= 10:
             raise ValueError("Subagent count must be an integer from 1 to 10")
         if not prompt:
-            return "Sub-agent spawn denied: no prompt was provided."
+            return ToolErrorText("Sub-agent spawn denied: no prompt was provided.", error_code="invalid_arguments", execution_status="not_executed")
 
         fingerprint = hashlib.sha256(json.dumps([prompt, description, subagent_type or "general-purpose", model,
             run_in_background, inherit_context, count, reasoning_effort], ensure_ascii=False).encode()).hexdigest()
@@ -574,15 +620,22 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
             existing = [row for row in self.context.get("subagent_registry", []) if row.get("request_id") == request_id]
             if existing:
                 if len(existing) != count or any(row.get("request_digest") != fingerprint for row in existing):
-                    raise ValueError("Spawn request already exists with different arguments or incomplete registration; inspect its actual workers before continuing")
-                rows = [row for row in self._inventory() if row["agent_id"] in {saved["agent_id"] for saved in existing}]
+                    # This invocation created no worker. Leave any earlier
+                    # reservation intact without marking this lookup uncertain.
+                    return ToolErrorText(
+                        "Spawn request already exists with different arguments or incomplete registration; "
+                        "inspect its actual workers before continuing",
+                        error_code="spawn_request_conflict", execution_status="not_executed",
+                    )
+                rows = self._inventory({saved["agent_id"] for saved in existing})
                 return json.dumps({"agents": rows, "reused": True, "request_id": request_id}, ensure_ascii=False)
 
         parent_depth = int(self.context.get("agent_depth", 0) or 0)
         if parent_depth >= MAX_SUBAGENT_DEPTH:
-            return (
+            return ToolErrorText(
                 f"Sub-agent spawn denied: maximum depth {MAX_SUBAGENT_DEPTH} reached. "
-                "Complete the remaining work in the current agent."
+                "Complete the remaining work in the current agent.",
+                error_code="delegation_depth", execution_status="not_executed",
             )
 
         registry = self.context.get("agent_registry") or AgentRegistry(self.context.get("session_cwd"))
@@ -695,12 +748,11 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
             if run_in_background:
                 if response_format == "json":
                     identities = {row["agent_id"] for row in records}
-                    return json.dumps({"agents": [row for row in self._inventory() if row["agent_id"] in identities]}, ensure_ascii=False)
+                    return json.dumps({"agents": self._inventory(identities)}, ensure_ascii=False)
                 if count == 1:
                     return "Background subagent accepted (automatically queued when slots are full). agent_id=" + records[0]["agent_id"]
                 return "Background subagents accepted; runtime automatically queues excess workers. count={}\n{}".format(count, "\n".join(record["agent_id"] for record in records))
-            payloads = await asyncio.gather(*(tasks.tasks[row["agent_id"]] for row in records))
-            tasks.delivered.update(row["agent_id"] for row in records)
+            payloads = await tasks.join(row["agent_id"] for row in records)
             if response_format == "json":
                 return json.dumps({"agents": payloads}, ensure_ascii=False)
             return self._format_single_report(payloads[0]) if count == 1 else self._format_batch_report(payloads, parallel=True)
@@ -710,8 +762,9 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
             for record in records:
                 if record["agent_id"] in terminal_ids:
                     continue
-                await self._write_subagent_registry_record({"agent_id": record["agent_id"],
-                    "status": "cancelled" if isinstance(exc, asyncio.CancelledError) else "crashed",
+                terminal = (cancelled_worker(record["agent_id"]) if isinstance(exc, asyncio.CancelledError)
+                            else {"agent_id": record["agent_id"], "status": "crashed"})
+                await self._write_subagent_registry_record({**terminal,
                     "finished_at": int(time.time() * 1000), "result": str(exc)})
             raise
 
@@ -735,12 +788,13 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
                 DELEGATION_BUDGET.reset(token)
         except asyncio.CancelledError:
             if self._worker(record["agent_id"]).get("status") != "cancelled":
-                await self._write_subagent_registry_record({"agent_id": record["agent_id"],
-                    "status": "cancelled", "finished_at": int(time.time() * 1000)})
+                await self._write_subagent_registry_record({**cancelled_worker(record["agent_id"]),
+                    "finished_at": int(time.time() * 1000)})
             raise
         except Exception as exc:
             payload = {"agent_id": record["agent_id"], "agent_role": record["agent_role"],
-                "task": kwargs["task"], "status": "crashed", "result": str(exc)}
+                "task": kwargs["task"], "status": "crashed", "phase": "crashed", "result": str(exc),
+                "receipt": {"status": "crashed", "ok": False, "persisted": False, "reason": "execution_error"}}
             await self._write_subagent_registry_record({**payload, "finished_at": int(time.time() * 1000)})
         return payload
 

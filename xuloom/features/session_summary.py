@@ -3,6 +3,8 @@ import os
 import re
 from urllib.parse import urlsplit
 
+from xuloom.features.receipt_view import activity_status
+
 IDENTITY = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 WRITERS = {"file_write_tool", "file_edit_tool", "notebook_edit_tool"}
 
@@ -68,7 +70,7 @@ def merge_references(destination, incoming, *, agent_id=None):
 
 
 def record_receipt(references, *, turn_id, agent_id, tool_name, tool_use_id, result, status):
-    succeeded = status in {"ok", "completed"}
+    succeeded = status in {"ok", "completed", "success", "running"}
     turn_id = turn_id or "host"
     group = references.setdefault(turn_id, {}).setdefault(agent_id, {"count": 0, "tools": {}, "files": {}, "sources": {}})
     group["count"] += 1
@@ -157,11 +159,11 @@ def project_summary(raw, cwd, *, turn_id=None, all_turns=False):
             if isinstance(tool, dict) and isinstance(tool.get("name"), str):
                 row = tools.setdefault(tool["name"], {"name": tool["name"], "count": 0, "errors": 0})
                 row["count"] += 1
-                row["errors"] += tool.get("status") != "completed"
+                row["errors"] += tool.get("status") not in ("completed", "background")
     # Older CLI conversations have tool receipts but no desktop display trace.
     # Count the real calls and match only already-recorded file changes. Never
     # parse a source URL out of assistant prose or arbitrary tool body text.
-    legacy_tools, current = {}, "host"
+    legacy_tools, pending, current, owner = [], {}, "host", None
     known = {os.path.normcase(item["path"]): item for item in rows(metadata.get("file_changes"))
         if isinstance(item, dict) and isinstance(item.get("path"), str)}
     for message in messages:
@@ -169,25 +171,33 @@ def project_summary(raw, cwd, *, turn_id=None, all_turns=False):
             continue
         if human_turn([message]) != "host":
             current = message["_uuid"]
+            pending.clear()
+        if message.get("role") == "assistant":
+            pending.clear()
+            owner = message.get("_uuid")
+        elif message.get("_source_assistant_uuid") and message["_source_assistant_uuid"] != owner:
+            continue
         for block in message.get("content", []) if isinstance(message.get("content"), list) else []:
             if not isinstance(block, dict):
                 continue
             identity = block.get("id") if block.get("type") == "tool_use" else block.get("tool_use_id")
             if not isinstance(identity, str):
                 continue
-            key = (current, identity)
             if block.get("type") == "tool_use" and current not in covered and (all_turns or current == selected):
                 name = block.get("name") if isinstance(block.get("name"), str) else "tool"
-                legacy_tools[key] = {"turn": current, "name": name, "input": block.get("input", {}), "error": True}
-            elif block.get("type") == "tool_result" and key in legacy_tools:
-                call = legacy_tools[key]
-                call["error"] = bool(block.get("is_error"))
+                call = {"name": name, "input": block.get("input", {}), "error": True}
+                legacy_tools.append(call)
+                pending[identity] = call
+            elif block.get("type") == "tool_result" and identity in pending:
+                call = pending.pop(identity)
+                status = activity_status(block)["status"]
+                call["error"] = status not in ("completed", "background")
                 values = call["input"]
                 path = values.get("file_path") or values.get("notebook_path") if isinstance(values, dict) else None
                 normalized = os.path.normcase(os.path.abspath(os.path.join(cwd, path))) if isinstance(path, str) else None
-                if not call["error"] and call["name"] in WRITERS and normalized in known:
+                if status == "completed" and call["name"] in WRITERS and normalized in known:
                     files[normalized] = {"path": known[normalized]["path"], "name": os.path.basename(known[normalized]["path"])}
-    for call in legacy_tools.values():
+    for call in legacy_tools:
         legacy = True
         row = tools.setdefault(call["name"], {"name": call["name"], "count": 0, "errors": 0})
         row["count"] += 1

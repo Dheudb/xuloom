@@ -171,7 +171,13 @@ export type Worker = {
   background?: boolean;
 };
 export type ToolMedia = { id?: string; kind: "image"; name: string; width?: number; height?: number; error?: string };
-export type ToolActivity = {
+export type ToolOutcome = {
+  execution_status?: "success" | "failed" | "cancelled" | "not_executed" | "running" | "interrupted" | "uncertain";
+  execution_started?: boolean;
+  delivery_status?: "delivered" | "failed" | "filtered";
+  error_code?: string;
+};
+export type ToolActivity = ToolOutcome & {
   id: string;
   name: string;
   status: string;

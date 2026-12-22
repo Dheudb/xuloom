@@ -1,5 +1,6 @@
 from pydantic import BaseModel, Field
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.tools.result import ToolErrorText
 
 
 class PlanToolInput(BaseModel):
@@ -31,7 +32,7 @@ class PlanTool(BaseAgenticTool):
     async def execute(self, action: str, content: str = None) -> str:
         plan_manager = self.context.get("plan_manager")
         if not plan_manager:
-            return "Error: Plan Manager is unavailable."
+            return ToolErrorText("Error: Plan Manager is unavailable.", error_code="dependency_unavailable", execution_status="not_executed")
 
         if action == "read":
             current = plan_manager.get_plan()
@@ -40,15 +41,15 @@ class PlanTool(BaseAgenticTool):
             return f"Plan file path: {plan_manager.plan_file_path}\n\n{current}"
         if action == "write":
             if content is None:
-                return "Error: content is required for write."
+                return ToolErrorText("Error: content is required for write.", error_code="invalid_arguments", execution_status="not_executed")
             plan_manager.write_plan(content)
             return f"Plan written to {plan_manager.plan_file_path}"
         if action == "append":
             if content is None:
-                return "Error: content is required for append."
+                return ToolErrorText("Error: content is required for append.", error_code="invalid_arguments", execution_status="not_executed")
             plan_manager.append_plan(content)
             return f"Plan appended to {plan_manager.plan_file_path}"
         if action == "clear":
             plan_manager.clear_plan()
             return "Plan file cleared."
-        return f"Error: Unsupported plan action '{action}'."
+        return ToolErrorText(f"Error: Unsupported plan action '{action}'.", error_code="invalid_arguments", execution_status="not_executed")

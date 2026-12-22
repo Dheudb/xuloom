@@ -15,7 +15,7 @@ from xuloom.core.engine import QueryEngine
 from xuloom.core.messages import create_assistant_message, create_user_message
 from xuloom.core.run_result import RunResult
 try:
-    import test_tool_recovery as recovery
+    import tests.test_tool_recovery as recovery
 except ImportError:
     from tests import test_tool_recovery as recovery
 

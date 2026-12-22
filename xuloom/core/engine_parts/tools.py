@@ -48,6 +48,10 @@ class ToolOrchestrationMixin(EngineState):
             tool.context = self.tool_context
             self.available_tools[name] = tool
             self.activated_tools.add(name)
+            if name == "agent_tool" and self.collaboration_mode == "solo":
+                # An explicit host lookup is valid without a populated registry.
+                # Only the current session and collaboration mode may use it.
+                self.tool_context["_solo_management_session"] = self.session_id
             activated.append(name)
 
         self.tool_context["engine_available_tools"] = self.available_tools
@@ -328,6 +332,8 @@ class ToolOrchestrationMixin(EngineState):
                     "type": "tool_result",
                     "tool_use_id": self._tb_get(tool_block, "id", ""),
                     "content": "Cancelled: sibling tool in batch failed.",
+                    "execution_started": False, "execution_status": "cancelled", "_not_executed": True,
+                    "delivery_status": "delivered", "error_code": "cancelled",
                     "is_error": True,
                 }
             res = await self._execute_tool_wrapper(
@@ -384,7 +390,7 @@ class ToolOrchestrationMixin(EngineState):
                         "agent_ids": list(pending), "message": f"等待 {len(pending)} 个子代理返回结果，全部结束后再汇总。"})
                     # The recorder consumes the event before checkpointing.
                     # A snapshot/restart must see waiting, not model-completed.
-                    if not self.persist_session_state():
+                    if not await self._persist_checkpoint():
                         raise PersistenceError("Could not persist the subagent waiting checkpoint")
                     await asyncio.wait([*pending.values(), stopped, input_ready], return_when=asyncio.FIRST_COMPLETED)
                     if self.abort_event.is_set():
@@ -416,5 +422,5 @@ class ToolOrchestrationMixin(EngineState):
             waited=waited, report_count=len(reports))
         await self._emit_stream_event(event_callback, {"type": "subagents_waiting", "count": 0,
             "message": "子代理均已结束，正在汇总实际结果；失败或取消的任务会单独说明。"})
-        self.persist_session_state()
+        await self._confirm_checkpoint()
         return True

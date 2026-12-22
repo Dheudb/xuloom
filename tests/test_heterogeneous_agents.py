@@ -8,7 +8,7 @@ from unittest.mock import patch
 if __package__:
     from . import test_runtime_connections as fixtures
 else:
-    import test_runtime_connections as fixtures
+    import tests.test_runtime_connections as fixtures
 from xuloom.core.engine import QueryEngine
 from xuloom.core.run_result import RunResult
 from xuloom.core.config import save_config

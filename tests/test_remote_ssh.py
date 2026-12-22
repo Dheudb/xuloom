@@ -17,7 +17,7 @@ if __package__:
     from . import ssh_fixture, test_runtime_connections as local
 else:
     import ssh_fixture
-    import test_runtime_connections as local
+    import tests.test_runtime_connections as local
 from xuloom.remote.config import validate_profile, save, profiles, remove
 from xuloom.remote.ssh import SSHClient, RemoteDisconnected, RemoteRequestError, ssh_argv
 from xuloom.remote.cli import dispatch as remote_dispatch

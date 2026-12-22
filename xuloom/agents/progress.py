@@ -1,37 +1,44 @@
 """Bounded, task-local evidence checks. Only read-only workers have a stop guard."""
+import asyncio
 import hashlib
 import json
 
 from xuloom.core.messages import create_user_message
-from xuloom.core.run_result import finish_run
+from xuloom.core.run_result import finish_run_async
+from xuloom.core.runtime_policy import policy_for
 
 
 EVIDENCE_TOOLS = frozenset({"web_fetch_tool", "web_search_tool", "file_read_tool", "grep_tool", "glob_tool"})
 FILE_MUTATIONS = frozenset({"file_write_tool", "file_edit_tool", "notebook_edit_tool"})
-MAX_OBSERVATIONS = 512
 
 
-def observation_fields(engine, name, inputs, result, status):
+def _observation_inputs(engine, name, inputs, result, status):
     """Fingerprint evidence before archiving, excluding volatile paths, clocks and IDs.
 
     Do not infer success, authorize a call or replay any result here. Only a
     digest of the observation is retained alongside the existing receipt.
     """
     scope = []
+    start = 0
+    content: object
     if name == "command_tool" and status == "error" and inputs.get("action", "start") == "start":
         try:
             data = json.loads(result) if isinstance(result, str) else result
-        except ValueError:
-            return {}
-        if not isinstance(data, dict) or data.get("status") in {"cancelled", "interrupted"}:
-            return {}
-        content = [data.get(k) for k in ("status", "exit_code", "error")]
+        except (ValueError, RecursionError):
+            return None
+        if (not isinstance(data, dict) or not isinstance(data.get("status"), str)
+                or data["status"] in {"cancelled", "interrupted", "running"}):
+            return None
+        diagnostics = [data.get(k) for k in ("status", "exit_code", "error")]
         for key in ("output", "stderr", "stdout_tail"):
             if isinstance(data.get(key), dict):
-                content.append(data[key].get("text"))
+                diagnostics.append(data[key].get("text"))
+        content = diagnostics
         # Normal polls can report a failed exit many times. Only repeated
         # *starts* of the same program with the same diagnostics are a signal.
         scope = [inputs.get(k) for k in ("cwd", "argv", "command", "stdin")]
+        if inputs.get("timeout_ms") is not None:
+            scope.append(inputs["timeout_ms"])
     elif name in FILE_MUTATIONS and status == "error":
         # Use the existing receipt input digest below, avoiding a second
         # serialization of potentially large edit or write arguments.
@@ -57,12 +64,31 @@ def observation_fields(engine, name, inputs, result, status):
             # negative checks must not exhaust a read-only worker's guard.
             if content in ("No matches found.", "Directory is empty or no files matched the layout constraints."):
                 scope.append(inputs)
-        elif name == "web_search_tool" and isinstance(content, str) and content.startswith("Web Search Results for: '"):
-            content = content.partition("\n")[2]
+        elif name == "web_search_tool":
+            # "No usable results" is specific to one question. An outage,
+            # however, remains the same failure across revised search terms.
+            metadata = result.get("metadata") if isinstance(result, dict) else None
+            if isinstance(metadata, dict) and metadata.get("code") == "no_results":
+                scope = [inputs.get("query"), inputs.get("max_results")]
+            elif isinstance(content, str) and content.startswith("Web Search Results for: '"):
+                newline = content.find("\n")
+                start = newline + 1 if newline >= 0 else len(content)
         elif name == "web_fetch_tool":
             scope = [inputs.get("url")]
     else:
-        return {}
+        return None
+    return status, scope, content, start
+
+
+_HASH_CHUNK = 64 * 1024
+
+
+def _hash_text(digest, text: str, start: int = 0) -> None:
+    for offset in range(start, len(text), _HASH_CHUNK):
+        digest.update(text[offset:offset + _HASH_CHUNK].encode())
+
+
+def _digest(status, scope, content, start):
     try:
         # Avoid serializing large plain text responses a second time.
         digest = hashlib.sha256(json.dumps([status, scope], ensure_ascii=False).encode())
@@ -73,18 +99,37 @@ def observation_fields(engine, name, inputs, result, status):
                 if isinstance(block, dict) and isinstance(block.get("source"), dict):
                     source = block["source"]
                     digest.update(str(source.get("media_type", "")).encode())
-                    digest.update(str(source.get("data", "")).encode())
+                    _hash_text(digest, str(source.get("data", "")))
                 else:
                     digest.update(json.dumps(block, ensure_ascii=False, sort_keys=True).encode())
                 digest.update(b"\0")
         elif isinstance(content, str):
-            digest.update(content.encode())
+            _hash_text(digest, content, start)
         else:
             digest.update(json.dumps(content, ensure_ascii=False, sort_keys=True).encode())
         return {"observation_digest": digest.hexdigest()}
     except (ValueError, TypeError, RecursionError):
         # Optional diagnostics must not prevent receipt persistence.
         return {}
+
+
+def observation_fields(engine, name, inputs, result, status):
+    prepared = _observation_inputs(engine, name, inputs, result, status)
+    return _digest(*prepared) if prepared else {}
+
+
+async def observation_fields_async(engine, name, inputs, result, status):
+    """Look up the live file cache on the event loop. Offload only pure hashing."""
+    prepared = _observation_inputs(engine, name, inputs, result, status)
+    if not prepared:
+        return {}
+    _, _, content, start = prepared
+    if isinstance(content, list) and name != "command_tool":
+        # Native blocks may contain multi-megabyte inline media.
+        return await asyncio.to_thread(_digest, *prepared)
+    if isinstance(content, str) and len(content) - start >= _HASH_CHUNK:
+        return await asyncio.to_thread(_digest, *prepared)
+    return _digest(*prepared)
 
 
 async def observe(engine, results, state, *, turn, event_callback=None):
@@ -94,9 +139,15 @@ async def observe(engine, results, state, *, turn, event_callback=None):
         return None
     # A refused or deferred call can reuse an id carrying a prior receipt.
     # It obtained no new observation, regardless of the old row's digest.
-    identities = {row.get("tool_use_id") for row in results if not row.get("_not_executed")}
+    key = "worker_stall_count" if worker else "main_stall_count"
+    identities = {
+        row.get("tool_use_id") for row in results
+        if not row.get("_not_executed") and not row.get("_cached")
+        and row.get("execution_status") in (None, "success", "failed")
+        and row.get("delivery_status") in (None, "delivered")
+    }
     if not identities:
-        state.pop("worker_stall_count" if worker else "main_stall_count", None)
+        state.pop(key, None)
         return None
     rows = []
     for row in engine.recent_tool_activity:
@@ -107,7 +158,7 @@ async def observe(engine, results, state, *, turn, event_callback=None):
         if not identities:
             break
     owner = rows[0].get("user_turn_id") if rows else None
-    key = "worker_stall_count" if worker else "main_stall_count"
+    policy = policy_for(engine)
     if owner != state.get("observation_owner"):
         state["observation_owner"] = owner
         state.pop("observations", None)
@@ -123,16 +174,21 @@ async def observe(engine, results, state, *, turn, event_callback=None):
             repeated += 1
             del seen[evidence]
         seen[evidence] = None
-        if len(seen) > MAX_OBSERVATIONS:
+        if len(seen) > policy.observation_limit:
             del seen[next(iter(seen))]
     if repeated:
         await engine._emit_stream_event(event_callback, {"type": "tool_observation", "turn": turn, "repeats": repeated})
-    if not repeated or repeated != len(results):
+    # Steering can arrive during observation event delivery. Never settle a
+    # worker using the old request before the next inbox drain.
+    abort = getattr(engine, "abort_event", None)
+    mailbox = engine.tool_context.get("delegated_mailbox")
+    if (not repeated or repeated != len(results) or getattr(engine, "user_inbox", None)
+            or (abort and abort.is_set()) or (mailbox and mailbox())):
         state.pop(key, None)
         return None
     count = state[key] = state.get(key, 0) + 1
     if not worker:
-        if count == 3 or count % 12 == 0:
+        if count == policy.main_stall_after or (count > policy.main_stall_after and count % policy.main_stall_interval == 0):
             failed = any(row.get("status") == "error" for row in rows)
             advice = ("The same failures keep recurring. Diagnose the cause and check for partial effects before any retry."
                       if failed else "Recent searches or reads returned only previously seen evidence. Use it or change strategy.")
@@ -145,21 +201,21 @@ async def observe(engine, results, state, *, turn, event_callback=None):
                                                  repeats=count, category="failure" if failed else "evidence")
         # The normal tool phase checkpoints this reminder with the results.
         return None
-    if count == 3:
+    if count == policy.worker_stall_after:
         engine.messages.append(create_user_message(
-            "[Worker progress check] The last three read-only tool batches returned only evidence already seen. "
+            "[Worker progress check] Recent read-only tool batches returned only evidence already seen. "
             "Use the evidence already collected to return your findings, sources and unresolved gaps. "
             "Continue investigation only if it yields new information; do not repeatedly read the same results.",
             is_meta=True, origin="worker_stall"))
         engine._sync_message_context()
-        if not engine.persist_session_state():
+        if not await engine._persist_checkpoint():
             from xuloom.core.run_result import PersistenceError
             raise PersistenceError("Could not save the worker progress checkpoint")
         await engine._record_loop_transition("worker_stalled", turn=turn, event_callback=event_callback, repeats=count)
-    if count >= 5:
+    if count >= policy.worker_block_after:
         # A blocked receipt is not a successful research result. The parent can
         # inspect the retained transcript and explicitly request further work.
-        return finish_run(engine, "Repeated read-only observations produced no new evidence after a progress check. "
+        return await finish_run_async(engine, "Repeated read-only observations produced no new evidence after a progress check. "
             "Investigation is blocked; collected results are retained in the subagent transcript. "
             "Inspect those results and the remaining gaps before deciding whether to continue.", "blocked")
     return None

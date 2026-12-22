@@ -14,11 +14,13 @@ from xuloom.editions import edition as _edition, configure_core as _configure_co
 if _edition() == "core":
     _configure_core()
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 _EXPORTS = {
     "QueryEngine": "xuloom.core.engine",
     "EngineConfig": "xuloom.core.engine_config",
+    "RuntimePolicy": "xuloom.core.runtime_policy",
+    "ToolResult": "xuloom.tools.result",
     "AbortRequestedError": "xuloom.core.model_stream",
     "RunResult": "xuloom.core.run_result",
     "PersistenceError": "xuloom.core.run_result",
@@ -58,6 +60,8 @@ def __dir__():
 if TYPE_CHECKING:  # pragma: no cover - static analysers see real imports
     from xuloom.core.engine import QueryEngine
     from xuloom.core.engine_config import EngineConfig
+    from xuloom.core.runtime_policy import RuntimePolicy
+    from xuloom.tools.result import ToolResult
     from xuloom.core.model_stream import AbortRequestedError
     from xuloom.core.run_result import PersistenceError, RunResult
     from xuloom.security.permissions import ApprovalPolicy

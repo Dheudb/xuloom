@@ -26,6 +26,7 @@ class ModesMixin(EngineState):
         if persist and not self.persist_session_state():
             self.collaboration_mode, self.tool_context["collaboration"], self.tool_context["collaboration_run"] = previous
             raise OSError("协作档位保存失败")
+        self.tool_context.pop("_solo_management_session", None)
         return copy.deepcopy(profile)
 
     def _collaboration_instructions(self) -> str:

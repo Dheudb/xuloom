@@ -15,9 +15,7 @@ from xuloom.features.session_summary import human_turn, project_summary, read_su
 if __package__:
     from . import test_tool_recovery as recovery
 else:
-    import test_tool_recovery as recovery
-
-
+    import tests.test_tool_recovery as recovery
 class SummaryTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = recovery.RecoveryTests.asyncSetUp
     asyncTearDown = recovery.RecoveryTests.asyncTearDown

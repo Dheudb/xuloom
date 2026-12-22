@@ -87,6 +87,7 @@ async function main() {
     await page.locator('[data-activity-id="main:ACTIVITY_DENY"][data-status="waiting"]').waitFor();
     await page.getByRole("button", { name: "拒绝", exact: true }).click(); await finished();
     assert.equal(await page.locator('[data-activity-id="main:ACTIVITY_DENY"]').getAttribute("data-status"), "error");
+    assert.equal(await page.locator('[data-activity-id="main:ACTIVITY_DENY"] .activity-status').innerText(), "未执行");
     await send("ACTIVITY_CANCEL"); await page.getByRole("button", { name: "允许一次", exact: true }).waitFor();
     await page.getByRole("button", { name: "停止任务", exact: true }).click(); await finished();
     assert.equal(await page.locator('[data-activity-id="main:ACTIVITY_CANCEL"]').getAttribute("data-status"), "cancelled");

@@ -4,7 +4,7 @@ import unittest
 import copy
 
 try:
-    import test_external_agents as fixtures
+    import tests.test_external_agents as fixtures
 except ImportError:
     from tests import test_external_agents as fixtures
 from xuloom.agents.role_runtime import configure_role

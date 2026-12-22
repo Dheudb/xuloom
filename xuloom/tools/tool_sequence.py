@@ -92,6 +92,15 @@ def sequence_current(engine, expected, name=None, contract=None):
     return not engine.abort_event.is_set() and scope(engine) == expected and not (callable(mailbox) and mailbox()) and (name is None or tool_contract(engine, name) == contract)
 
 
+def _confirmed(receipt):
+    # Legacy receipts did not carry the two independent status dimensions.
+    if receipt.get("is_error") or receipt.get("_not_executed") or receipt.get("delivery_status", "delivered") != "delivered":
+        return False
+    if "execution_status" in receipt:
+        return receipt["execution_status"] == "success"
+    return receipt.get("is_error") is False
+
+
 async def execute_sequence(engine, identity, steps, *, turn, event_callback, sys_print_callback):
     plan = ToolSequenceInput(steps=steps)
     frozen = scope(engine)
@@ -120,7 +129,8 @@ async def execute_sequence(engine, identity, steps, *, turn, event_callback, sys
         digest(step.arguments)
         contracts[step.tool] = tool_contract(engine, step.tool)
         names.add(step.id)
-    results, receipts, reason = {}, [], "completed"
+    results: dict[str, object] = {}
+    receipts, reason = [], "completed"
     for step in plan.steps:
         if engine.goal:
             from xuloom.features.goals import pending_control
@@ -144,12 +154,15 @@ async def execute_sequence(engine, identity, steps, *, turn, event_callback, sys
             sys_print_callback, turn=turn, event_callback=event_callback,
             result_callback=lambda result: captured.append(result))
         receipts.append({"step": step.id, "tool": step.tool, "receipt": receipt})
+        confirmed = _confirmed(receipt)
         await engine._record_loop_transition("tool_sequence_step", turn=turn, event_callback=event_callback,
             sequence_id=identity, step_id=step.id, tool_name=step.tool,
             action_digest=digest([step.tool, step.arguments]), receipt_digest=digest(receipt),
-            call_status="error" if receipt.get("is_error") else "returned")
-        if receipt.get("is_error"):
-            reason = "tool_failed"
+            call_status="returned" if confirmed else "error")
+        if not confirmed:
+            running = (receipt.get("execution_status") == "running" and not receipt.get("is_error")
+                       and receipt.get("delivery_status", "delivered") == "delivered")
+            reason = "command_not_successful" if running else "tool_failed"
             break
         if not captured:
             # An existing receipt may have been reused by the execution journal.
@@ -167,11 +180,23 @@ async def execute_sequence(engine, identity, steps, *, turn, event_callback, sys
             "steps": receipts, "pending": pending,
             "message": "Execution of the declared steps ended; domain acceptance is unchanged." if not pending and reason == "completed" else
                        "Return control to the model. Preserve completed actions; inspect the evidence before continuing."}
+    metadata = {"sequence_id": identity, "planned_steps": len(plan.steps), "attempted_steps": len(receipts),
+                "successful_tool_calls": sum(_confirmed(item["receipt"]) for item in receipts),
+                "deferred_steps": len(pending), "actor_selector_calls": 0}
+    if reason == "tool_failed":
+        stopped = receipts[-1]["receipt"]
+        # A later denied step cannot make prior effects unexecuted.
+        if stopped.get("execution_status") in {"cancelled", "uncertain", "interrupted"}:
+            metadata["execution_status"] = stopped["execution_status"]
+        elif len(receipts) == 1 and (stopped.get("_not_executed") or stopped.get("execution_status") == "not_executed"):
+            metadata.update(execution_status="not_executed", executed=False)
+        if stopped.get("delivery_status") in {"failed", "filtered"}:
+            metadata["delivery_status"] = stopped["delivery_status"]
+            if stopped.get("execution_status") in {"success", "running"} and not pending:
+                metadata["execution_status"] = stopped["execution_status"]
+        metadata["code"] = stopped.get("error_code") or "sequence_step_failed"
     return build_tool_result(ok=reason != "tool_failed", is_error=reason == "tool_failed",
-        content=json.dumps(data, ensure_ascii=False),
-        metadata={"sequence_id": identity, "planned_steps": len(plan.steps), "attempted_steps": len(receipts),
-                  "successful_tool_calls": sum(not item["receipt"].get("is_error") for item in receipts),
-                  "deferred_steps": len(pending), "actor_selector_calls": 0})
+        content=json.dumps(data, ensure_ascii=False), metadata=metadata)
 
 
 class ToolSequenceTool(BaseAgenticTool):

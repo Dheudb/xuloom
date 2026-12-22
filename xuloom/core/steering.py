@@ -179,6 +179,8 @@ async def consume(engine, event_callback=None):
         engine._sync_message_context()
         raise PersistenceError('Supplemental input delivery could not be saved; no new model request was started')
     engine.user_input_event.clear()
+    from xuloom.observability.metrics import record_steering
+    record_steering(engine, len(applied))
     event = {'type': 'user_input_applied', 'inputs': applied}
     if applied and not notify(engine, event):
         await engine._emit_stream_event(event_callback, event)

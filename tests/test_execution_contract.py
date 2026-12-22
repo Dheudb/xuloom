@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 try:
-    import test_tool_recovery as recovery
+    import tests.test_tool_recovery as recovery
 except ImportError:
     from tests import test_tool_recovery as recovery
 from xuloom.core.run_result import RunResult, PersistenceError

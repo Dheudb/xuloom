@@ -5,8 +5,9 @@ import uuid
 from types import SimpleNamespace
 from xuloom.core.messages import create_assistant_message, create_user_message, get_msg_uuid
 from xuloom.core.model_stream import AbortRequestedError
-from xuloom.core.run_result import PersistenceError, checkpoint_for_continuation, finish_run
+from xuloom.core.run_result import PersistenceError, finish_run_async
 from xuloom.core.storage import artifact_directory
+from xuloom.core.runtime_policy import policy_for
 from xuloom.protocols.dsml import ToolProtocolError
 from xuloom.protocols.stream_watch import StreamInterrupted
 from xuloom.core.engine_parts.loop import _CONTINUE
@@ -34,7 +35,6 @@ class TurnRecoveryMixin(EngineState):
             if self.messages[index] is assistant_message:
                 del self.messages[index]
                 self._sync_message_context()
-                self.persist_session_state()
                 return True
         return False
 
@@ -55,7 +55,7 @@ class TurnRecoveryMixin(EngineState):
         # Empty output is neither completion nor permission to replay saved tools.
         assistant_message["_stop_reason"] = "empty_response"
         if assistant_message.get("_empty_response_retryable") is False:
-            return finish_run(self, "模型返回拒绝或过滤结束；已有结果保留，未自动重试。", "empty_response")
+            return await finish_run_async(self, "模型返回拒绝或过滤结束；已有结果保留，未自动重试。", "empty_response")
         attempt = loop_state["empty_response_streak"] + 1
         loop_state["empty_response_streak"] = attempt
         delay = min(30, 2 ** min(attempt - 1, 5))
@@ -64,7 +64,7 @@ class TurnRecoveryMixin(EngineState):
             is_meta=True, is_continuation=True, origin="empty_response_recovery"))
         self._sync_message_context()
         # Checkpoint before notifying or sending another paid request.
-        checkpoint_for_continuation(self)
+        await self._confirm_checkpoint()
         await self._record_loop_transition("empty_response_recovery", turn=turn_count,
             event_callback=event_callback, attempt=attempt, delay_seconds=delay)
         await self._emit_stream_event(event_callback, {"type": "model_retry", "reason": "empty_response",
@@ -96,11 +96,10 @@ class TurnRecoveryMixin(EngineState):
                 session_output_budget=loop_state["session_output_budget"],
                 output_tokens_used=self.session_token_usage.get("output_tokens", 0),
             )
-            self.persist_session_state()
-            return finish_run(self, "已达到已设置的输出 Token 预算，已有结果已保存。", 'budget_exhausted')
+            return await finish_run_async(self, "已达到已设置的输出 Token 预算，已有结果已保存。", 'budget_exhausted')
         transition_reason = "max_output_tokens_recovery"
         if (
-            loop_state["max_tokens_recovery_attempts"] >= 2
+            loop_state["max_tokens_recovery_attempts"] >= policy_for(self).output_escalation_after
             and loop_state["max_tokens_escalations"] < 1
         ):
             _, model_limit = self._get_model_max_output_tokens(loop_state["active_model"])
@@ -115,7 +114,7 @@ class TurnRecoveryMixin(EngineState):
             origin="system_continuation",
         ))
         self._sync_message_context()
-        checkpoint_for_continuation(self)
+        await self._confirm_checkpoint()
         await self._record_loop_transition(
             transition_reason,
             turn=turn_count,
@@ -146,7 +145,7 @@ class TurnRecoveryMixin(EngineState):
             seen.add(id(cause))
             cause = cause.__cause__ or cause.__context__
         if isinstance(e, (ExternalExecutionError, ModelBudgetError)):
-            return finish_run(self, str(e), e.reason if isinstance(e, ExternalExecutionError) else "budget_exhausted")
+            return await finish_run_async(self, str(e), e.reason if isinstance(e, ExternalExecutionError) else "budget_exhausted")
         if isinstance(e, ToolProtocolError):
             return await self._repair_tool_protocol(e, request, tools_schema, loop_state, counters,
                                                     turn_count, sys_print_callback, event_callback)
@@ -160,8 +159,7 @@ class TurnRecoveryMixin(EngineState):
             )
             self.active_stream = None
             self.active_streaming_tool_entries = []
-            self.persist_session_state()
-            return finish_run(self, ("[bold yellow]Turn aborted.[/bold yellow] "
+            return await finish_run_async(self, ("[bold yellow]Turn aborted.[/bold yellow] "
                 "The current agent turn was interrupted and cleanup has completed."), 'cancelled')
         if isinstance(e, StreamInterrupted):
             partial = create_assistant_message(e.partial_text or str(e), model=loop_state["active_model"], stop_reason="stream_interrupted")
@@ -173,23 +171,22 @@ class TurnRecoveryMixin(EngineState):
                 self.messages.append(create_user_message(INTERRUPTED_RESULTS +
                     json.dumps(e.tool_results, ensure_ascii=False, default=str), is_meta=True, origin="stream_interrupted"))
             self._sync_message_context()
-            self.persist_session_state()
             from xuloom.core.network import model_error_diagnostic, model_error_message
             diagnostic = model_error_diagnostic(e)
             message = model_error_message(e) if diagnostic.get("http_status") is not None else "[bold red]API Loop Exception:[/bold red] " + str(e)
             await self._emit_stream_event(event_callback, {"type": "model_error", "turn": turn_count,
                 "message": message, "diagnostic": diagnostic})
-            return finish_run(self, message, 'stream_interrupted', diagnostic=diagnostic)
+            return await finish_run_async(self, message, 'stream_interrupted', diagnostic=diagnostic)
         if isinstance(e, PersistenceError):
-            return finish_run(self, "Storage checkpoint failed: " + str(e), 'persistence_error')
+            return await finish_run_async(self, "Storage checkpoint failed: " + str(e), 'persistence_error')
         from xuloom.core.model_inputs import UnsupportedInput
         if isinstance(e, UnsupportedInput):
-            return finish_run(self, str(e), 'unsupported_input')
+            return await finish_run_async(self, str(e), 'unsupported_input')
         if assistant_message is not None:
             # The model already replied. A local observer or finalization error
             # must not cause fallback sampling or another execution attempt.
             self._rollback_incomplete_tool_turn(assistant_message)
-            return finish_run(self, f"处理模型回复时发生异常（{type(e).__name__}）。请核对已有操作和回执后继续。",
+            return await finish_run_async(self, f"处理模型回复时发生异常（{type(e).__name__}）。请核对已有操作和回执后继续。",
                               "execution_error")
         if (
             self._is_model_fallback_error(e)
@@ -217,7 +214,7 @@ class TurnRecoveryMixin(EngineState):
         diagnostic = model_error_diagnostic(e)
         await self._emit_stream_event(event_callback, {"type": "model_error", "turn": turn_count,
             "message": model_error_message(e), "diagnostic": diagnostic})
-        return finish_run(self, model_error_message(e), 'api_error', diagnostic=diagnostic)
+        return await finish_run_async(self, model_error_message(e), 'api_error', diagnostic=diagnostic)
 
     async def _repair_tool_protocol(self, e, request, tools_schema, loop_state, counters, turn_count,
                                     sys_print_callback, event_callback):
@@ -266,7 +263,7 @@ class TurnRecoveryMixin(EngineState):
         self.messages.append(repair_message)
         await tool_feedback.rejected(self, e, repair_message, turn_count, event_callback)
         self._sync_message_context()
-        checkpoint_for_continuation(self)
+        await self._confirm_checkpoint()
         return _CONTINUE
 
     async def _recover_context_overflow(self, loop_state, turn_count, sys_print_callback, event_callback) -> bool:

@@ -7,7 +7,7 @@ from xuloom.core.engine import QueryEngine
 from xuloom.core.messages import create_assistant_message, create_user_message
 from xuloom.core.run_result import RunResult
 try:
-    import test_agent_lifecycle as lifecycle
+    import tests.test_agent_lifecycle as lifecycle
 except ImportError:
     from tests import test_agent_lifecycle as lifecycle
 
@@ -36,6 +36,8 @@ class ProgrammaticAgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([row["agent_id"] for row in repeated["data"]["agents"]], identities)
             mismatch = await self.engine.agents("spawn", **{**parameters, "prompt": "different assignment"})
             self.assertFalse(mismatch["ok"])
+            self.assertNotIn(mismatch["tool_use_id"], self.engine.in_progress_tools)
+            self.assertEqual(self.engine.recent_tool_activity[0]["execution_status"], "not_executed")
             self.assertEqual(len(calls), 2)
             sid = self.engine.session_id
             await self.engine.aclose()

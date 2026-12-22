@@ -6,6 +6,7 @@ from typing import List, Literal, Optional
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.tools.result import ExecutionStatus, ToolErrorText
 from xuloom.utils.process_guard import UnscopedTerminationDenied
 from xuloom.utils.command_sessions import CommandStartError, CommandInputDeliveryError, CommandReceiptStorageError
 
@@ -78,6 +79,38 @@ class CommandInput(BaseModel):
         return value
 
 
+def _command_json(snapshot, *, ensure_ascii=False):
+    """Keep the public command JSON while carrying the operation outcome."""
+    text = json.dumps(snapshot, ensure_ascii=ensure_ascii)
+    status = snapshot["status"]
+    if status in {"completed", "running"}:
+        return text
+    code = (snapshot.get("error") or {}).get("code")
+    if snapshot.get("executed") is False:
+        return ToolErrorText(text, execution_status="not_executed", error_code=code or "execution_failure")
+
+    # Missing output is a delivery failure, not proof that the command failed.
+    process = snapshot.get("process_status", status)
+    delivery_error = (snapshot.get("output_complete") is False
+                      or process in {"output_incomplete", "storage_error"}
+                      or code in {"receipt_storage_failed", "output_page_unavailable"})
+    if process in {"output_incomplete", "storage_error"}:
+        exit_code = snapshot.get("exit_code")
+        process = "interrupted" if exit_code is None else "completed" if exit_code == 0 else "failed"
+    states: dict[str, ExecutionStatus] = {"cancelled": "cancelled", "interrupted": "interrupted",
+                                          "running": "running", "completed": "success"}
+    state: ExecutionStatus = states.get(process, "failed")
+    if code == "stdin_delivery_incomplete":
+        # Supplying only part of stdin can already have affected the process.
+        state = "uncertain"
+    if not code:
+        code = {"timed_out": "timeout", "cancelled": "cancelled", "interrupted": "interrupted",
+                "output_incomplete": "artifact_delivery_failure", "storage_error": "persistence_failure",
+                "output_limit": "output_limit"}.get(status, "execution_failure")
+    return ToolErrorText(text, execution_status=state, error_code=code,
+                         delivery_status="failed" if delivery_error else "delivered")
+
+
 class CommandTool(BaseAgenticTool):
     workspace_paths = {"cwd": True}
     name = "command_tool"
@@ -127,11 +160,11 @@ class CommandTool(BaseAgenticTool):
             try:
                 manager._get(command_id, owner)
             except ValueError:
-                return json.dumps({"status": "error", "executed": False, "error": {
+                return _command_json({"status": "error", "executed": False, "error": {
                     "code": "command_not_owned", "message": "Unknown command in this agent session. Use the command_id returned by this agent's start call; restored commands are not replayed."}})
         if action == "start":
             if (argv is not None and command is not None) or not (argv or command):
-                return json.dumps({"status": "error", "executed": False, "error": {
+                return _command_json({"status": "error", "executed": False, "error": {
                     "code": "invalid_command_input", "message": "Provide exactly one of argv or command. argv runs literal arguments; command runs shell text."}})
             directory = Path(cwd or self.context["session_cwd"]).resolve()
             sandbox = self.context.get("sandbox_manager")
@@ -141,17 +174,7 @@ class CommandTool(BaseAgenticTool):
                 command_id = await manager.start(argv=argv, command=command, cwd=str(directory), owner=owner,
                     stdin=stdin, keep_stdin_open=keep_stdin_open, timeout_ms=timeout_ms)
             except (CommandInputDeliveryError, CommandReceiptStorageError) as error:
-                self.context["_command_task_receipt"] = error.identity
-                snapshot = await manager.poll(error.identity, owner, 0)
-                if isinstance(error, CommandInputDeliveryError):
-                    code = "stdin_delivery_incomplete"
-                    manager.feedback(error.identity, owner, snapshot, stream, 0, max_bytes)
-                else:
-                    code = "receipt_storage_failed"
-                snapshot.update(status="error", process_status=snapshot["status"], executed=True,
-                    error={"code": code, "message": str(error)},
-                    hint="The process started. Inspect this command_id and existing results before any retry.")
-                return json.dumps(snapshot, ensure_ascii=False)
+                return await self._started_error(manager, owner, error, stream, max_bytes)
             except (CommandStartError, UnscopedTerminationDenied) as error:
                 if error.code in {"protected_process_target", "unscoped_process_target"}:
                     tasks = getattr(self.context.get("_wire_tools"), "tasks", ())
@@ -160,17 +183,20 @@ class CommandTool(BaseAgenticTool):
                 else:
                     hint = ("No process was started. argv is a literal executable/argument array; shell builtins and operators require command. "
                             "Check the working directory, executable path and active Python environment.")
-                return json.dumps({"status": "error", "executed": False,
+                return _command_json({"status": "error", "executed": False,
                     "error": {"code": error.code, "message": str(error)}, "platform": sys.platform,
                     "hint": hint}, ensure_ascii=False)
         elif action == "write":
             if not manager._get(command_id, owner).get("stdin_open"):
-                return json.dumps({"id": command_id, "status": "error", "executed": False,
+                return _command_json({"id": command_id, "status": "error", "executed": False,
                     "error": {"code": "stdin_closed", "message": "Command stdin is closed. Inspect its output."}})
-            await manager.write(command_id, owner, stdin or "", eof=eof)
+            try:
+                await manager.write(command_id, owner, stdin or "", eof=eof)
+            except CommandInputDeliveryError as error:
+                return await self._started_error(manager, owner, error, stream, max_bytes)
         elif action == "cancel":
             snapshot = await manager.cancel(command_id, owner)
-            return json.dumps(manager.feedback(command_id, owner, snapshot, stream, offset, max_bytes), ensure_ascii=False)
+            return _command_json(manager.feedback(command_id, owner, snapshot, stream, offset, max_bytes), ensure_ascii=False)
         elif action not in {"poll", "read"}:
             raise ValueError("Unknown command action")
         snapshot = await self._wait(manager, command_id, owner, 0 if action == "read" else wait_ms)
@@ -182,17 +208,32 @@ class CommandTool(BaseAgenticTool):
             snapshot.update(status="error", process_status=snapshot["status"], executed=True,
                 error={"code": "output_page_unavailable", "message": str(error)},
                 hint="Inspect output with this command_id and a valid byte cursor. Do not repeat the original action.")
-            return json.dumps(snapshot, ensure_ascii=False)
+            return _command_json(snapshot)
         completion = self.context.get("workflow_completion")
-        if completion and completion.enabled and snapshot.get("status") == "completed" and snapshot.get("exit_code") == 0:
-            control = manager.read(command_id, owner, "stdout", 0, 1000000)
-            if control.get("eof") and not control.get("has_more"):
-                completion.observe(command_id, control["text"])
+        if completion and completion.enabled:
+            completion.observe_command(manager, owner, snapshot)
         if (snapshot.get("status") == "running" or wait_ms == 0 or snapshot.get("stderr_bytes")
                 or (snapshot.get("output") or {}).get("has_more") or stream != "stdout"):
             # Keep the common foreground success path small. This ID carries no authority.
             self.context["_command_task_receipt"] = command_id
-        return json.dumps(snapshot, ensure_ascii=False)
+        return _command_json(snapshot)
+
+    async def _started_error(self, manager, owner, error, stream, max_bytes):
+        self.context["_command_task_receipt"] = error.identity
+        snapshot = await manager.poll(error.identity, owner, 0)
+        if isinstance(error, CommandInputDeliveryError):
+            code = "stdin_delivery_incomplete"
+            try:
+                manager.feedback(error.identity, owner, snapshot, stream, 0, max_bytes)
+            except (ValueError, OSError):
+                # Preserve the owned command and primary error if even the page is unavailable.
+                snapshot.update(output_complete=False, output_error="Cannot read command output")
+        else:
+            code = "receipt_storage_failed"
+        snapshot.update(status="error", process_status=snapshot["status"], executed=True,
+            error={"code": code, "message": str(error)},
+            hint="The process started. Inspect this command_id and existing results before any retry.")
+        return _command_json(snapshot)
 
     async def _wait(self, manager, command_id, owner, wait_ms):
         """Wait in code, yielding only for explicit background/interaction or host input."""

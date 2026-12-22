@@ -214,7 +214,6 @@ class ContextManagementMixin(EngineState):
     def refresh_memory_files(self):
         self.memory_file_manager.set_cwd(self.session_cwd)
         loaded = self.memory_file_manager.refresh()
-        self.tool_context["memory_files"] = self.memory_file_manager.export_state()
         return loaded
 
     def _record_auxiliary_usage(self, purpose, usage):
@@ -322,7 +321,6 @@ class ContextManagementMixin(EngineState):
                 original_content_chars=original_content_chars,
                 metadata=metadata,
             )
-            self.tool_context["content_replacement_state"] = self.content_replacement_manager.export_state()
         return _record_spill
 
     def _build_message_statistics(self) -> dict:

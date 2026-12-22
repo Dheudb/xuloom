@@ -10,7 +10,7 @@ try:
 except ImportError:
     pymupdf = None
 
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom.models import ToolCall, model_response
 from xuloom.tools.file_read_tool import FileReadTool
 

@@ -107,7 +107,8 @@ def _current(engine):
 
 def _stats(turn):
     return dict(type="tool_protocol_stats", turn=turn, attempts=0, raw_errors=0, alias_hits=0,
-                pre_execution_rejections=0, repeated_errors=0, repairs=0, restored_repairs=0, protocol_errors=0)
+                pre_execution_rejections=0, repeated_errors=0, repairs=0, restored_repairs=0, protocol_errors=0,
+                unknown_tool_calls=0, compatibility_repairs=0, parser_rejections=0, invalid_json=0, argument_errors=0)
 
 
 def _failure(engine, state, stats, message, index, code, call, content):
@@ -121,6 +122,7 @@ def _failure(engine, state, stats, message, index, code, call, content):
     if len(counts) > _LIMIT:
         counts.pop(next(iter(counts)))
     stats["protocol_errors"] += 1
+    stats["unknown_tool_calls"] += int(code in {"unavailable_tool", "unknown_tool"})
     stats["repeated_errors"] += int(count > 1)
     if count > 1:
         # Store no diagnostics, commands, paths or model-generated names.
@@ -166,7 +168,11 @@ def _repairs(state, pairs):
         candidates = [row["group"] for row in prior
                       if (row["match"] == arguments if row["method"] == "arguments" else row["match"] in names)]
         if candidates:
-            matches.append((candidates, not receipt.get("is_error") and not receipt.get("_not_executed")))
+            success = (not receipt.get("is_error") and not receipt.get("_not_executed")
+                       and receipt.get("execution_started", True) is True
+                       and receipt.get("execution_status", "success") == "success"
+                       and receipt.get("delivery_status") != "failed")
+            matches.append((candidates, success))
     fixed = {keys[0] for keys, success in matches if success and len(keys) == 1
              and sum(keys[0] in other for other, _ in matches) == 1}
     if fixed:
@@ -197,6 +203,7 @@ async def observe(engine, blocks, message, turn, callback):
         stats["attempts"] += 1
         stats["alias_hits"] += int(alias)
         stats["raw_errors"] += int(error or alias)
+        stats["compatibility_repairs"] += int(alias and not error and not receipt.get("_not_executed") and not receipt.get("_cached"))
         stats["pre_execution_rejections"] += int(error or bool(receipt.get("_not_executed")))
         if error:
             code = receipt.get("_input_error_code") or (
@@ -209,7 +216,9 @@ async def observe(engine, blocks, message, turn, callback):
 async def rejected(engine, error, message, turn, callback):
     """A parser-rejected completion has no executable calls or receipts."""
     stats = _stats(turn)
-    stats.update(attempts=1, raw_errors=1, pre_execution_rejections=1)
+    stats.update(attempts=1, raw_errors=1, pre_execution_rejections=1, parser_rejections=1)
+    stats["invalid_json"] = int(error.code == "invalid_json_arguments")
+    stats["argument_errors"] = int(error.code in ("unknown_parameter", "invalid_tool_input", "invalid_arguments"))
     state = _current(engine)
     state["pending"] = []
     state.pop("restored", None)

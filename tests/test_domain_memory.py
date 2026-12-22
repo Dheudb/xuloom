@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from xuloom.core.messages import create_assistant_message, create_user_message
 try:
-    import test_tool_recovery as recovery
+    import tests.test_tool_recovery as recovery
 except ImportError:
     from tests import test_tool_recovery as recovery
 

@@ -22,7 +22,9 @@ def artifact_owner(context):
 
 
 def archive_images(content, directory=None, name=""):
-    media = []
+    media: list[dict[str, object]] = []
+    # Repeated blocks in one receipt share validation and the immutable artifact.
+    snapshots: dict[str, dict[str, object]] = {}
     for block in content if isinstance(content, list) else []:
         if not isinstance(block, dict) or block.get("type") != "image":
             continue
@@ -33,6 +35,10 @@ def archive_images(content, directory=None, name=""):
             encoded = source.get("data", "")
             if not isinstance(encoded, str) or len(encoded) > MAX_BYTES * 4 // 3 + 8:
                 raise ValueError("图像超过预览大小限制")
+            label = str(name or f"图片 {len(media) + 1}")
+            if encoded in snapshots:
+                media.append({**snapshots[encoded], "name": label})
+                continue
             data = base64.b64decode(encoded, validate=True)
             if len(data) > MAX_BYTES:
                 raise ValueError("图像超过预览大小限制")
@@ -48,7 +54,8 @@ def archive_images(content, directory=None, name=""):
                         raise ValueError("拒绝写入链接图像")
                 root.mkdir(parents=True, exist_ok=True)
                 atomic_bytes(root / (identity + ".image"), data)
-            media.append({"id": identity, "kind": "image", "name": str(name or f"图片 {len(media) + 1}"), "width": width, "height": height})
+            snapshots[encoded] = {"id": identity, "kind": "image", "width": width, "height": height}
+            media.append({**snapshots[encoded], "name": label})
         except Exception as error:
             media.append({"kind": "image", "name": str(name or "图片"), "error": "图片预览不可用：" + str(error)[:180]})
     return media
@@ -79,13 +86,13 @@ def preview_image_bytes(data, *, thumbnail=False):
             raise ValueError("图像格式或尺寸不支持预览")
         width, height = image.size
         image.seek(0)
-        image = image.convert("RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB")
+        preview = image.convert("RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB")
         edge = 256 if thumbnail else 2400
-        image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+        preview.thumbnail((edge, edge), Image.Resampling.LANCZOS)
         output = io.BytesIO()
-        image.save(output, format="PNG")
+        preview.save(output, format="PNG")
     return {"source": "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii"),
-        "width": width, "height": height, "previewWidth": image.width, "previewHeight": image.height}
+        "width": width, "height": height, "previewWidth": preview.width, "previewHeight": preview.height}
 
 
 def receipt_text(content):

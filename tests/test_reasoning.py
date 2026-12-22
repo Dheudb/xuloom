@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 try:
-    import test_tool_recovery as recovery
+    import tests.test_tool_recovery as recovery
 except ImportError:
     from tests import test_tool_recovery as recovery
 from xuloom.core.engine import QueryEngine

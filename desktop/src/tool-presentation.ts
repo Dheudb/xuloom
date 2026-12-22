@@ -1,9 +1,22 @@
-import type { ToolActivity } from "./types";
+import type { ToolActivity, ToolOutcome } from "./types";
 import { N_, t } from "./i18n.ts";
 export type ToolKind = "sequence" | "image" | "edit" | "terminal" | "search" | "file" | "web" | "agent" | "skill" | "tool";
 const basename = (value: unknown) => String(value || "").split(/[\\/]/).pop() || "";
 const imagePath = /\.(png|jpe?g|webp|gif|bmp)(?:$|[?#])/i;
-export function toolPresentation(tool: Pick<ToolActivity, "name" | "status" | "input" | "media">): { kind: ToolKind; title: string; brief: string; uiBrief: boolean } {
+export const statusText: Record<string, string> = {
+  queued: t("准备中"), running: t("执行中"), waiting: t("等待批准"), completed: t("已完成"),
+  error: t("失败"), crashed: t("异常"), cancelled: t("已取消"), interrupted: t("已中断"),
+  uncertain: t("结果不确定"), background: t("后台运行中"),
+};
+function deliveryNote(tool: ToolOutcome) {
+  if (tool.delivery_status === "failed") return tool.error_code === "persistence_failure" ? t("回执保存失败") : t("结果交付失败");
+  return tool.delivery_status === "filtered" ? t("输出已过滤") : "";
+}
+export function outcomeLabel(tool: ToolOutcome & {status: string}) {
+  const primary = tool.execution_status === "not_executed" ? t("未执行") : statusText[tool.status] || tool.status;
+  return [primary, deliveryNote(tool)].filter(Boolean).join(" · ");
+}
+export function toolPresentation(tool: ToolOutcome & Pick<ToolActivity, "name" | "status" | "input" | "media">): { kind: ToolKind; title: string; brief: string; uiBrief: boolean } {
   const input = tool.input || {}, name = tool.name;
   const done = tool.status === "completed", failed = ["error", "crashed", "interrupted"].includes(tool.status);
   let kind: ToolKind = "tool", action = N_("调用工具"), brief = String(input.description || input.action || name);
@@ -43,5 +56,8 @@ export function toolPresentation(tool: Pick<ToolActivity, "name" | "status" | "i
     kind = "skill"; action = N_("加载技能"); brief = String(input.name || input.skill || "");
   }
   // One message per verb and state: English cannot be assembled from "已" + verb.
-  return { kind, title: t(failed ? action + "失败" : tool.status === "cancelled" ? action + "已取消" : done ? "已" + action : action), brief, uiBrief };
+  const detail = tool.execution_status === "not_executed" || ["uncertain", "interrupted", "background"].includes(tool.status);
+  const verb = t(failed ? action + "失败" : tool.status === "cancelled" ? action + "已取消" : done ? "已" + action : action);
+  const title = detail ? [t(action), outcomeLabel(tool)].join(" · ") : [verb, deliveryNote(tool)].filter(Boolean).join(" · ");
+  return { kind, title, brief, uiBrief };
 }

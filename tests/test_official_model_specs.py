@@ -13,7 +13,7 @@ from xuloom.core.model_catalog import public_config, select_reasoning
 from xuloom.context.compaction import policy
 from xuloom.core.config import safe_llm_call
 try:
-    import test_tool_recovery as recovery
+    import tests.test_tool_recovery as recovery
 except ImportError:
     from tests import test_tool_recovery as recovery
 

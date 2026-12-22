@@ -6,8 +6,8 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
 try:
-    from test_model_adapters import AdapterFixture
-    import test_tool_recovery as recovery
+    from tests.test_model_adapters import AdapterFixture
+    import tests.test_tool_recovery as recovery
 except ImportError:
     from tests.test_model_adapters import AdapterFixture
     from tests import test_tool_recovery as recovery

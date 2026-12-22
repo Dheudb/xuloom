@@ -16,6 +16,10 @@ if TYPE_CHECKING:
     from xuloom.context.memory_files import MemoryFileManager
     from xuloom.core.engine_config import EngineConfig
     from xuloom.core.hooks import HookManager
+    from xuloom.core.receipt_store import ToolIntent
+    from xuloom.core.receipt_store import ToolReceipt
+    from xuloom.core.runtime_state import LoopState
+    from xuloom.core.runtime_state import ToolContext
     from xuloom.core.session import SessionManager
     from xuloom.features.artifact_tracker import ArtifactTracker
     from xuloom.features.auto_commit import AutoCommitManager
@@ -34,6 +38,7 @@ if TYPE_CHECKING:
     from xuloom.security.permissions import PermissionManager
     from xuloom.security.sandbox import SandboxManager
     from xuloom.security.security_classifier import AutoSecurityClassifier
+    from xuloom.tools.base import BaseAgenticTool
     from xuloom.utils.shell_tasks import ShellTaskManager
     from xuloom.utils.vcr import VCRManager
     import asyncio
@@ -51,47 +56,48 @@ class EngineState:
     SIBLING_CANCEL_TOOLS: Any
     _ERROR_ATTACHMENT_MARKERS: Any
     _abort_task: Any
-    _active_agent_calls: Any
+    _active_agent_calls: int
     _api_key: Any
     _close_task: Any
-    _compact_boundary_index: Any
+    _compact_boundary_index: int
     _goal_task: Optional[asyncio.Task]
     _goal_turn_task: Optional[asyncio.Task]
-    _last_reported_persist_error: Any
+    _last_reported_persist_error: str
     _model_contract: Any
+    _owned_session_manager: SessionManager
     _owns_observability: Any
     _pending_hook_context: Any
     _retired_model_clients: Any
     _stream_cleanup_active: Any
     _sync_tool_close_timeout: Any
-    _thinking_config_explicit: Any
-    _tool_result_budget_chars: Any
-    abort_event: Any
-    activated_tools: Any
-    active_run_task: Any
+    _thinking_config_explicit: bool
+    _tool_result_budget_chars: int
+    abort_event: asyncio.Event
+    activated_tools: set[str]
+    active_run_task: asyncio.Task | None
     active_stream: Any
     active_streaming_tool_entries: Any
     active_turn_trace: Any
-    agent_depth: Any
-    agent_id: Any
-    agent_role: Any
+    agent_depth: int
+    agent_id: str
+    agent_role: str
     api_base_url: Any
-    applied_user_inputs: Any
+    applied_user_inputs: dict
     artifact_tracker: ArtifactTracker
     attachment_collector: AttachmentCollector
     auto_commit_manager: AutoCommitManager
-    auxiliary_usage: Any
-    available_tools: Any
+    auxiliary_usage: dict
+    available_tools: dict[str, BaseAgenticTool]
     browser_manager: BrowserSessionManager
-    builtin_tool_names: Any
+    builtin_tool_names: frozenset[str]
     client: Any
     collaboration_mode: Any
     compactor: Any
-    config: Any
+    config: EngineConfig
     content_replacement_manager: ContentReplacementManager
     context_builder: ContextBuilder
-    context_calibration: Any
-    coordinator_mode: Any
+    context_calibration: dict
+    coordinator_mode: bool
     cost_meter: Any
     default_thinking_config: Any
     execution_sandbox: Any
@@ -99,61 +105,61 @@ class EngineState:
     file_state_cache: FileStateCache
     goal: Any
     hook_manager: HookManager
-    in_progress_tools: Any
+    in_progress_tools: dict[str, ToolIntent]
     incremental_write_queue: IncrementalWriteQueue
     last_compaction: Any
-    last_persist_error: Any
-    last_persist_ok: Any
+    last_persist_error: str
+    last_persist_ok: bool
     last_run_result: Any
-    latent_tools: Any
+    latent_tools: dict[str, BaseAgenticTool]
     local_tokenizer_path: Any
-    loop_transition_history: Any
+    loop_transition_history: list[dict]
     lsp_manager: LSPManager
     mcp_bridge: MCPBridge
     memory_extractor: MemoryExtractor
     memory_file_manager: MemoryFileManager
-    messages: Any
-    mode_thinking_overrides: Any
+    messages: list[dict]
+    mode_thinking_overrides: dict[str, dict]
     model: Any
     model_provider: Any
-    model_request_attempts: Any
+    model_request_attempts: int
     model_selection: Any
     native_context: Any
     network_mode: Any
-    parent_agent_id: Any
+    parent_agent_id: str | None
     permission_manager: PermissionManager
     plan_manager: PlanManager
     plugins: Any
-    post_sampling_history: Any
+    post_sampling_history: list[dict]
     primary_model: Any
     reasoning_effort: Any
     reasoning_profile: Any
-    recent_tool_activity: Any
+    recent_tool_activity: list[ToolReceipt]
     response_recorder: Any
     sandbox_manager: SandboxManager
-    scheduled_deliveries: Any
+    scheduled_deliveries: dict
     security_classifier: AutoSecurityClassifier
     session_cost: Any
     session_cwd: Any
-    session_id: Any
+    session_id: str
     session_manager: SessionManager
     session_memory_manager: SessionMemoryManager
     session_started: Any
-    session_token_usage: Any
+    session_token_usage: dict[str, int]
     shell_task_manager: ShellTaskManager
     structured_output_manager: StructuredOutputManager
-    subagent_registry: Any
-    subagent_state_lock: Any
+    subagent_registry: list[dict]
+    subagent_state_lock: asyncio.Lock
     sync_tool_jobs: dict[asyncio.Future, str]
     team_manager: TeamManager
     todo_manager: TodoManager
-    token_usage_history: Any
-    tool_context: Any
+    token_usage_history: list[dict]
+    tool_context: ToolContext
     tracer: Any
-    turn_traces: Any
+    turn_traces: list[dict]
     ultraplan_manager: UltraplanManager
-    user_inbox: Any
-    user_input_event: Any
+    user_inbox: list[dict]
+    user_input_event: asyncio.Event
     vcr_manager: VCRManager
     verification_manager: VerificationManager
 
@@ -198,7 +204,7 @@ class EngineState:
             ...
         def _build_continuation_prompt(self) -> str:
             ...
-        def _build_loop_state(self) -> dict:
+        def _build_loop_state(self) -> LoopState:
             ...
         def _build_mcp_instructions(self) -> str:
             ...
@@ -322,7 +328,7 @@ class EngineState:
             ...
         def _model_clients(self):
             ...
-        def _model_span_attributes(self, response, loop_state: dict, replayed: bool) -> dict:
+        def _model_span_attributes(self, response, loop_state: LoopState, replayed: bool) -> dict:
             ...
         def _new_command_sessions(self, sid):
             ...
@@ -352,7 +358,7 @@ class EngineState:
             ...
         async def _record_loop_transition(self, transition_reason: str, *, turn: int, event_callback=..., **details):
             ...
-        def _record_token_usage(self, response, loop_state: dict, turn: int, *, system_prompt: str=..., api_messages: Optional[list]=..., tools_schema: Optional[list]=..., thinking_config: Optional[dict]=..., replayed: bool=...):
+        def _record_token_usage(self, response, loop_state: LoopState, turn: int, *, system_prompt: str=..., api_messages: Optional[list]=..., tools_schema: Optional[list]=..., thinking_config: Optional[dict]=..., replayed: bool=...):
             ...
         def _record_tool_start(self, tool_name: str, tool_use_id: str, tool_inputs: dict):
             ...
@@ -362,7 +368,7 @@ class EngineState:
             ...
         async def _recover_max_tokens(self, streaming_tool_entries, loop_state, turn_count, sys_print_callback, event_callback):
             ...
-        def _remaining_output_budget(self, loop_state: dict) -> Optional[int]:
+        def _remaining_output_budget(self, loop_state: LoopState) -> Optional[int]:
             ...
         async def _repair_tool_protocol(self, e, request, tools_schema, loop_state, counters, turn_count, sys_print_callback, event_callback):
             ...

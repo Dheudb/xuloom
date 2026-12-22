@@ -5,7 +5,7 @@ import os
 import threading
 from unittest.mock import AsyncMock, Mock, patch
 
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom.agents.progress import observe
 from xuloom.core.messages import create_user_message
 from xuloom.core.model_stream import AbortRequestedError

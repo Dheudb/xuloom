@@ -125,6 +125,17 @@ class MCPToolWrapper:
             raise ToolProtocolError(error)
         try:
             result = await self.session.call_tool(self.mcp_tool_name, arguments=kwargs)
+            error = bool(getattr(result, "isError", False))
+        except Exception as exc:
+            # A lost reply cannot establish whether the server applied the request.
+            code = "timeout" if isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)) else "uncertain_execution"
+            return build_tool_result(
+                ok=False, is_error=True,
+                content=connection_error(exc) + " Remote execution is uncertain. Check server state before retrying.",
+                metadata={"server": self.server_name, "tool": self.mcp_tool_name,
+                          "execution_status": "uncertain", "code": code},
+            )
+        try:
             blocks = []
             sources = []
             visual = False
@@ -142,11 +153,16 @@ class MCPToolWrapper:
             structured = getattr(result, "structuredContent", None)
             if structured is not None:
                 blocks.append({"type": "text", "text": "Structured content:\n" + json.dumps(structured, ensure_ascii=False)})
-            error = bool(getattr(result, "isError", False))
             return build_tool_result(ok=not error, is_error=error, content=blocks if visual else "\n".join(block["text"] for block in blocks),
                 metadata={"server": self.server_name, "tool": self.mcp_tool_name, "content_blocks": len(result.content), "sources_in_content": True, "sources": sources})
-        except Exception as exc:
-            return build_tool_result(ok=False, is_error=True, content=connection_error(exc), metadata={"server": self.server_name})
+        except Exception:
+            state = "failed" if error else "success"
+            return build_tool_result(
+                ok=False, is_error=True,
+                content=f"MCP reported {state}, but the response could not be rendered. Inspect the remote result before retrying.",
+                metadata={"server": self.server_name, "tool": self.mcp_tool_name, "code": "artifact_delivery_failure",
+                          "execution_status": state, "delivery_status": "failed"},
+            )
 
 
 class MCPBridge:

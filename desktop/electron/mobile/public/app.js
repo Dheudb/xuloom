@@ -444,7 +444,7 @@ function render(next) {
   $("status").textContent = state.waiting ? (state.approval ? "等待确认" : "请在电脑上处理请求") :
     state.hasDraft ? "请先处理电脑草稿或排队消息" : state.stopped ? "已停止" : state.hasError ? "请在电脑上检查错误" :
     state.busy ? (state.queued ? "运行中 · 排队 " + state.queued : "运行中") : "就绪";
-  $("activity").textContent = state.activity.map(a => a.name + " · " + a.status).join("　");
+  $("activity").textContent = state.activity.map(a => a.name + " · " + (a.statusLabel || a.status)).join("　");
   $("permission").hidden = !state.approval;
   $("tool").textContent = state.approval?.tool || "";
   $("detail").textContent = state.approval?.detail || "";

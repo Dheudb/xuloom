@@ -1,5 +1,6 @@
 from pydantic import BaseModel
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.tools.result import ToolErrorText
 
 
 class EnterPlanModeInput(BaseModel):
@@ -55,7 +56,7 @@ DO NOT write or edit any files except the plan file. Detailed workflow instructi
     async def execute(self) -> str:
         plan_manager = self.context.get("plan_manager")
         if not plan_manager:
-            return "Error: Plan Manager is unavailable."
+            return ToolErrorText("Error: Plan Manager is unavailable.", error_code="dependency_unavailable", execution_status="not_executed")
         current_mode = plan_manager.get_mode()
         if current_mode == "plan":
             return "Already in plan mode."
@@ -111,7 +112,7 @@ Ensure your plan is complete and unambiguous:
     async def execute(self) -> str:
         plan_manager = self.context.get("plan_manager")
         if not plan_manager:
-            return "Error: Plan Manager is unavailable."
+            return ToolErrorText("Error: Plan Manager is unavailable.", error_code="dependency_unavailable", execution_status="not_executed")
         current_mode = plan_manager.get_mode()
         if current_mode == "normal":
             return "Already in normal mode."
@@ -120,21 +121,22 @@ Ensure your plan is complete and unambiguous:
         plan_content = plan_manager.get_plan()
 
         if not plan_content or not plan_content.strip():
-            return (
+            return ToolErrorText(
                 f"No plan file found at {plan_file}. "
-                f"Please write your plan to this file before calling exit_plan_mode."
+                "Please write your plan to this file before calling exit_plan_mode.",
+                error_code="file_not_found", execution_status="not_executed",
             )
 
         approval = self.context.get("plan_approval_callback")
         if not approval:
-            return "Plan approval is required to leave plan mode, but no approval handler is configured. Stay in plan mode."
+            return ToolErrorText("Plan approval is required to leave plan mode, but no approval handler is configured. Stay in plan mode.", error_code="dependency_unavailable", execution_status="not_executed")
         if approval:
             import inspect
             answer = approval(plan_content)
             if inspect.isawaitable(answer):
                 answer = await answer
             if answer != "allow":
-                return "Plan was not approved. Stay in plan mode and revise it according to user feedback."
+                return ToolErrorText("Plan was not approved. Stay in plan mode and revise it according to user feedback.", error_code="permission_denied", execution_status="not_executed")
 
         plan_manager.set_mode("normal")
 

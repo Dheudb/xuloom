@@ -36,10 +36,17 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         text = '你好\n"quotes" $HOME `not shell`\n' * 1000
         result = await self.start("import sys,json; text=sys.stdin.read(); print(json.dumps({'text':text},ensure_ascii=False)); print('diagnostic',file=sys.stderr)", stdin=text)
         identity = result["id"]
+        # A bounded foreground wait can return a live process. Synchronous
+        # paging would starve its monitor and could never reach EOF.
+        if result["status"] == "running":
+            result = await self.manager.poll(identity, "owner", 10000)
+        self.assertEqual(result["status"], "completed")
         chunks, offset = [], 0
         while True:
             page = self.manager.read(identity, "owner", offset=offset, max_bytes=401)
             chunks.append(page["text"])
+            if not page["eof"]:
+                self.assertGreater(page["next_offset"], offset)
             offset = page["next_offset"]
             if page["eof"]:
                 break
@@ -58,6 +65,8 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_large_output_survives_restart_and_owner_isolation(self):
         result = await self.start("import sys; sys.stdout.write('中文abc'*30000)")
+        if result["status"] == "running":
+            result = await self.manager.poll(result["id"], "owner", 10000)
         self.assertEqual(result["status"], "completed")
         restored = CommandSessions(self.manager.root)
         restored.restore()
@@ -67,6 +76,8 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         while True:
             page = restored.read(result["id"], "owner", offset=offset, max_bytes=4097)
             text += page["text"]
+            if not page["eof"]:
+                self.assertGreater(page["next_offset"], offset)
             offset = page["next_offset"]
             if page["eof"]:
                 break

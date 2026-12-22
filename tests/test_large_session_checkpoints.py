@@ -5,7 +5,7 @@ import threading
 from pathlib import Path
 from unittest.mock import patch
 
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom import model_response
 from xuloom.core.session import SessionManager
 from xuloom.core.storage import atomic_bytes

@@ -7,8 +7,8 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
 try:
-    import test_agent_lifecycle as lifecycle
-    import test_tool_recovery as recovery
+    import tests.test_agent_lifecycle as lifecycle
+    import tests.test_tool_recovery as recovery
 except ImportError:
     from tests import test_agent_lifecycle as lifecycle
     from tests import test_tool_recovery as recovery

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import httpx
 from openai import AsyncOpenAI
 
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom.core.command_contract import shell_name
 from xuloom.core.tool_catalog import compact_definition
 from xuloom.models import ToolCall, model_response

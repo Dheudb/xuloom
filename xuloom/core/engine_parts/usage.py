@@ -1,7 +1,8 @@
 """Token usage, request cost, output budget and the task cost cap."""
 from typing import Any, Dict, Optional
-from xuloom.core.run_result import finish_run
+from xuloom.core.run_result import finish_run_async
 from xuloom.core.engine_state import EngineState
+from xuloom.core.runtime_state import LoopState
 from xuloom.observability.cost import add_cost, cost_totals
 
 
@@ -28,7 +29,7 @@ class UsageAccountingMixin(EngineState):
     def _record_token_usage(
         self,
         response,
-        loop_state: dict,
+        loop_state: LoopState,
         turn: int,
         *,
         system_prompt: str = "",
@@ -64,7 +65,6 @@ class UsageAccountingMixin(EngineState):
 
         self.token_usage_history.insert(0, turn_record)
         self.token_usage_history = self.token_usage_history[:50]
-        self.tool_context["token_usage_history"] = self.token_usage_history
 
         for key in [
             "input_tokens",
@@ -91,7 +91,7 @@ class UsageAccountingMixin(EngineState):
         loop_state["turn_cost_amount"] = turn_record["cost_amount"]
         loop_state["turn_cost_currency"] = turn_record["cost_currency"]
 
-    def _model_span_attributes(self, response, loop_state: dict, replayed: bool) -> dict:
+    def _model_span_attributes(self, response, loop_state: LoopState, replayed: bool) -> dict:
         record = self.token_usage_history[0] if self.token_usage_history else {}
         return {
             "gen_ai.response.model": loop_state.get("active_model"),
@@ -107,7 +107,7 @@ class UsageAccountingMixin(EngineState):
             "xuloom.replayed": replayed,
         }
 
-    def _remaining_output_budget(self, loop_state: dict) -> Optional[int]:
+    def _remaining_output_budget(self, loop_state: LoopState) -> Optional[int]:
         from xuloom.core.output_limits import active_budgets
         from xuloom.features.goals import available_output
         budgets = active_budgets(self.tool_context.get("goal_budget"))
@@ -125,8 +125,7 @@ class UsageAccountingMixin(EngineState):
             "cost_limit", turn=turn_count, event_callback=event_callback,
             task_cost_usd=round(self.cost_meter.task_usd, 6), max_cost_usd=self.cost_meter.limit_usd,
             task_costs=dict(self.cost_meter.task_amounts), max_cost_cny=self.cost_meter.limit_cny)
-        self.persist_session_state()
-        return finish_run(self, reason, 'cost_limit')
+        return await finish_run_async(self, reason, 'cost_limit')
 
     def _run_span_totals(self) -> dict:
         metrics = getattr(self, "_last_run_metrics", {})

@@ -191,6 +191,34 @@ test("engine loss clears live worker spinners without changing completed results
   assert.equal(applyEvent(previous, { session: "one", type: "turn_error", message: "parent turn failed" }).workers, previous.workers);
 });
 
+test("receipts keep execution and delivery separate on the activity panel", async () => {
+  const { createSession, applyEvent } = await state;
+  for (const [outcome, expected] of Object.entries({ success: "completed", failed: "error", not_executed: "error",
+    cancelled: "cancelled", uncertain: "uncertain", interrupted: "interrupted", running: "background" })) {
+    const session = applyEvent(createSession(initial), { session: "one", type: "tool_result", tool_use_id: "r",
+      result: "Error: literal text", execution_status: outcome, delivery_status: "failed", execution_started: false,
+      error_code: "artifact_delivery_failure", is_error: outcome === "success" });
+    const row = session.tools[0];
+    assert.equal(row.status, expected);
+    assert.equal(row.execution_status, outcome);
+    assert.equal(row.delivery_status, "failed");
+    assert.equal(row.execution_started, false);
+    assert.equal(row.error_code, "artifact_delivery_failure");
+  }
+});
+
+test("reused tool IDs cannot carry an earlier result into the new activity", async () => {
+  const { createSession, applyEvent } = await state;
+  const finished = applyEvent(createSession(initial), { session: "one", type: "tool_result", tool_use_id: "r",
+    result: "stale", execution_status: "failed", error_code: "failure" });
+  const next = applyEvent(finished, { session: "one", type: "tool_started", tool_use_id: "r", timestamp: 3040 });
+  assert.equal(next.tools.length, 2);
+  assert.equal(next.tools[0].result, "stale");
+  assert.equal(next.tools[1].result, undefined);
+  assert.equal(next.tools[1].error_code, undefined);
+  assert.equal(next.tools[1].startedAt, 3040);
+});
+
 test("activity handles out-of-order events and identical child tool IDs", async () => {
   const { createSession, applyEvent } = await state;
   let session = createSession(initial);

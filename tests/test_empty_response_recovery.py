@@ -2,7 +2,7 @@
 from unittest.mock import AsyncMock, patch
 from xuloom.core.run_result import PersistenceError
 from xuloom.models import ToolCall, model_response
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 
 
 class EmptyRecoveryTests(AdapterFixture):

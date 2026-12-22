@@ -72,8 +72,20 @@ FIELD_BRIEFS = {
 }
 
 
+def worker_catalog(engine, tools):
+    """Apply the current delegation policy to both activated and discoverable tools."""
+    if getattr(engine, "collaboration_mode", "") != "solo":
+        return tools
+    hidden = {"spawn_agent"}
+    requested = engine.tool_context.get("_solo_management_session")
+    if not getattr(engine, "subagent_registry", None) and not (requested and requested == engine.session_id):
+        hidden.add("agent_tool")
+    hidden.intersection_update(getattr(engine, "builtin_tool_names", ()))
+    return {name: tool for name, tool in tools.items() if name not in hidden}
+
+
 def visible(engine):
-    effective = engine._get_effective_tools()
+    effective = worker_catalog(engine, engine._get_effective_tools())
     if engine.tool_context.get("review_scope"):
         return effective
     builtin = getattr(engine, "builtin_tool_names", set())

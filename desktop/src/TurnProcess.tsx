@@ -20,7 +20,7 @@ function ProcessTool({ tool, sessionId }: { tool: ToolActivity; sessionId: strin
   const view = toolPresentation(tool), pending = ["running", "queued"].includes(tool.status);
   const elapsed = tool.startedAt && tool.finishedAt && tool.finishedAt - tool.startedAt >= 1000 ? durationText(tool.finishedAt - tool.startedAt) : "";
   return <div className="turn-tool-entry">
-    <details className={"turn-tool " + (tool.status === "error" ? "failed" : tool.status)} data-tool-status={tool.status}>
+    <details className={"turn-tool " + (tool.status === "error" || tool.status === "uncertain" || tool.delivery_status === "failed" ? "failed" : tool.status)} data-tool-status={tool.status}>
       <summary title={view.brief}>
         <ToolIcon kind={view.kind} /><span className="turn-tool-title">{view.title}</span>
         <span className="turn-tool-brief">{view.brief}</span>
@@ -28,7 +28,7 @@ function ProcessTool({ tool, sessionId }: { tool: ToolActivity; sessionId: strin
         {tool.status === "waiting" && <span className="turn-tool-status">{statusText[tool.status]}</span>}
         {elapsed && <span className="turn-tool-duration">{elapsed}</span>}<ChevronDown size={12} className="turn-tool-chevron" />
       </summary>
-      <div className="turn-tool-detail"><small>{t("调用参数")}</small><pre>{JSON.stringify(tool.input || {}, null, 2)}</pre><small>{t("执行结果")}</small><div className="markdown"><Markdown text={tool.result || t("尚未返回结果。")} sessionId={sessionId} allowImages={false} /></div></div>
+      <div className="turn-tool-detail"><small>{t("调用参数")}</small><pre>{JSON.stringify(tool.input || {}, null, 2)}</pre><small>{t("执行结果")}</small>{tool.error_code && <code>{tool.error_code}</code>}<div className="markdown"><Markdown text={tool.result || t("尚未返回结果。")} sessionId={sessionId} allowImages={false} /></div></div>
     </details>
     <ToolImages media={tool.media} sessionId={sessionId} />
   </div>;

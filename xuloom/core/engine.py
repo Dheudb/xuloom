@@ -19,6 +19,8 @@ from xuloom.context.context import ContextBuilder
 from xuloom.context.file_state_cache import FileStateCache
 from xuloom.context.memory_files import MemoryFileManager
 from xuloom.core import tool_catalog
+from xuloom.core.runtime_state import ToolContext
+from xuloom.core.receipt_store import ReceiptList, ToolIntent, ToolReceipt
 from xuloom.core.hooks import HookManager
 from xuloom.core.model_stream import AbortRequestedError, ModelStream
 from xuloom.core.reasoning import configured_profile, normalize_profile, request_options
@@ -55,6 +57,7 @@ from xuloom.core.engine_config import (
     resolve_fallback_model,
     resolve_model_provider,
 )
+from xuloom.tools.base import BaseAgenticTool
 from xuloom.tools.builtin import LATENT_TOOL_NAMES, default_tools
 from xuloom.tools.lsp_tool import LspTool
 from xuloom.utils.shell_tasks import ShellTaskManager
@@ -115,12 +118,12 @@ class QueryEngine(
         self.plugins = self._load_plugins(config)
         try:
             config = config.resolved()
-            self.config = config
+            self.config: EngineConfig = config
             self._init_model_runtime(config)
-            self.agent_id = config.agent_id or str(uuid.uuid4())
-            self.parent_agent_id = config.parent_agent_id
-            self.agent_depth = config.agent_depth
-            self.agent_role = config.agent_role
+            self.agent_id: str = config.agent_id or str(uuid.uuid4())
+            self.parent_agent_id: str | None = config.parent_agent_id
+            self.agent_depth: int = config.agent_depth
+            self.agent_role: str = config.agent_role
             self._init_managers(config, permission_handler)
             self._init_tools(config)
             self._init_tool_context(permission_handler)
@@ -279,7 +282,7 @@ class QueryEngine(
         self.model = self.primary_model
         self.client = self._build_model_client()
         thinking_config, mode_thinking_overrides = config.thinking_config, config.mode_thinking_overrides
-        self._thinking_config_explicit = thinking_config is not None or bool(mode_thinking_overrides)
+        self._thinking_config_explicit: bool = thinking_config is not None or bool(mode_thinking_overrides)
         self.default_thinking_config = self._normalize_thinking_config(
             thinking_config if thinking_config is not None else {"type": "adaptive", "display": "summarized"}
         )
@@ -292,7 +295,7 @@ class QueryEngine(
                 normalized_mode_overrides.pop(str(mode_name), None)
             else:
                 normalized_mode_overrides[str(mode_name)] = normalized
-        self.mode_thinking_overrides = normalized_mode_overrides
+        self.mode_thinking_overrides: dict[str, dict] = normalized_mode_overrides
 
     def _init_managers(self, config: EngineConfig, permission_handler):
         """Create per-session managers (context, hooks, memory, permissions, storage, ...)."""
@@ -301,7 +304,7 @@ class QueryEngine(
         self.context_builder.isolated = self.execution_sandbox.enabled
         self.hook_manager = HookManager(cwd=self.session_cwd)
         self.hook_manager.execution_sandbox = self.execution_sandbox
-        self.session_id = str(uuid.uuid4())
+        self.session_id: str = str(uuid.uuid4())
         self.compactor = MemoryCompactor(
             model=self.fallback_model or self.primary_model,
             provider=self.model_provider,
@@ -315,8 +318,8 @@ class QueryEngine(
         self.compactor.request_guard = AuxiliaryGate(self)
         self.native_context = None
         self.last_compaction = None
-        self.context_calibration = {}
-        self.auxiliary_usage = {}
+        self.context_calibration: dict = {}
+        self.auxiliary_usage: dict = {}
         self.plan_manager = PlanManager(session_id=self.session_id)
         self.structured_output_manager = StructuredOutputManager()
         self.security_classifier = AutoSecurityClassifier()
@@ -330,39 +333,40 @@ class QueryEngine(
             approval_policy=approval_policy,
         )
         self.todo_manager = TodoManager()
-        self.subagent_registry = []
-        self.in_progress_tools = {}
-        self.recent_tool_activity = []
+        self.subagent_registry: list[dict] = []
+        self.in_progress_tools: dict[str, ToolIntent] = {}
+        self.recent_tool_activity: list[ToolReceipt] = ReceiptList()
         self.goal = None
-        self.scheduled_deliveries = {}
-        self.user_inbox = []
-        self.applied_user_inputs = {}
-        self.user_input_event = asyncio.Event()
-        self.loop_transition_history = []
-        self.token_usage_history = []
-        self.post_sampling_history = []
-        self.turn_traces = []
+        self.scheduled_deliveries: dict = {}
+        self.user_inbox: list[dict] = []
+        self.applied_user_inputs: dict = {}
+        self.user_input_event: asyncio.Event = asyncio.Event()
+        self.loop_transition_history: list[dict] = []
+        self.token_usage_history: list[dict] = []
+        self.post_sampling_history: list[dict] = []
+        self.turn_traces: list[dict] = []
         self.active_turn_trace = None
-        self.session_token_usage = {
+        self.session_token_usage: dict[str, int] = {
             "input_tokens": 0,
             "output_tokens": 0,
             "cache_creation_input_tokens": 0,
             "cache_read_input_tokens": 0,
         }
         
-        self.messages = []
-        self._compact_boundary_index = 0
-        self._tool_result_budget_chars = int(os.environ.get("XULOOM_TOOL_RESULT_BUDGET_CHARS", "0")) or 200000
-        self.session_manager = SessionManager(cwd=self.session_cwd)
-        self.last_persist_ok = True
-        self.last_persist_error = ""
-        self._last_reported_persist_error = ""
-        self.subagent_state_lock = asyncio.Lock()
-        self._active_agent_calls = 0
-        self.model_request_attempts = 0
-        self.abort_event = asyncio.Event()
+        self.messages: list[dict] = []
+        self._compact_boundary_index: int = 0
+        self._tool_result_budget_chars: int = int(os.environ.get("XULOOM_TOOL_RESULT_BUDGET_CHARS", "0")) or 200000
+        self._owned_session_manager = SessionManager(cwd=self.session_cwd)
+        self.session_manager: SessionManager = self._owned_session_manager
+        self.last_persist_ok: bool = True
+        self.last_persist_error: str = ""
+        self._last_reported_persist_error: str = ""
+        self.subagent_state_lock: asyncio.Lock = asyncio.Lock()
+        self._active_agent_calls: int = 0
+        self.model_request_attempts: int = 0
+        self.abort_event: asyncio.Event = asyncio.Event()
         self.sync_tool_jobs: dict[asyncio.Future, str] = {}
-        self.active_run_task = None
+        self.active_run_task: asyncio.Task | None = None
         self.active_streaming_tool_entries = []
         self.active_stream = None
         self.sandbox_manager = SandboxManager(cwd=self.session_cwd)
@@ -390,41 +394,34 @@ class QueryEngine(
         self.team_manager = TeamManager()
         self.attachment_collector = AttachmentCollector()
         self.verification_manager = VerificationManager()
-        self.coordinator_mode = False
+        self.coordinator_mode: bool = False
 
     def _init_tools(self, config: EngineConfig):
         """Install the built-in tool set; latent tools stay hidden until activated."""
         all_tools = default_tools(edition=config.edition)
         for name in config.disabled_tools:
             all_tools.pop(name, None)
-        self.builtin_tool_names = frozenset(all_tools)
-        self.available_tools = {
+        self.builtin_tool_names: frozenset[str] = frozenset(all_tools)
+        self.available_tools: dict[str, BaseAgenticTool] = {
             name: tool for name, tool in all_tools.items() if name not in LATENT_TOOL_NAMES
         }
-        self.latent_tools = {
+        self.latent_tools: dict[str, BaseAgenticTool] = {
             name: tool for name, tool in all_tools.items() if name in LATENT_TOOL_NAMES
         }
-        self.activated_tools = set()
+        self.activated_tools: set[str] = set()
 
     def _init_tool_context(self, permission_handler):
         """Build the shared context handed to every tool and wire runtime callbacks."""
         from xuloom.core import tool_names
-        # Share state across instances for locks and cross-tool persistence
-        self.tool_context = {
+        self.tool_context: ToolContext = ToolContext(self, {
             "edition": self.config.edition,
-            "execution_sandbox": self.execution_sandbox,
+            "agent_id": self.agent_id,
             "workflow_completion": WorkflowCompletion(),
             "skill_registry": SkillRegistry(self.session_cwd, edition=self.config.edition),
             "agent_registry": AgentRegistry(self.session_cwd, edition=self.config.edition),
             "subagent_tasks": SubagentTasks(),
-            "session_cwd": self.session_cwd,
             "read_file_state": {},
-            "file_state_cache": self.file_state_cache,
-            "artifact_tracker": self.artifact_tracker,
-            "incremental_write_queue": self.incremental_write_queue,
-            "auto_commit_manager": self.auto_commit_manager,
-            "content_replacement_manager": self.content_replacement_manager,
-            "sandbox_manager": self.sandbox_manager,
+            "user_input_event": self.user_input_event,
             "engine_available_tools": self.available_tools,
             "agent_reference": self._clean_roles_for_api,
             "disabled_tools": lambda: self.config.disabled_tools,
@@ -432,61 +429,17 @@ class QueryEngine(
             "model_tool_names": lambda: set(tool_catalog.visible(self)),
             "discovery_view": lambda: tool_names.discovery(self),
             "activate_tools": self.activate_tools,
-            "permission_manager": self.permission_manager,
             "permission_handler": permission_handler,
-            "plan_manager": self.plan_manager,
-            "structured_output_manager": self.structured_output_manager,
-            "security_classifier": self.security_classifier,
-            "todo_manager": self.todo_manager,
-            "session_manager": self.session_manager,
-            "hook_manager": self.hook_manager,
-            "subagent_registry": self.subagent_registry,
             "pipelines": {},
             "coordinate_agents": self.agents,
             "persist_pipeline": self.persist_session_state,
             "register_subagent_record": self.register_subagent_record,
-            "subagent_state_lock": self.subagent_state_lock,
             "team_manager": self.team_manager,
-            "ultraplan_manager": self.ultraplan_manager,
-            "browser_manager": self.browser_manager,
-            "shell_task_manager": self.shell_task_manager,
             "command_sessions": self._new_command_sessions(self.session_id),
-            "in_progress_tools": self.in_progress_tools,
-            "recent_tool_activity": self.recent_tool_activity,
-            "loop_transition_history": self.loop_transition_history,
-            "token_usage_history": self.token_usage_history,
-            "post_sampling_history": self.post_sampling_history,
-            "session_token_usage": self.session_token_usage,
-            "thinking_config": self.default_thinking_config,
-            "thinking_config_explicit": self._thinking_config_explicit,
             "reasoning_effort": self.reasoning_effort,
             "reasoning_profile": copy.deepcopy(self.reasoning_profile),
-            "mode_thinking_overrides": self.mode_thinking_overrides,
-            "model_provider": self.model_provider,
-            "primary_model": self.primary_model,
-            "fallback_model": self.fallback_model,
             "api_base_url": self.api_base_url,
-            "local_tokenizer_path": self.local_tokenizer_path,
-            "memory_files": self.memory_file_manager.export_state(),
-            "file_state_cache_state": self.file_state_cache.export_state(),
-            "artifact_tracker_state": self.artifact_tracker.export_state(),
-            "incremental_write_queue_state": self.incremental_write_queue.export_state(),
-            "auto_commit_state": self.auto_commit_manager.export_state(),
-            "content_replacement_state": self.content_replacement_manager.export_state(),
-            "structured_output_state": self.structured_output_manager.export_state(),
-            "security_classifier_state": self.security_classifier.export_state(),
-            "vcr_state": self.vcr_manager.export_state(),
-            "attachment_collector": self.attachment_collector,
-            "abort_event": self.abort_event,
-            "sync_tool_jobs": self.sync_tool_jobs,
-            "user_input_event": self.user_input_event,
-            "messages": self.messages,
-            "agent_id": self.agent_id,
-            "session_id": self.session_id,
-            "parent_agent_id": self.parent_agent_id,
-            "agent_depth": self.agent_depth,
-            "agent_role": self.agent_role,
-        }
+        })
         self.set_collaboration_mode(self.collaboration_mode, persist=False)
         self.execution_sandbox.notify = lambda event: self.tool_context["capability_event"](event) if callable(self.tool_context.get("capability_event")) else None
         self._sync_model_runtime_context()
@@ -514,7 +467,8 @@ class QueryEngine(
                   "_thinking_config_explicit", "client", "compactor", "context_calibration", "native_context",
                   "config", "_compact_boundary_index")
         previous = {name: getattr(self, name) for name in fields}
-        messages, context = self.messages, dict(self.tool_context)
+        slots = self.tool_context.checkpoint_slots()
+        messages, context = self.messages, slots.copy()
         retired = list(self._retired_model_clients)
         self.messages = copy.deepcopy(messages)
         try:
@@ -527,8 +481,8 @@ class QueryEngine(
             for name, value in previous.items():
                 setattr(self, name, value)
             self.messages = messages
-            self.tool_context.clear()
-            self.tool_context.update(context)
+            slots.clear()
+            slots.update(context)
             self._retired_model_clients = retired
             # New async clients are closed by aclose; never retire the restored active clients.
             for client in candidates:
@@ -625,14 +579,9 @@ class QueryEngine(
             manager = getattr(self, name, None)
             if manager is not None:
                 manager.compactor = self.compactor
-        self.tool_context["model_provider"] = self.model_provider
-        self.tool_context["primary_model"] = self.primary_model
-        self.tool_context["fallback_model"] = self.fallback_model
         self.tool_context["api_base_url"] = self.api_base_url
-        self.tool_context["local_tokenizer_path"] = self.local_tokenizer_path
         self.tool_context["reasoning_effort"] = self.reasoning_effort
         self.tool_context["reasoning_profile"] = copy.deepcopy(self.reasoning_profile)
-        self.tool_context["thinking_config_explicit"] = self._thinking_config_explicit
         # Internal callable only: never place credentials into serializable
         # tool descriptions, worker records or checkpoint metadata.
         from xuloom.observability.cost import runtime_connection
@@ -845,8 +794,9 @@ class QueryEngine(
         for failure in failures:
             if isinstance(failure, BaseException):
                 raise failure
-        if self.agent_depth == 0:
-            self.session_manager.release_writer()
+        # A standalone worker owns its writer. A delegated worker can borrow
+        # a parent's manager, but must never release its leases.
+        self._owned_session_manager.release_writer()
 
     async def __aenter__(self):
         self._assert_open()

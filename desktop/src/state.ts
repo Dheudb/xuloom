@@ -1,4 +1,4 @@
-import type { EngineEvent, InitialSession, SessionView } from "./types.ts";
+import type { EngineEvent, InitialSession, SessionView, ToolOutcome } from "./types.ts";
 
 export function createSession(initial: InitialSession): SessionView {
   return {
@@ -40,6 +40,18 @@ export function beginTurn(session: SessionView, text: string): SessionView {
       { role: "assistant", text: "", trace: { id: "pending", startedAt: Date.now(), status: "running", steps: [] } },
     ],
   };
+}
+
+const receiptStatuses: Record<NonNullable<ToolOutcome["execution_status"]>, string> = {
+  success: "completed", failed: "error", not_executed: "error", cancelled: "cancelled",
+  interrupted: "interrupted", uncertain: "uncertain", running: "background",
+};
+function receiptOutcome(event: EngineEvent): ToolOutcome & {status: string} {
+  const execution = event.execution_status;
+  const status = Object.hasOwn(receiptStatuses, execution) ? receiptStatuses[execution as keyof typeof receiptStatuses]
+    : event.status === "cancelled" ? "cancelled" : event.is_error ? "error" : "completed";
+  return { status, execution_status: execution, execution_started: event.execution_started,
+    delivery_status: event.delivery_status, error_code: event.error_code };
 }
 
 export function applyEvent(
@@ -198,8 +210,16 @@ export function applyEvent(
     case "tool_scheduled":
     case "tool_started": {
       const id = `${event.agent_id || "main"}:${event.tool_use_id || event.id}`;
-      const previous = session.tools.find((tool) => tool.id === id);
-      return { ...session, tools: upsertTool(session.tools, { id, name: event.tool_name || event.name || "tool",
+      let previous = session.tools.find((tool) => tool.id === id);
+      let tools = session.tools;
+      // A late schedule is harmless, but a fresh start cannot inherit a previous receipt.
+      if (previous?.finishedAt !== undefined && event.type === "tool_started") {
+        let order = tools.length;
+        while (tools.some(tool => tool.id === `history:${order}:${id}`)) order++;
+        tools = tools.map(tool => tool.id === id ? { ...tool, id: `history:${order}:${id}` } : tool);
+        previous = undefined;
+      }
+      return { ...session, tools: upsertTool(tools, { id, name: event.tool_name || event.name || "tool",
         status: event.type === "tool_scheduled" ? previous?.status || "queued" : "running",
         agentId: event.agent_id, agentRole: event.agent_role,
         ...(event.input ? { input: event.input } : {}),
@@ -209,7 +229,7 @@ export function applyEvent(
       return { ...session, tools: upsertTool(session.tools, {
         id: `${event.agent_id || "main"}:${event.tool_use_id}`, name: event.tool_name || session.tools.find((tool) => tool.id === `${event.agent_id || "main"}:${event.tool_use_id}`)?.name || "tool",
         agentId: event.agent_id, agentRole: event.agent_role,
-        status: event.status === "cancelled" ? "cancelled" : event.is_error ? "error" : "completed", finishedAt: event.timestamp || Date.now(),
+        ...receiptOutcome(event), finishedAt: event.timestamp || Date.now(),
         result: typeof (event.result ?? event.content) === "string" ? event.result ?? event.content : JSON.stringify(event.result ?? event.content ?? ""),
           media: event.media,
       }) };

@@ -22,7 +22,8 @@ first paragraph, and per-argument descriptions from a Google-style ``Args:`` sec
 
 Sync functions run in a worker thread. A parameter named ``context`` receives the tool
 context (``session_cwd``, ``session_id`` ...) instead of a model argument. Strings are
-returned as-is; other results are sent to the model as JSON.
+returned as-is. ToolResult and complete historical tool envelopes keep their status;
+other results are sent to the model as JSON.
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ from typing import Any, Callable, Dict, Optional, Tuple, Type
 from pydantic import Field, create_model
 
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.tools.result import ToolErrorBlocks, ToolResult, legacy_envelope
 
 __all__ = ["tool", "function_tool"]
 
@@ -84,10 +86,12 @@ class _FunctionTool(BaseAgenticTool):
         return dict(validated)
 
 
-async def _run_sync(context, fn, kwargs):
+async def _run_sync(context, fn, kwargs, *, executor=None):
     jobs = context.get("sync_tool_jobs")
     if jobs is None:
-        return await asyncio.to_thread(fn, **kwargs)
+        if executor is None:
+            return await asyncio.to_thread(fn, **kwargs)
+        return await asyncio.get_running_loop().run_in_executor(executor, contextvars.copy_context().run, lambda: fn(**kwargs))
 
     cancelled = threading.Event()
 
@@ -101,7 +105,7 @@ async def _run_sync(context, fn, kwargs):
         if not job.cancelled():
             job.exception()  # A cancelled caller cannot consume a late worker exception.
 
-    job = asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, invoke)
+    job = asyncio.get_running_loop().run_in_executor(executor, contextvars.copy_context().run, invoke)
     jobs[job] = context.get("agent_id")
     job.add_done_callback(settled)
     try:
@@ -109,6 +113,22 @@ async def _run_sync(context, fn, kwargs):
     except asyncio.CancelledError:
         cancelled.set()  # Skip work that is still queued in the executor.
         raise
+
+
+def _native_result(result):
+    return isinstance(result, (str, ToolResult, ToolErrorBlocks)) or (legacy_envelope(result) and len(result) == 4)
+
+
+def _business_json(result):
+    if result is None:
+        return ""
+    try:
+        return json.dumps(result, ensure_ascii=False, default=str)
+    except Exception:
+        # The Python function returned normally, even if serialization failed.
+        return ToolResult("Tool execution succeeded but its return value could not be encoded as JSON. "
+                          "Inspect existing effects; do not repeat the operation automatically.",
+                          delivery_status="failed", error_code="artifact_delivery_failure")
 
 
 def function_tool(fn: Callable, *, name: Optional[str] = None, description: Optional[str] = None,
@@ -145,13 +165,21 @@ def function_tool(fn: Callable, *, name: Optional[str] = None, description: Opti
     input_model = create_model(f"{class_name}Input", **fields)
     is_async = inspect.iscoroutinefunction(fn)
 
+    def invoke_sync(**kwargs):
+        result = fn(**kwargs)
+        return result if _native_result(result) else _business_json(result)
+
     async def execute(self, **kwargs):
         if wants_context:
             kwargs["context"] = self.context
-        result = await fn(**kwargs) if is_async else await _run_sync(self.context, fn, kwargs)
-        if isinstance(result, str):
+        if not is_async:
+            return await _run_sync(self.context, invoke_sync, kwargs)
+        result = await fn(**kwargs)
+        if _native_result(result):
             return result
-        return "" if result is None else json.dumps(result, ensure_ascii=False, default=str)
+        if isinstance(result, (dict, list, tuple)):
+            return await _run_sync(self.context, _business_json, {"result": result})
+        return _business_json(result)
 
     attributes = {
         "name": tool_name,

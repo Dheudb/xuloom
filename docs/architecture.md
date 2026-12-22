@@ -1,5 +1,12 @@
 # 项目结构
 
+## 执行边界
+
+- `QueryEngine` 负责生命周期。混入类通过生成的 `EngineState` 共享声明。[运行状态](runtime-state.md)说明 `ToolContext` 对引擎属性的实时访问、只读视图与扩展槽。检查点显式选择需要恢复的状态。单个引擎的阈值由 [RuntimePolicy](runtime-policy.md) 配置。
+- 请求视图只对当前请求有效。解析、参数校验、钩子和授权后，`tool_publication` 确认执行意图，再次检查授权范围和工具身份。工具运行期间不持有发布锁。只读调用可以合并同批确认。
+- [ToolResult](tool-results.md) 表示处理程序的实际结局。`context/tool_results.py` 负责模型内容、归档和媒体。回执保留执行与交付两个状态。桌面活动和 CLI 只读取允许展示的字段。
+- [持久化](persistence.md)将当前任务的恢复证据与活动列表的展示区分开。保存结果和清除执行意图共享一次确认。失败时恢复内存视图，已开始且影响不确定的写操作需要重新授权。快照与增量日志按同一版本恢复。
+
 [工具接口](tool-interface.md)由 `core/tool_catalog.py` 决定可见性，`core/tool_names.py` 与 `core/command_contract.py` 生成请求视图并解析回调，`core/tool_execution.py` 按内部 ID 授权和调度。`core/tool_feedback.py` 管理任务内纠错，`context/delivery.py` 提取交付证据，`observability/metrics.py` 汇总数值事件。
 
 ```text

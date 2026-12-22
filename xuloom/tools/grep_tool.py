@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from pydantic import BaseModel, ConfigDict, Field
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.tools.result import ToolErrorText
 
 _RG_MATCH_LINE = re.compile(r"^((?:[A-Za-z]:[\\/])?.*?):(\d+):")
 
@@ -249,11 +250,11 @@ class GrepTool(BaseAgenticTool):
             elif returncode == 1:
                 return "No matches found."
             else:
-                return f"Error: Ripgrep error (exit {returncode}): {stderr.decode('utf-8', errors='replace')}"
+                return ToolErrorText(f"Error: Ripgrep error (exit {returncode}): {stderr.decode('utf-8', errors='replace')}")
 
         except (TimeoutError, subprocess.TimeoutExpired):
-            return "Error: Grep search timed out after 40 seconds. Try a more specific pattern or narrower path."
+            return ToolErrorText("Error: Grep search timed out after 40 seconds. Try a more specific pattern or narrower path.", error_code="timeout")
         except FileNotFoundError:
-            return "Error: 'ripgrep' (rg) is not installed. Please install ripgrep for fast codebase search."
+            return ToolErrorText("Error: 'ripgrep' (rg) is not installed. Please install ripgrep for fast codebase search.", error_code="dependency_unavailable", execution_status="not_executed")
         except Exception as e:
-            return f"Error: Search execution failed. {str(e)}"
+            return ToolErrorText(f"Error: Search execution failed. {str(e)}")

@@ -35,6 +35,34 @@ OpenAI Chat 和 Responses 的主请求在服务报告有效缓存命中数时，
 
 各比率按 0 到 1 的小数表示。分母为零时返回 0，表示没有样本。统计仅用于诊断执行行为，评估模型任务质量需要另行核对实际产物。
 
+### 0.3.1 本地任务评测
+
+每个引擎按本次运行生成一组数值。用 `engine.submit_message()` 时可以直接保存 `run_metrics` 事件。用 `engine.run()` 时也可导出单次快照，示例如下。
+
+```python
+import json
+from xuloom.observability.metrics import last_run_metrics
+
+result = await engine.run(prompt)
+with open("evaluations.jsonl", "a", encoding="utf-8") as out:
+    print(json.dumps(last_run_metrics(engine), allow_nan=False), file=out)
+```
+
+导出的是同一会话最近一次结束的运行副本。切换到没有本次运行记录的会话返回空字典。运行被外层取消时可能没有流式结束事件，可以在清理阶段读取快照。恢复后重新计量，跨运行的趋势需要由评测器自行合并。
+
+| 目的 | 口径 |
+| --- | --- |
+| 衡量模型原始协议 | `attempts` 按模型调用尝试计，整条响应解析失败计一次。`raw_errors` 包含别名和协议错误并去重。`parser_rejections` 表示解析时已拒绝。`unknown_tool_calls` 统计请求时不可用、歧义或未知的工具，无法仅凭名称判断是否实际存在 |
+| 区分兼容和自纠 | `alias_hits` 计兼容名称触发，`compatibility_repairs` 计非缓存且通过执行前检查的别名调用，工具执行本身仍可能失败。`repairs` 计下一批可唯一对应且已成功的更正，跨运行更正另记 `restored_repairs`。兄弟调用、待决、缓存、交付失败和不确定结果都不能证明更正成功 |
+| 衡量执行与重复 | `tool_handler_starts` 表示进入处理器。`tool_executions` 排除缓存和明确未执行的回执。调用中途抛错或被取消时，已进入处理器计为执行尝试。`cached_receipts` 计复用次数。`repeated_tool_calls` 按执行摘要与最近 `RuntimePolicy.observation_limit` 个不同摘要比较，统计包括合法轮询的重复调用，绝不据此重试或终止 |
+| 分析故障 | `invalid_json`、`argument_errors`、`schema_errors` 按错误代码分别记录。权限、沙箱、Hook 和授权范围变化见 `permission_denials`、`sandbox_denials`、`hook_denials`、`scope_changes`。另有 `tool_timeouts`、`dependency_errors`、`framework_errors`。未知错误代码不会变成新字段 |
+| 区分操作和交付 | `tool_execution_failures` 只计已经执行且明确失败的操作。`tool_cancellations`、`tool_interruptions`、`tool_uncertain` 分列。`artifact_delivery_failures`、`filtered_deliveries`、`receipt_failures` 分别表示交付失败、过滤、执行后保存回执失败。各维度允许重叠，不能直接求和 |
+| 观察保存 | `persistence_calls`、`persistence_ms`、`persistence_failures`、`persistence_cancellations` 统计引擎保存次数、耗时（含等待）、异常或返回失败、取消。并行保存分别计，同一调用栈的嵌套保存去重。一次保存可能承载多条回执 |
+| 观察代理与用户 | `agent_completed`、`agent_cancelled`、`agent_failed`、`agent_interrupted`、`agent_uncertain` 按本次派发并在父运行结束前收到的子任务结局计。父运行结束后仍在执行的任务请另查任务记录。`human_interventions` 计接管标志与成功写入的追加指令条数，普通首条消息、仅排队或撤回的消息、工具审批均不计 |
+| 费用与结局 | `cost_usd`、`cost_cny`、`unpriced_requests` 使用本引擎会话增量，不把其他引擎的费用重复归到父引擎。`task_completed`、`task_cancelled`、`task_failed`、`task_waiting`、`task_blocked` 表示引擎终态，预算耗尽归入阻塞。`task_persisted` 表示终态已保存 |
+
+实测时固定任务输入、模型版本、成本和时间上限、授权方式与数据快照。按任务配对比较原始协议错误率、有效交付、等待、人工干预和原币成本，另存盲评或可复核的产物验收结果。模拟服务只验证采集链路，不能推定真实模型提分。
+
 ## 导出器
 
 ```python
@@ -79,7 +107,7 @@ Xuloom 不内置价格表（价格经常变化，不同服务商也不一样）�
 - 文件还可以写 `"max_cost_usd": 0.5`，作为没有通过 `EngineConfig` 或 `XULOOM_MAX_COST_USD` 设置时的任务上限。桌面端 **设置 → 费用** 编辑的就是这个文件。
 - 键可以是精确模型 ID，也可以是 `fnmatch` 通配符；精确 ID 优先。
 - `input_tokens` 不含缓存读写，缓存读写按 `cache_read` / `cache_write` 单独计价。这两项缺省时按 `input` 价格计算，只会高估，不会低估。
-- OpenAI 兼容接口返回的 `prompt_tokens` 已包含缓存命中，因此按全价计算。
+- OpenAI Chat 与 Responses 在有效缓存明细可用时，将缓存命中量从输入总数中扣除并单独计价。没有可用明细时按普通输入计价。
 - 文件不存在时仍可正常运行并显示未计价；文件损坏时明确报错，修复后再启动任务，不能将无法读取的预算当成没有预算。
 - 模型价格和两种币种的上限来自同一个文件快照。保存价格与备份设置导入共用 `pricing-writer` OS 锁，导入回滚期间其他写入会明确返回忙，请稍后重试；不会报告成功后再丢失保存。省略人民币上限的旧调用在锁内保留当前值。
 

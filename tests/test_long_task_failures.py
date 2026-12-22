@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom.agents.tasks import SubagentTasks
 from xuloom.core.run_result import PersistenceError
 from xuloom.models import ToolCall, model_response

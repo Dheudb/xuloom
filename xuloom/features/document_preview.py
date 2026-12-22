@@ -66,6 +66,11 @@ def open_pages(stream, suffix):
     return document
 
 
+def _page_count(stream, suffix):
+    with open_pages(stream, suffix) as document:
+        return document.page_count
+
+
 def sheets(text, suffix):
     from xuloom.features.office_preview import TEXT_LIMIT
     delimiter = "\t" if suffix == ".tsv" else ","
@@ -205,15 +210,18 @@ def inspect(cwd, requested, known, *, expected_version=None, section=0, offset=0
                 finally:
                     package.close()
             elif suffix in PAGES:
-                with open_pages(stream, suffix) as document:
-                    count = document.page_count
+                from xuloom.features.media_workers import pdf_worker
+                count = pdf_worker.submit(_page_count, stream, suffix).result()
                 result = {"kind": "page", "pages": count}
             elif suffix in IMAGES:
                 from PIL import Image
                 with Image.open(stream) as image:
                     count = getattr(image, "n_frames", 1)
                 result = {"kind": "page", "pages": count}
-        elif suffix in PAGES | IMAGES:
+        elif suffix in PAGES:
+            from xuloom.features.media_workers import pdf_worker
+            result = pdf_worker.submit(raster, stream, suffix, section, width).result()
+        elif suffix in IMAGES:
             result = raster(stream, suffix, section, width)
         elif suffix in OFFICE:
             from xuloom.features.office_preview import OfficeArchive, content

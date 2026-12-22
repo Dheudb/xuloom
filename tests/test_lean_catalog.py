@@ -5,7 +5,7 @@ import os
 import unittest
 
 try:
-    import test_agent_lifecycle as lifecycle
+    import tests.test_agent_lifecycle as lifecycle
 except ImportError:
     from tests import test_agent_lifecycle as lifecycle
 from xuloom.core.tool_catalog import compact_definition
@@ -51,7 +51,7 @@ class LeanCatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('exit_plan_mode', self.names())
         self.engine.set_mode('normal')
         try:
-            from test_tool_recovery import RecordTool
+            from tests.test_tool_recovery import RecordTool
         except ImportError:
             from tests.test_tool_recovery import RecordTool
         self.engine.available_tools['record_tool'] = RecordTool()

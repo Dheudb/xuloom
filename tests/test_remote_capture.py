@@ -14,7 +14,7 @@ if __package__:
     from . import test_remote_ssh as wire
     from .remote_capture_api import CaptureModel
 else:
-    import test_remote_ssh as wire
+    import tests.test_remote_ssh as wire
     from remote_capture_api import CaptureModel
 
 

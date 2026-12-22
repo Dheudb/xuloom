@@ -1,0 +1,193 @@
+{
+  "source": "863176deea9cba6ddbf57f064d8a6f7e2832d36b",
+  "dirty": true,
+  "treeSHA256": "6a9b7beedf28e01b24183836aacf9bb0deafaf73e0d5b46c111a7fc35238ab9d",
+  "validationSHA256": "af3c31dfcb8e9e5dda5e65efff84420f5b4cc7de50cf94880f4cc81dab3f797e",
+  "python": {
+    "pythonTests": 2376,
+    "skipped": 124,
+    "failures": 0
+  },
+  "platform": "Windows-11-10.0.22631-SP0",
+  "interpreter": "3.12.16",
+  "seconds": 710.78,
+  "skipped": [
+    "- 23 项 · set XULOOM_TEST_PI_PROGRAM for installed Pi / localhost contracts",
+    "- 14 项 · set XULOOM_TEST_DSH_PROGRAM for installed DSH / localhost checks",
+    "- 9 项 · set XULOOM_TEST_CODEX_PROGRAM for the installed CLI / loopback contract",
+    "- 9 项 · Installed Claude, system OpenSSH and development SSH fixture required",
+    "- 9 项 · Installed Codex, system OpenSSH and development SSH fixture required",
+    "- 9 项 · Installed DSH, system OpenSSH and development SSH fixture required",
+    "- 9 项 · Installed Pi, system OpenSSH and development SSH fixture required",
+    "- 8 项 · Set the owned installed CLI and optional MCP runtime",
+    "- 8 项 · needs Linux with a working bubblewrap",
+    "- 7 项 · set XULOOM_TEST_BROWSER_RUNTIME=1 with the optional browser extra and Chromium",
+    "- 6 项 · optional Chromium, dev-only Paramiko and OpenSSH are required",
+    "- 5 项 · set XULOOM_TEST_CLAUDE_PROGRAM for installed CLI / local API contracts",
+    "- 3 项 · set XULOOM_TEST_PI_PROGRAM for installed Pi",
+    "- 2 项 · Opt-in real macOS/Linux native credential service",
+    "- 1 项 · Symlink creation is unavailable on this host",
+    "- 1 项 · set XULOOM_TEST_CLAUDE_PROGRAM for installed Claude",
+    "- 1 项 · Symlink creation unavailable: [WinError 1314] 客户端没有所需的特权。: '[local path] -> '[local path]"
+  ],
+  "desktop": [
+    "activity",
+    "archives",
+    "collaboration",
+    "compaction-notice",
+    "composer",
+    "context",
+    "context-discovery",
+    "conversation-models",
+    "core",
+    "cost",
+    "create-project",
+    "empty-recovery",
+    "engine-reconnect",
+    "execution-diagnostics",
+    "extensions",
+    "files",
+    "followups",
+    "framework",
+    "goals",
+    "goals-limited",
+    "i18n",
+    "i18n-content",
+    "long-task",
+    "mcp",
+    "mcp-entry",
+    "media",
+    "mobile",
+    "models",
+    "moves",
+    "native-continuation",
+    "permissions",
+    "permissions-dsml",
+    "pipeline",
+    "process-layout",
+    "questions",
+    "queue-isolation",
+    "resume",
+    "sandbox-cleanup",
+    "scaling",
+    "scaling-loading",
+    "session-output-budget",
+    "session-ownership",
+    "sessions",
+    "shutdown",
+    "side-chat",
+    "skills",
+    "steering",
+    "streaming",
+    "subagent-completion",
+    "subagents",
+    "subagents-dsml",
+    "summary",
+    "tool-recovery",
+    "tool-sequence",
+    "turns",
+    "ultra-decision",
+    "workbench",
+    "workspace"
+  ],
+  "installed": [
+    {
+      "test": "core",
+      "edition": "XuloomCore-win32-x64",
+      "status": 0,
+      "seconds": 23.82
+    },
+    {
+      "test": "mobile",
+      "edition": "Xuloom-win32-x64",
+      "status": 0,
+      "seconds": 75.39
+    },
+    {
+      "test": "native-continuation",
+      "edition": "Xuloom-win32-x64",
+      "status": 0,
+      "seconds": 26.03
+    },
+    {
+      "test": "permissions",
+      "edition": "Xuloom-win32-x64",
+      "status": 0,
+      "seconds": 74.53
+    },
+    {
+      "test": "side-chat",
+      "edition": "Xuloom-win32-x64",
+      "status": 0,
+      "seconds": 83.07
+    },
+    {
+      "test": "steering",
+      "edition": "Xuloom-win32-x64",
+      "status": 0,
+      "seconds": 69.3
+    },
+    {
+      "test": "tool-recovery",
+      "edition": "Xuloom-win32-x64",
+      "status": 0,
+      "seconds": 50.8
+    },
+    {
+      "test": "tool-sequence",
+      "edition": "Xuloom-win32-x64",
+      "status": 0,
+      "seconds": 25.08
+    },
+    {
+      "test": "workbench",
+      "edition": "Xuloom-win32-x64",
+      "status": 0,
+      "seconds": 65.84
+    }
+  ],
+  "packages": {
+    "full": {
+      "python": "3.12.14",
+      "version": "0.3.1",
+      "mcp": true,
+      "stage": "pending-update-general-20261222-171618-532c62",
+      "build": "20261222-171618",
+      "exeSHA256": "2529b494f4123f152bce346051f7bd855ef95006424a561953cf17c49a3d1ba8",
+      "resourceCount": 577,
+      "treeSHA256": "6a9b7beedf28e01b24183836aacf9bb0deafaf73e0d5b46c111a7fc35238ab9d",
+      "manifestSHA256": "672fd46e777bcd85bd0db79745a57ef589eec3294efc08a742e118a7bab91cf4",
+      "backup": true
+    },
+    "core": {
+      "python": "3.12.14",
+      "version": "0.3.1",
+      "mcp": true,
+      "stage": "pending-update-general-20261222-171652-59666e",
+      "build": "20261222-171652",
+      "exeSHA256": "2529b494f4123f152bce346051f7bd855ef95006424a561953cf17c49a3d1ba8",
+      "resourceCount": 524,
+      "treeSHA256": "6a9b7beedf28e01b24183836aacf9bb0deafaf73e0d5b46c111a7fc35238ab9d",
+      "manifestSHA256": "a18ebc0ef61cbafd935b76a6790aa44246b2245a0f0fadcd2a61fba6f08ff162",
+      "backup": true
+    }
+  },
+  "wheel": {
+    "files": 308,
+    "version": "0.3.1",
+    "sha256": {
+      "xuloom-0.3.1.tar.gz": "d3f93a18a6018f3c24b702d876dd2103848a4e54bf977e9febefaa569ee8cad2",
+      "xuloom-0.3.1-py3-none-any.whl": "5d422811355733b71407ded676572b81100ca8c33118bdcc0feec082a5ae1cd4"
+    }
+  },
+  "bundle": {
+    "full": {
+      "run": 85,
+      "skipped": 0
+    },
+    "core": {
+      "run": 85,
+      "skipped": 0
+    }
+  }
+}

@@ -2,57 +2,138 @@
 import copy
 from xuloom.core.reasoning import configured_profile, normalize_profile
 from xuloom.core.session import SessionManager
-from xuloom.core.session_lock import SessionBusyError
+from xuloom.core.session_lock import SessionBusyError, SessionConflictError
 from xuloom.core.storage import artifact_directory
 from xuloom.core.tool_execution import restore_tool_activity, restore_tool_catalog
 from xuloom.memory.memory import MemoryCompactor
 from xuloom.utils.command_sessions import CommandSessions
 from xuloom.core.engine_state import EngineState
+from xuloom.observability.metrics import measure_persistence
 
 
-def _large_input(messages):
-    if not messages:
+def _session_fields(self: EngineState, clone) -> dict:
+    """Storage freezes the tree once. Other consumers retain the previous copy boundaries."""
+    return {
+        "native_continuation": clone(self.tool_context.get("native_continuation")),
+        "external_agent": clone(self.tool_context.get("external_agent")),
+        "execution_mode": self.execution_sandbox.mode,
+        "collaboration_mode": self.collaboration_mode,
+        "collaboration_run": clone(self.tool_context.get("collaboration_run")),
+        "goal": self.goal,
+        "scheduled_deliveries": self.scheduled_deliveries,
+        "user_inbox": clone(self.user_inbox),
+        "applied_user_inputs": dict(self.applied_user_inputs),
+        "native_context": clone(self.native_context),
+        "last_compaction": clone(self.last_compaction),
+        "context_calibration": clone(self.context_calibration),
+        "auxiliary_usage": clone(self.auxiliary_usage),
+        "file_changes": self.tool_context.get("file_changes", []),
+        "tool_feedback": self.tool_context.get("tool_feedback", {}),
+        "tool_activity": {"in_progress": self.in_progress_tools, "recent": self.recent_tool_activity,
+                          "compaction_tracked": True},
+        "activated_tools": sorted(self.activated_tools),
+        "workspace_moves": self.tool_context.get("workspace_moves", []),
+        "todos": self.todo_manager.export(),
+        "plan": self.plan_manager.export(),
+        "sandbox": self.sandbox_manager.export_state(),
+        "browser": self.browser_manager.export_state(),
+        "shell_tasks": self.shell_task_manager.export_state(owner=self.agent_id if self.agent_depth else None),
+        "permissions": self.permission_manager.export_state(),
+        "memory_files": self.memory_file_manager.export_state(),
+        "file_state_cache": self.file_state_cache.export_state(),
+        "artifacts": self.artifact_tracker.export_state(),
+        "incremental_write_queue": self.incremental_write_queue.export_state(),
+        "auto_commit": self.auto_commit_manager.export_state(),
+        "content_replacements": self.content_replacement_manager.export_state(),
+        "structured_output": self.structured_output_manager.export_state(),
+        "security_classifier": self.security_classifier.export_state(),
+        "vcr": self.vcr_manager.export_state(),
+        "thinking": {
+            "default": self.default_thinking_config,
+            "mode_overrides": self.mode_thinking_overrides,
+            "reasoning_effort": self.reasoning_effort,
+            "profile": clone(self.reasoning_profile),
+            "explicit": self._thinking_config_explicit,
+        },
+        "subagents": self.subagent_registry,
+        "pipelines": clone(self.tool_context.get("pipelines", {})),
+        "delegation": self.tool_context.get("delegation", {}),
+        "turn_traces": self.turn_traces,
+        **({"side_chat": clone(self.tool_context["side_chat"])} if self.tool_context.get("side_chat") else {}),
+        "model_selection": getattr(self, "model_selection", None),
+        "team": self.team_manager.export_state(),
+        "ultraplan": self.ultraplan_manager.export_state(),
+        "coordinator_mode": self.coordinator_mode,
+        "loop_transitions": self.loop_transition_history,
+        "token_usage_history": self.token_usage_history,
+        "post_sampling_history": self.post_sampling_history,
+        "session_token_usage": self.session_token_usage,
+        "session_cost": getattr(self, "session_cost", {"usd": 0.0, "unpriced_requests": 0}),
+        "task_cost": ({"usd": self.cost_meter.task_usd, "amounts": dict(self.cost_meter.task_amounts),
+                       "unpriced_requests": self.cost_meter.task_unpriced}
+                      if getattr(self, "cost_meter", None) is not None else None),
+        "message_statistics": self._build_message_statistics(),
+        "session_memory": self.session_memory_manager.export_state(),
+        "memory_extractor": self.memory_extractor.export_state(),
+        "hooks": {
+            "session_started": getattr(self, "session_started", False),
+        },
+        "agent": {
+            "agent_id": self.agent_id,
+            "parent_agent_id": self.parent_agent_id,
+            "agent_depth": self.agent_depth,
+            "agent_role": self.agent_role,
+        },
+        "last_run_result": getattr(self, "last_run_result", None),
+        "workflow_completion": self.tool_context["workflow_completion"].export_state(),
+        "model_runtime": {
+            "provider": self.model_provider,
+            "primary_model": self.primary_model,
+            "fallback_model": self.fallback_model,
+            "api_base_url": self.api_base_url,
+            "local_tokenizer_path": self.local_tokenizer_path,
+        },
+    }
+
+
+def _target(self: EngineState):
+    child = (self.agent_id or self.session_id) if self.agent_depth else None
+    owner = (self.tool_context.get("delegation", {}).get("owner_session_id") or child) if child else self.session_id
+    return self.session_id, owner, child
+
+
+def _save_synchronously(self: EngineState):
+    closing = getattr(self, "_close_task", None)
+    if closing is not None and closing.done():
+        self.last_persist_ok = False
+        self.last_persist_error = "Engine is closed; create a new engine before saving."
         return False
-    content = messages[-1].get("content", "")
-    if isinstance(content, str):
-        return len(content) >= 256 * 1024
-    return isinstance(content, list) and any(
-        isinstance(block, dict) and isinstance(block.get("text"), str) and len(block["text"]) >= 256 * 1024
-        for block in content)
+    if self.agent_depth > 0:
+        ok = self.session_manager.save_subagent_transcript(
+            self.agent_id or self.session_id,
+            {"messages": self.messages, "metadata": self._build_session_metadata(),
+             "session_id": self.tool_context.get("delegation", {}).get("owner_session_id")},
+        )
+        self.last_persist_ok = ok
+        return ok
+
+    ok = self.session_manager.save_session_state(
+        self.session_id,
+        self.messages,
+        metadata=self._build_session_metadata(),
+    )
+    return self._note_save_result(ok)
 
 
 class SessionPersistenceMixin(EngineState):
     """Session loading, metadata, persistence and parent/child state transfer."""
 
     def _sync_message_context(self):
-        self.tool_context["messages"] = self.messages
-        self.tool_context["subagent_registry"] = self.subagent_registry
-        self.tool_context["in_progress_tools"] = self.in_progress_tools
-        self.tool_context["recent_tool_activity"] = self.recent_tool_activity
-        self.tool_context["loop_transition_history"] = self.loop_transition_history
-        self.tool_context["post_sampling_history"] = self.post_sampling_history
-        self.tool_context["permission_state"] = self.permission_manager.export_state()
-        self.tool_context["thinking_config"] = self.default_thinking_config
-        self.tool_context["mode_thinking_overrides"] = self.mode_thinking_overrides
-        self.tool_context["memory_files"] = self.memory_file_manager.export_state()
-        self.tool_context["structured_output_state"] = self.structured_output_manager.export_state()
-        self.tool_context["security_classifier_state"] = self.security_classifier.export_state()
-        self.tool_context["session_id"] = self.session_id
-        self.tool_context["model_provider"] = self.model_provider
-        self.tool_context["primary_model"] = self.primary_model
-        self.tool_context["fallback_model"] = self.fallback_model
-        self.tool_context["api_base_url"] = self.api_base_url
-        self.tool_context["local_tokenizer_path"] = self.local_tokenizer_path
+        """Refresh the legacy read index. ToolContext projects other state on demand."""
         self.tool_context["read_file_state"] = {
-            path: True for path, entry in self.file_state_cache.export_state().get("entries", {}).items()
+            path: True for path, entry in self.file_state_cache.entries.items()
             if entry.get("has_been_read")
         }
-        self.tool_context["file_state_cache_state"] = self.file_state_cache.export_state()
-        self.tool_context["artifact_tracker_state"] = self.artifact_tracker.export_state()
-        self.tool_context["incremental_write_queue_state"] = self.incremental_write_queue.export_state()
-        self.tool_context["auto_commit_state"] = self.auto_commit_manager.export_state()
-        self.tool_context["content_replacement_state"] = self.content_replacement_manager.export_state()
-        self.tool_context["vcr_state"] = self.vcr_manager.export_state()
 
     def inherit_state_from_parent(
         self,
@@ -81,7 +162,7 @@ class SessionPersistenceMixin(EngineState):
         if not agent_id:
             return
 
-        previous = copy.deepcopy(self.subagent_registry)
+        previous = self.subagent_registry.copy()
         replaced = False
         for index, item in enumerate(self.subagent_registry):
             if item.get("agent_id") == agent_id:
@@ -159,8 +240,7 @@ class SessionPersistenceMixin(EngineState):
             from xuloom.agents.tasks import SubagentTasks
             workers = self.tool_context["subagent_tasks"]
             self.tool_context["subagent_tasks"] = SubagentTasks(workers.limit, workers.queue_limit)
-            if self.agent_depth == 0:
-                self.session_manager.release_writer(previous_sid)
+            self._owned_session_manager.release_writer(previous_sid)
         return True
 
     def _restore_session(self, sid: str, state: dict) -> bool:
@@ -328,8 +408,6 @@ class SessionPersistenceMixin(EngineState):
                 "cache_creation_input_tokens": 0,
                 "cache_read_input_tokens": 0,
             })
-            self.tool_context["token_usage_history"] = self.token_usage_history
-            self.tool_context["session_token_usage"] = self.session_token_usage
             saved_cost = metadata.get("session_cost")
             self.session_cost = dict(saved_cost) if isinstance(saved_cost, dict) else {"usd": 0.0, "unpriced_requests": 0}
             # The current task's spend, so resuming it after a restart keeps counting against the cap.
@@ -357,103 +435,28 @@ class SessionPersistenceMixin(EngineState):
         return False
 
     def _build_session_metadata(self) -> dict:
-        return {
-            "native_continuation": copy.deepcopy(self.tool_context.get("native_continuation")),
-            "external_agent": copy.deepcopy(self.tool_context.get("external_agent")),
-            "execution_mode": self.execution_sandbox.mode,
-            "collaboration_mode": self.collaboration_mode,
-            "collaboration_run": copy.deepcopy(self.tool_context.get("collaboration_run")),
-            "goal": self.goal,
-            "scheduled_deliveries": self.scheduled_deliveries,
-            "user_inbox": copy.deepcopy(self.user_inbox),
-            "applied_user_inputs": dict(self.applied_user_inputs),
-            "native_context": copy.deepcopy(self.native_context),
-            "last_compaction": copy.deepcopy(self.last_compaction),
-            "context_calibration": copy.deepcopy(self.context_calibration),
-            "auxiliary_usage": copy.deepcopy(self.auxiliary_usage),
-            "file_changes": self.tool_context.get("file_changes", []),
-            "tool_feedback": self.tool_context.get("tool_feedback", {}),
-            "tool_activity": {"in_progress": self.in_progress_tools, "recent": self.recent_tool_activity,
-                              "compaction_tracked": True},
-            "activated_tools": sorted(self.activated_tools),
-            "workspace_moves": self.tool_context.get("workspace_moves", []),
-            "todos": self.todo_manager.export(),
-            "plan": self.plan_manager.export(),
-            "sandbox": self.sandbox_manager.export_state(),
-            "browser": self.browser_manager.export_state(),
-            "shell_tasks": self.shell_task_manager.export_state(owner=self.agent_id if self.agent_depth else None),
-            "permissions": self.permission_manager.export_state(),
-            "memory_files": self.memory_file_manager.export_state(),
-            "file_state_cache": self.file_state_cache.export_state(),
-            "artifacts": self.artifact_tracker.export_state(),
-            "incremental_write_queue": self.incremental_write_queue.export_state(),
-            "auto_commit": self.auto_commit_manager.export_state(),
-            "content_replacements": self.content_replacement_manager.export_state(),
-            "structured_output": self.structured_output_manager.export_state(),
-            "security_classifier": self.security_classifier.export_state(),
-            "vcr": self.vcr_manager.export_state(),
-            "thinking": {
-                "default": self.default_thinking_config,
-                "mode_overrides": self.mode_thinking_overrides,
-                "reasoning_effort": self.reasoning_effort,
-                "profile": copy.deepcopy(self.reasoning_profile),
-                "explicit": self._thinking_config_explicit,
-            },
-            "subagents": self.subagent_registry,
-            "pipelines": copy.deepcopy(self.tool_context.get("pipelines", {})),
-            "delegation": self.tool_context.get("delegation", {}),
-            "turn_traces": self.turn_traces,
-            **({"side_chat": copy.deepcopy(self.tool_context["side_chat"])} if self.tool_context.get("side_chat") else {}),
-            "model_selection": getattr(self, "model_selection", None),
-            "team": self.team_manager.export_state(),
-            "ultraplan": self.ultraplan_manager.export_state(),
-            "coordinator_mode": self.coordinator_mode,
-            "loop_transitions": self.loop_transition_history,
-            "token_usage_history": self.token_usage_history,
-            "post_sampling_history": self.post_sampling_history,
-            "session_token_usage": self.session_token_usage,
-            "session_cost": getattr(self, "session_cost", {"usd": 0.0, "unpriced_requests": 0}),
-            "task_cost": ({"usd": self.cost_meter.task_usd, "amounts": dict(self.cost_meter.task_amounts),
-                           "unpriced_requests": self.cost_meter.task_unpriced}
-                          if getattr(self, "cost_meter", None) is not None else None),
-            "message_statistics": self._build_message_statistics(),
-            "session_memory": self.session_memory_manager.export_state(),
-            "memory_extractor": self.memory_extractor.export_state(),
-            "hooks": {
-                "session_started": getattr(self, "session_started", False),
-            },
-            "agent": {
-                "agent_id": self.agent_id,
-                "parent_agent_id": self.parent_agent_id,
-                "agent_depth": self.agent_depth,
-                "agent_role": self.agent_role,
-            },
-            "last_run_result": getattr(self, "last_run_result", None),
-            "workflow_completion": self.tool_context["workflow_completion"].export_state(),
-            "model_runtime": {
-                "provider": self.model_provider,
-                "primary_model": self.primary_model,
-                "fallback_model": self.fallback_model,
-                "api_base_url": self.api_base_url,
-                "local_tokenizer_path": self.local_tokenizer_path,
-            },
-        }
+        return _session_fields(self, copy.deepcopy)
 
     async def _persist_checkpoint(self):
-        """Offload large snapshots at turn boundaries. Custom stores keep their sync contract."""
+        """Await all owned publications. Custom stores retain their synchronous contract."""
         manager = self.session_manager
-        if (self.agent_depth or not manager.owns_writer(self.session_id)
-                or getattr(self.persist_session_state, "__func__", None) is not SessionPersistenceMixin.persist_session_state
-                or getattr(manager.save_session_state, "__func__", None) is not SessionManager.save_session_state
-                or (len(self.messages) < 128 and not manager.large_session(self.session_id)
-                    and not _large_input(self.messages))):
-            return self.persist_session_state()
+        sid, owner, child = _target(self)
         closing = getattr(self, "_close_task", None)
-        if closing is not None and closing.done():
+        if (not manager.owns_writer(owner) or (closing is not None and closing.done())
+                or getattr(self.persist_session_state, "__func__", None) is not SessionPersistenceMixin.persist_session_state
+                or getattr(manager._save, "__func__", None) is not SessionManager._save
+                or getattr(manager.save_session_state, "__func__", None) is not SessionManager.save_session_state
+                or (child and getattr(manager.save_subagent_transcript, "__func__", None) is not SessionManager.save_subagent_transcript)):
             return self.persist_session_state()
-        async with manager.checkpoint_lock:
-            ok = await manager.save_owned_checkpoint(self.session_id, self.messages, self._build_session_metadata())
-            return self._note_save_result(ok)
+        with measure_persistence(self) as record:
+            async with manager.checkpoint_lock:
+                if (manager is not self.session_manager or (sid, owner, child) != _target(self)
+                        or not manager.owns_writer(owner)):
+                    raise SessionConflictError("Checkpoint owner changed while waiting for storage")
+                metadata = _session_fields(self, lambda value: value)
+                ok = await manager.save_owned_checkpoint(owner, self.messages, metadata, child=child)
+                record.failed = not ok
+                return self._note_save_result(ok)
 
     async def _confirm_checkpoint(self):
         from xuloom.core.run_result import PersistenceError
@@ -465,26 +468,10 @@ class SessionPersistenceMixin(EngineState):
             raise PersistenceError("Could not save the current task. Check storage and inspect existing results before resuming.")
 
     def persist_session_state(self):
-        closing = getattr(self, "_close_task", None)
-        if closing is not None and closing.done():
-            self.last_persist_ok = False
-            self.last_persist_error = "Engine is closed; create a new engine before saving."
-            return False
-        if self.agent_depth > 0:
-            ok = self.session_manager.save_subagent_transcript(
-                self.agent_id or self.session_id,
-                {"messages": self.messages, "metadata": self._build_session_metadata(),
-                 "session_id": self.tool_context.get("delegation", {}).get("owner_session_id")},
-            )
-            self.last_persist_ok = ok
+        with measure_persistence(self) as record:
+            ok = _save_synchronously(self)
+            record.failed = not ok
             return ok
-
-        ok = self.session_manager.save_session_state(
-            self.session_id,
-            self.messages,
-            metadata=self._build_session_metadata(),
-        )
-        return self._note_save_result(ok)
 
     def _note_save_result(self, ok):
         self.last_persist_ok = ok

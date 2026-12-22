@@ -2,6 +2,7 @@ import uuid
 from typing import List, Optional
 from pydantic import BaseModel, Field, field_validator
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.tools.result import ToolErrorText
 
 
 class TodoItemInput(BaseModel):
@@ -116,7 +117,7 @@ When in doubt, use this tool. Being proactive with task management demonstrates 
     async def execute(self, merge: bool = True, todos: Optional[List[dict]] = None) -> str:
         todo_manager = self.context.get("todo_manager")
         if not todo_manager:
-            return "Error: Structured Todo Manager is unavailable."
+            return ToolErrorText("Error: Structured Todo Manager is unavailable.", error_code="dependency_unavailable", execution_status="not_executed")
 
         normalized = []
         for item in todos or []:

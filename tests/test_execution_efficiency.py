@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from pydantic import BaseModel
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom.features.content_replacement import ContentReplacementManager
 from xuloom.models import ToolCall, model_response
 from xuloom.tools.base import BaseAgenticTool
@@ -143,6 +143,24 @@ class EfficiencyTests(AdapterFixture):
                     'import time;time.sleep(30)'], **options), 2))
                 self.assertEqual(receipt['status'], 'running')
                 await engine.tool_context['command_sessions'].cancel(receipt['id'], engine.agent_id)
+
+    async def test_unconfirmed_reply_does_not_start_auxiliary_model_work(self):
+        self.adapter.script = [model_response(text="candidate")]
+        async with self.engine() as engine:
+            save = engine._persist_checkpoint
+
+            async def fail_final():
+                if (getattr(engine, "last_run_result", None) or {}).get("reason") == "completed":
+                    return False
+                return await save()
+
+            with patch.object(engine, "_persist_checkpoint", fail_final), \
+                    patch.object(engine.session_memory_manager, "maybe_extract") as summary, \
+                    patch.object(engine.memory_extractor, "maybe_extract") as memory:
+                result = await engine.run("write a reply", sys_print_callback=lambda _: None)
+                self.assertEqual(result.reason, "persistence_error")
+                summary.assert_not_called()
+                memory.assert_not_called()
 
     async def test_wire_history_budget_saves_input_and_keeps_raw_history_and_restart(self):
         evidence = EvidenceTool()

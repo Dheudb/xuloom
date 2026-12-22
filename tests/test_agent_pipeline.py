@@ -14,7 +14,7 @@ from xuloom.core.engine import QueryEngine
 from xuloom.core.messages import create_user_message, create_assistant_message
 from xuloom.core.run_result import RunResult
 try:
-    import test_agent_lifecycle as lifecycle
+    import tests.test_agent_lifecycle as lifecycle
 except ImportError:
     from tests import test_agent_lifecycle as lifecycle
 
@@ -153,9 +153,14 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(calls), 4)
 
     async def test_cancel_releases_owned_work_and_restart_does_not_replay_interrupted_steps(self):
-        started = asyncio.Event()
+        started, identities = asyncio.Event(), set()
         async def run(child, user_input, sys_print_callback):
-            started.set(); await asyncio.Event().wait()
+            # The authorization journal is asynchronous. Wait for both branches
+            # to start so a retry cannot legitimately admit an untouched branch.
+            identities.add(child.agent_id)
+            if len(identities) == 2:
+                started.set()
+            await asyncio.Event().wait()
         self.engine.permission_manager.approval_policy.set_mode("full")
         with patch.object(QueryEngine, "run", run):
             work = asyncio.create_task(self.engine.agents("pipeline", run_id="cancel", **self.spec()))

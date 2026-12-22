@@ -7,6 +7,7 @@ from collections import deque
 from pydantic import BaseModel, Field, field_validator
 from pydantic.json_schema import SkipJsonSchema
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.tools.result import ToolErrorText
 from xuloom.context.tool_results import build_tool_result
 from xuloom.context.file_state_cache import TEXT_ENCODINGS
 
@@ -81,16 +82,20 @@ Text defaults to 2000 lines; negative offsets count from the end. Follow the nex
 PDF pages selects pages (2, 2-5, 2-); text offset/limit counts lines within that selection. Keep pages unchanged when following its cursor. pdf_mode=image renders at most 10 selected pages for figures/scans and requires image input. Extracted text is not proof that figures were read. Missing text and truncation are explicit.
 Images are delivered visually. Notebook JSON is read as text; discover notebook tools for cell operations."""
 
-    async def _scan_page(self, scan, *args):
+    async def _scan_page(self, scan, *args, media=None):
         # Threads only scan authorized input. Cache updates, observations and
         # delivery stay on the engine loop, including when a read is cancelled.
         if self.context.get("confined_sync_worker"):
             return scan(*args)
         from xuloom.tools.function import _run_sync
         import threading
+        executor = None
+        if media:
+            from xuloom.features.media_workers import image_workers, pdf_worker
+            executor = pdf_worker if media == "pdf" else image_workers
         stopped = threading.Event()
         try:
-            return await _run_sync(self.context, lambda: scan(*args, stopped=stopped), {})
+            return await _run_sync(self.context, lambda: scan(*args, stopped=stopped), {}, executor=executor)
         finally:
             stopped.set()
 
@@ -113,7 +118,12 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
         return (self.context.get("model_provider") == "anthropic" and base.scheme == "https"
                 and base.netloc.lower() == "api.anthropic.com" and "document" in (self._inputs() or []))
 
-    def _pdf(self, path, pages, offset, limit, mode):
+    def _pdf(self, path, pages, offset, limit, mode, native=False, image_inputs=None, *, stopped=None):
+        def check_cancelled():
+            if stopped is not None and stopped.is_set():
+                raise InterruptedError("PDF read cancelled")
+
+        check_cancelled()
         try:
             import pymupdf
         except ImportError:
@@ -138,17 +148,18 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
                 if offset is not None or limit is not None:
                     raise ValueError("Image delivery uses pages, not text offset/limit")
                 from xuloom.core.model_inputs import validate_media
-                validate_media([{"type":"image"}], self._inputs())
+                validate_media([{"type":"image"}], image_inputs)
                 if end-start+1 > 10: raise ValueError("Render at most 10 pages per image request")
                 result = [{"type":"text", "text":heading + "Rendered pages; no OCR or scientific verification performed."}]
                 for number in range(start-1,end):
+                    check_cancelled()
                     page = doc[number]
                     scale = min(2, 1500 / max(page.rect.width, page.rect.height))
                     png = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("png")
                     result.extend([{"type":"text", "text":f"Page {number+1}"},
                         {"type":"image", "source":{"type":"base64", "media_type":"image/png", "data":base64.b64encode(png).decode()}}])
                 return result
-            if mode == "auto" and offset is None and limit is None and self._is_native_anthropic():
+            if mode == "auto" and native:
                 with pymupdf.open() as selected:
                     selected.insert_pdf(doc, from_page=start-1, to_page=end-1)
                     data = base64.b64encode(selected.tobytes()).decode()
@@ -159,6 +170,7 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
 
             def lines():
                 for number in range(start-1,end):
+                    check_cancelled()
                     yield f"--- Page {number+1} ---"
                     text = doc[number].get_text("text")
                     yield from (text.splitlines() if text.strip() else [
@@ -198,10 +210,10 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
         session_id = self.context.get("session_id")
 
         if not os.path.exists(abs_path):
-            return f"Error: File at '{abs_path}' does not exist."
+            return ToolErrorText(f"Error: File at '{abs_path}' does not exist.", error_code="file_not_found")
 
         if not os.path.isfile(abs_path):
-            return f"Error: '{abs_path}' is a directory, not a file."
+            return ToolErrorText(f"Error: '{abs_path}' is a directory, not a file.", error_code="invalid_arguments", execution_status="not_executed")
 
         ext = os.path.splitext(abs_path)[1].lower()
 
@@ -214,9 +226,10 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
                 inputs = self.context["model_input_modalities"] if "model_input_modalities" in self.context else contract(model) if callable(contract) else configured_inputs(self.context.get("model_provider", ""), model, self.context.get("api_base_url", ""))
                 validate_media([{"type": "image"}], inputs)
             except UnsupportedInput as error:
-                return "Error: " + str(error)
+                return ToolErrorText("Error: " + str(error), error_code="unsupported_input")
             try:
-                (width, height), size, b64_data, media_type, snapshot = await self._scan_page(_decode_image, abs_path, ext, cache)
+                (width, height), size, b64_data, media_type, snapshot = await self._scan_page(
+                    _decode_image, abs_path, ext, cache, media="image")
                 if cache is not None:
                     cache.record_read(abs_path, kind="image", chars=size, _snapshot=snapshot)
                 self.context.setdefault("read_file_state", {})[abs_path] = True
@@ -237,14 +250,19 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
                     {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": b64_data}}
                 ]
             except Exception as e:
-                return f"Error: Cannot open image. {str(e)}"
+                return ToolErrorText(f"Error: Cannot open image. {str(e)}")
 
         # PDF output is always re-delivered: text extraction and page images are
         # different evidence, and an earlier delivery may have been compacted.
         if ext == '.pdf':
             try:
                 if char_offset is not None: raise ValueError("Use pages for PDF input")
-                result = self._pdf(abs_path, pages, offset, limit, pdf_mode)
+                # Resolve model capabilities on the engine loop. The worker
+                # only reads the authorized file and returns detached bytes/text.
+                native = pdf_mode == "auto" and offset is None and limit is None and self._is_native_anthropic()
+                image_inputs = self._inputs() if pdf_mode == "image" else None
+                result = await self._scan_page(self._pdf, abs_path, pages, offset, limit, pdf_mode,
+                                               native, image_inputs, media="pdf")
                 if tracker is not None:
                     # This records delivery, not a claim of full-document reading.
                     heading = result[0]["text"] if isinstance(result, list) else result.split("\n", 2)[0:2]
@@ -279,7 +297,7 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
                     "chars_returned": len(text), "next_char_offset": char_offset + len(text) if more else None,
                     "truncated": more, "eof": not more, "encoding": encoding})
             if offset == 0 or limit is not None and limit < 1:
-                return "Error: offset is 1-based (or negative from end); limit must be positive."
+                return ToolErrorText("Error: offset is 1-based (or negative from end); limit must be positive.", error_code="invalid_arguments", execution_status="not_executed")
             maximum = limit if limit is not None else 2000
             start_line = offset if offset is not None else 1
             from xuloom.context.file_state_cache import FileStateCache
@@ -315,4 +333,4 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
                 metadata={"path": abs_path, "code": "text_decode_error", "encoding": encoding,
                           "reason": error.reason, "supported_encodings": list(TEXT_ENCODINGS)})
         except Exception as e:
-            return f"Error reading file: {str(e)}"
+            return ToolErrorText(f"Error reading file: {str(e)}")

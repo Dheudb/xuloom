@@ -6,6 +6,7 @@ import time
 import uuid
 
 from xuloom.desktop.activity import timestamp, transcript_activity
+from xuloom.features.receipt_view import activity_status
 from xuloom.protocols.dsml import marker_position
 from xuloom.features.file_changes import describe_change, legacy_changes
 import os
@@ -149,6 +150,9 @@ class TurnRecorder:
             self.flush()
             identity = "main:" + str(event.get("tool_use_id") or event.get("id"))
             step = next((s for s in record["steps"] if s.get("tool", {}).get("id") == identity), None)
+            if step and kind == "tool_started" and "finishedAt" in step["tool"]:
+                step["tool"]["id"] = f"history:{len(record['steps'])}:{identity}"
+                step = None
             if step is None:
                 step = {"kind": "tool", "tool": {"id": identity, "name": event.get("tool_name", "tool"), "status": "queued"}}
                 record["steps"].append(step)
@@ -162,7 +166,7 @@ class TurnRecorder:
             elif kind == "tool_result":
                 if event.get("media"):
                     tool["media"] = copy.deepcopy(event["media"])
-                tool.update(status="cancelled" if event.get("status") == "cancelled" else "error" if event.get("is_error") else "completed",
+                tool.update(activity_status(event),
                             result=str(event.get("result", event.get("content", "")))[:16000],
                             finishedAt=event.get("timestamp") or int(time.time() * 1000))
         elif kind == "log":
@@ -284,7 +288,7 @@ def conversation_history(messages, traces=(), *, boundaries=False):
                 trace["pendingText"] = ""
             answer = trace.get("answer", "")
         elif assistants:
-            tools = {t["id"]: t for t in transcript_activity(group)}
+            tools = iter(transcript_activity(group))
             steps = []
             final = assistants[-1]
             has_calls = any(b.get("type") == "tool_use" for b in final.get("content", []) if isinstance(b, dict))
@@ -293,8 +297,8 @@ def conversation_history(messages, traces=(), *, boundaries=False):
                 if text.strip() and (m is not final or has_calls):
                     steps.append({"kind": "text", "text": text})
                 for block in m.get("content", []):
-                    if isinstance(block, dict) and block.get("type") == "tool_use":
-                        tool = tools.get("main:" + block.get("id", ""))
+                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id"):
+                        tool = next(tools, None)
                         if tool:
                             steps.append({"kind": "tool", "tool": tool})
             if has_calls:

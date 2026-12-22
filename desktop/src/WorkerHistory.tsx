@@ -3,10 +3,11 @@ import { createPortal } from "react-dom";
 import { Bot, Copy, Image as ImageIcon, RefreshCw, X } from "lucide-react";
 import Markdown from "./Markdown";
 import ToolIcon from "./ToolIcon";
-import { toolPresentation } from "./tool-presentation";
+import type { ToolOutcome } from "./types";
+import { outcomeLabel, toolPresentation } from "./tool-presentation";
 import { t, tServer, tx } from "./i18n";
 
-type Entry = { id: string; role: string; kind: string; text: string; name?: string; callId?: string;
+type Entry = ToolOutcome & { status?: string; id: string; role: string; kind: string; text: string; name?: string; callId?: string;
   error?: boolean; continued?: boolean; continues?: boolean; imageIndex?: number };
 type Page = { version: string; backend: string; entries: Entry[]; nextCursor: string | null; notice: string; live: boolean };
 type Invoke = (method: string, params?: Record<string, unknown>) => Promise<any>;
@@ -73,7 +74,7 @@ export default function WorkerHistory({ agentId, name, invoke, close, remoteUrl 
         {page && <p className="fine-print">{tServer(page.notice)}{page.live && t(" 此代理仍在运行，刷新可查看新记录。")}</p>}
         {entries.map(entry => <article className={"history-entry history-" + entry.kind} key={entry.id}>
           <div className="history-entry-label">{entry.kind === "tool_call" ? <ToolIcon kind={toolView(entry).kind} /> : entry.kind === "image" ? <ImageIcon size={14} /> : <Bot size={14} />}
-            <span>{entry.kind === "tool_call" ? entry.name : entry.kind === "tool_result" ? (entry.error ? t("工具返回 · 失败") : t("工具返回")) : entry.kind === "thinking" ? t("推理摘要") : entry.role === "user" ? t("任务／输入") : t("子代理")}</span>
+            <span>{entry.kind === "tool_call" ? entry.name : entry.kind === "tool_result" ? entry.status ? [t("工具返回"), outcomeLabel({ ...entry, status: entry.status })].join(" · ") : (entry.error ? t("工具返回 · 失败") : t("工具返回")) : entry.kind === "thinking" ? t("推理摘要") : entry.role === "user" ? t("任务／输入") : t("子代理")}</span>
             {!!entry.text && <button className="icon-button" aria-label={t("复制此条历史")} onClick={() => invoke("clipboard.writeText", { text: entry.text }).catch(reason => setError(String(reason)))}><Copy size={13} /></button>}</div>
           {["tool_call", "thinking"].includes(entry.kind)
             ? <details><summary>{entry.kind === "thinking" ? t("查看模型公开的推理") : t("查看完整内容")}{entry.callId && <code>{entry.callId}</code>}</summary><pre>{entry.text}</pre></details>

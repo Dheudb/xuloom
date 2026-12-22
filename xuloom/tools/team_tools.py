@@ -4,6 +4,7 @@ TeamCreateTool and TeamDeleteTool for multi-agent swarm coordination.
 
 from pydantic import BaseModel, Field
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.tools.result import ToolErrorText
 
 
 class TeamCreateInput(BaseModel):
@@ -32,7 +33,7 @@ class TeamCreateTool(BaseAgenticTool):
     async def execute(self, team_name: str, description: str = "") -> str:
         team_mgr = self.context.get("team_manager")
         if not team_mgr:
-            return "Error: Team manager not available."
+            return ToolErrorText("Error: Team manager not available.", error_code="dependency_unavailable", execution_status="not_executed")
 
         engine_agent_id = self.context.get("agent_id", "")
         engine_model = self.context.get("primary_model", "")
@@ -45,7 +46,7 @@ class TeamCreateTool(BaseAgenticTool):
         )
 
         if not result.get("ok"):
-            return f"Error: {result.get('error', 'Unknown error')}"
+            return ToolErrorText(f"Error: {result.get('error', 'Unknown error')}")
 
         return (
             f"Team \"{team_name}\" created successfully.\n"
@@ -71,11 +72,11 @@ class TeamDeleteTool(BaseAgenticTool):
     async def execute(self) -> str:
         team_mgr = self.context.get("team_manager")
         if not team_mgr:
-            return "Error: Team manager not available."
+            return ToolErrorText("Error: Team manager not available.", error_code="dependency_unavailable", execution_status="not_executed")
 
         result = team_mgr.delete_team()
 
         if not result.get("ok"):
-            return f"Error: {result.get('error', 'Unknown error')}"
+            return ToolErrorText(f"Error: {result.get('error', 'Unknown error')}")
 
         return result.get("message", "Team deleted.")

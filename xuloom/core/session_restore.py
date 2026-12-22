@@ -23,6 +23,7 @@ class RestoreSnapshot:
                     remember(child)
 
         remember(engine.__dict__)
+        remember(engine.tool_context.checkpoint_slots())
         # These managers' loaders mutate their own state. Keep live handles by
         # identity and restore containers in place so tool/plugin references survive.
         names = ('session_manager', 'execution_sandbox', 'permission_manager', 'todo_manager', 'plan_manager',

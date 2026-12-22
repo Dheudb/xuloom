@@ -110,7 +110,7 @@ class SessionManager:
                     raise SessionConflictError("Session changed since it was loaded. Reload before saving.")
                 base.verify()
                 return known
-            if self._sizes.get(path, 0) < journal.MIN_SNAPSHOT_BYTES:
+            if self._sizes.get(path, 0) < journal.MIN_ACTIVITY_BYTES:
                 raw = IOPath(path).read_bytes()
                 if known and hashlib.sha256(raw).hexdigest() == known[1]:
                     return known
@@ -165,12 +165,14 @@ class SessionManager:
             digest, size = self._write_json_atomic(path, payload)
         next_base = None
         if keep is not None:
-            if size >= journal.MIN_SNAPSHOT_BYTES:
+            if journal.needs_baseline(size, payload["metadata"]):
                 messages = payload["messages"]
-                flags = base.flags(messages, keep) if rotating else bytes(map(journal._numeric, messages))
-                next_base = journal.Baseline(path, payload["revision"], digest, size, messages, [], numeric=flags)
+                flags = (base.flags(messages, keep) if base and base.path == path
+                         else bytes(map(journal._numeric, messages)))
+                next_base = journal.Baseline(path, payload["revision"], digest, size, messages, [], numeric=flags,
+                                             recent=journal.recent_rows(payload["metadata"]))
             # A full primary is self-contained. A failed cleanup is harmless.
-            if self._sizes.get(path, 0) >= journal.MIN_SNAPSHOT_BYTES:
+            if rotating or self._sizes.get(path, 0) >= journal.MIN_ACTIVITY_BYTES:
                 with suppress(OSError):
                     journal.snapshot_path(path).unlink(missing_ok=True)
         return (payload["revision"], digest), size, next_base
@@ -200,14 +202,22 @@ class SessionManager:
     def large_session(self, session_id):
         return self._sizes.get(self._session_path(session_id), 0) >= 256 * 1024
 
-    async def save_owned_checkpoint(self, session_id, messages, metadata):
-        """Publish a detached main-session snapshot while retaining the existing writer."""
-        path = self._session_path(session_id)
+    async def save_owned_checkpoint(self, session_id, messages, metadata, *, child=None):
+        """Publish a detached checkpoint while retaining the existing writer."""
         if not self.owns_writer(session_id):
             raise SessionConflictError("Checkpoint requires the current session writer")
+        path = ""
         try:
             self.acquire_writer(session_id)
-            payload, keep = self._freeze(path, messages, metadata)
+            if child is None:
+                path = self._session_path(session_id)
+                payload, keep = self._freeze(path, messages, metadata)
+            else:
+                path = self.get_subagent_transcript_path(child)
+                child_payload, _ = self._subagent_payload(child, {
+                    "messages": messages, "metadata": metadata, "session_id": session_id,
+                })
+                payload, keep = self._make_json_safe(child_payload), None
             self._payload_revision(payload)
             job = _PUBLICATIONS.submit(self._publish, path, payload, keep)
         except Exception as error:
@@ -263,6 +273,10 @@ class SessionManager:
             }
 
         if isinstance(value, (list, tuple, set)):
+            if type(value) is not list:
+                from xuloom.core.receipt_store import ReceiptList
+                if type(value) is ReceiptList:
+                    return value._freeze_recent(self)
             return [self._make_json_safe(item) for item in value]
 
         if hasattr(value, "model_dump") and callable(value.model_dump):
@@ -328,8 +342,9 @@ class SessionManager:
         if isinstance(payload, list):
             payload = {"messages": payload}
         messages = payload.get("messages", [])
-        if base is None and size >= journal.MIN_SNAPSHOT_BYTES:
-            base = journal.Baseline(path, revision, digest, size, messages, [])
+        if base is None and journal.needs_baseline(size, payload.get("metadata")):
+            base = journal.Baseline(path, revision, digest, size, messages, [],
+                                    recent=journal.recent_rows(payload.get("metadata")))
         state = {"messages": messages, "metadata": payload.get("metadata", {}), "_valid": True}
         return _Snapshot(path, state, (revision, digest), base.size if base else size,
                          base.detached() if base else None)
@@ -355,18 +370,23 @@ class SessionManager:
     def load_session(self, session_id: str) -> list:
         return self.load_session_state(session_id).get("messages", [])
 
+    @staticmethod
+    def _subagent_payload(agent_id, payload):
+        owner = payload.get("session_id") or payload.get("metadata", {}).get("delegation", {}).get("owner_session_id") or agent_id
+        nested = payload.get("metadata", {}).get("agent", {}).get("agent_id")
+        if payload.get("agent_id", agent_id) != agent_id or nested not in (None, agent_id):
+            raise ValueError("Subagent checkpoint identity does not match its destination")
+        delegated_owner = payload.get("metadata", {}).get("delegation", {}).get("owner_session_id")
+        if delegated_owner is not None and owner != delegated_owner:
+            raise ValueError("Subagent checkpoint owner does not match its delegation")
+        payload = {**payload, "agent_id": agent_id, "session_id": owner}
+        return payload, owner
+
     def save_subagent_transcript(self, agent_id: str, payload: dict):
         path = ""
         try:
             path = self.get_subagent_transcript_path(agent_id)
-            owner = payload.get("session_id") or payload.get("metadata", {}).get("delegation", {}).get("owner_session_id") or agent_id
-            nested = payload.get("metadata", {}).get("agent", {}).get("agent_id")
-            if payload.get("agent_id", agent_id) != agent_id or nested not in (None, agent_id):
-                raise ValueError("Subagent checkpoint identity does not match its destination")
-            delegated_owner = payload.get("metadata", {}).get("delegation", {}).get("owner_session_id")
-            if delegated_owner is not None and owner != delegated_owner:
-                raise ValueError("Subagent checkpoint owner does not match its delegation")
-            payload = {**payload, "agent_id": agent_id, "session_id": owner}
+            payload, owner = self._subagent_payload(agent_id, payload)
             self._save(path, self._make_json_safe(payload), owner)
             self.last_save_ok = True
             self.last_save_error = ""

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import httpx
 from openai import AsyncOpenAI
 
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom.models import ToolCall, model_response
 from xuloom.models.adapter import to_openai_messages
 from xuloom.context.tool_history import validate_completion

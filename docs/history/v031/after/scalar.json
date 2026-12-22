@@ -1,0 +1,16 @@
+{
+  "version": "0.3.1",
+  "python": "3.12.16",
+  "platform": "Windows",
+  "mode": "quick",
+  "cpus": 20,
+  "script_sha256": "861c066e08989a939d46db87e76f35eaf4cc55193fce33fdd461b339f02517ce",
+  "section": "profile",
+  "complete": true,
+  "profile": {
+    "scalar-only": {
+      "calls": 25,
+      "digests": 25
+    }
+  }
+}

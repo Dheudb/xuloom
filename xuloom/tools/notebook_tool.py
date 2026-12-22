@@ -1,6 +1,7 @@
 import os
 from pydantic import BaseModel, Field
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.tools.result import ToolErrorText
 from xuloom.core.storage import history_root
 
 class NotebookToolInput(BaseModel):
@@ -45,10 +46,10 @@ class NotebookTool(BaseAgenticTool):
                 with open(path, "r", encoding="utf-8") as f:
                     return f.read()
             except Exception as e:
-                return f"Error reading notebook: {e}"
+                return ToolErrorText(f"Error reading notebook: {e}")
                 
         elif action == "write":
-            if not content: return "Error: Content block required for 'write' operation."
+            if not content: return ToolErrorText("Error: Content block required for 'write' operation.", error_code="invalid_arguments", execution_status="not_executed")
             try:
                 def _perform_write():
                     with open(path, "w", encoding="utf-8") as f:
@@ -59,10 +60,10 @@ class NotebookTool(BaseAgenticTool):
                     return await queue.run(path, "notebook_write", _perform_write)
                 return _perform_write()
             except Exception as e:
-                return f"Error writing notebook: {e}"
+                return ToolErrorText(f"Error writing notebook: {e}")
                 
         elif action == "append":
-            if not content: return "Error: Content block required for 'append' operation."
+            if not content: return ToolErrorText("Error: Content block required for 'append' operation.", error_code="invalid_arguments", execution_status="not_executed")
             try:
                 def _perform_append():
                     with open(path, "a", encoding="utf-8") as f:
@@ -73,6 +74,6 @@ class NotebookTool(BaseAgenticTool):
                     return await queue.run(path, "notebook_append", _perform_append)
                 return _perform_append()
             except Exception as e:
-                return f"Error appending notebook: {e}"
+                return ToolErrorText(f"Error appending notebook: {e}")
         
         return "Unknown action parameter. Supported: 'read', 'write', or 'append'."

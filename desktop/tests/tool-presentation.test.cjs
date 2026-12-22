@@ -1,5 +1,15 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+test("tool titles distinguish delivery problems, rejection and uncertainty", async () => {
+  const { toolPresentation: view } = await import("../src/tool-presentation.ts");
+  const command = { name: "command_tool", status: "completed", execution_status: "success" };
+  assert.equal(view({ ...command, delivery_status: "failed" }).title, "已运行命令 · 结果交付失败");
+  assert.equal(view({ ...command, delivery_status: "filtered" }).title, "已运行命令 · 输出已过滤");
+  assert.equal(view({ ...command, status: "error", execution_status: "not_executed" }).title, "运行命令 · 未执行");
+  assert.equal(view({ ...command, status: "uncertain", execution_status: "uncertain" }).title, "运行命令 · 结果不确定");
+  assert.equal(view({ ...command, status: "interrupted", execution_status: "interrupted" }).title, "运行命令 · 已中断");
+});
+
 test("tool transcript uses semantic labels without hiding failures", async () => {
   const { toolPresentation: view } = await import("../src/tool-presentation.ts");
   const tool = (name, input = {}, status = "completed", extra = {}) => view({ name, input, status, ...extra });

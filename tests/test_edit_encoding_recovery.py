@@ -1,7 +1,7 @@
 """Synthetic reproductions of edit ambiguity and Windows encoding recovery."""
 import sys
 
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom.models import ToolCall, model_response
 from xuloom.tools.file_edit_tool import FileEditTool
 

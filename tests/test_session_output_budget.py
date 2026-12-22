@@ -3,7 +3,7 @@ import json
 import unittest
 
 try:
-    import test_tool_recovery as recovery
+    import tests.test_tool_recovery as recovery
 except ImportError:
     from tests import test_tool_recovery as recovery
 from xuloom.core.engine_parts.loop import _CONTINUE

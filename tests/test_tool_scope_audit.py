@@ -1,5 +1,5 @@
 """Regression checks for v0.3 request, discovery, replay and session boundaries."""
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom import tool
 from xuloom.core.command_contract import shell_name
 from xuloom.core.messages import create_user_message

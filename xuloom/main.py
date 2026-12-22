@@ -555,6 +555,8 @@ def main():
                                      "interactive terminal, or use one of the commands below.",
                                      epilog=commands_epilog() if wants_help else None,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    from xuloom import __version__
+    parser.add_argument("--version", action="version", version="%(prog)s " + __version__)
     parser.add_argument("-c", "--continue", dest="continue_session", action="store_true",
                         help="Resume the most recent session")
     parser.add_argument("-r", "--resume", dest="resume_id", type=str, default=None,

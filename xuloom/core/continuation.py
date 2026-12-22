@@ -60,8 +60,8 @@ def binding(engine):
     return digest(values)
 
 
-def save(engine):
-    if not engine.persist_session_state():
+async def save(engine):
+    if not await engine._persist_checkpoint():
         raise PersistenceError("Could not save native continuation; no further action was authorized. " + engine.session_manager.last_save_error)
 
 
@@ -250,7 +250,7 @@ async def advance(engine, *, turn, event_callback, sys_print_callback):
     async def defer(reason):
         graph.update(status="deferred", reason=reason)
         await engine._record_loop_transition("continuation_deferred", turn=turn, event_callback=event_callback, graph_id=graph["id"], boundary_id=boundary, detail=reason)
-        save(engine)
+        await save(engine)
     while graph["status"] == "active":
         if engine.goal:
             from xuloom.features.goals import pending_control
@@ -280,7 +280,7 @@ async def advance(engine, *, turn, event_callback, sys_print_callback):
             ready.append(node)
         if not ready:
             graph.update(status="exhausted", reason="declared_actions_finished")
-            save(engine)
+            await save(engine)
             break
         # Multiple eligible non-read-only actions require a semantic choice.
         # Deterministic fan-out is allowed only for genuinely independent safe tools.
@@ -297,7 +297,7 @@ async def advance(engine, *, turn, event_callback, sys_print_callback):
         for node in ready:
             graph["states"][node.id] = "running"
         engine._sync_message_context()
-        save(engine)
+        await save(engine)
         async def run(node, block):
             internal = {**block, "_literal_input": True, "_continuation_guard": graph["id"]}
             receipt = await engine._execute_tool_wrapper(internal, sys_print_callback, turn=turn, event_callback=event_callback)
@@ -329,4 +329,4 @@ async def advance(engine, *, turn, event_callback, sys_print_callback):
             graph["certificates"].append(certificate)
             await engine._record_loop_transition("continuation_substitution", turn=turn, event_callback=event_callback, **certificate)
         engine._sync_message_context()
-        save(engine)
+        await save(engine)

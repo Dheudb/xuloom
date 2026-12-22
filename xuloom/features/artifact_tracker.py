@@ -112,7 +112,7 @@ class ArtifactTracker:
         author_email: str = "",
         tool_name: str = "",
         agent_role: str = "",
-        parent_agent_id: str = None,
+        parent_agent_id: Optional[str] = None,
         agent_depth: int = None,
         exit_code: Optional[int] = None,
         agent_id: str = None,

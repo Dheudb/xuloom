@@ -2,8 +2,8 @@
 import json
 from unittest.mock import AsyncMock
 
-from test_model_adapters import AdapterFixture
-from test_tool_recovery import RecordTool
+from tests.test_model_adapters import AdapterFixture
+from tests.test_tool_recovery import RecordTool
 from xuloom.models import ToolCall, model_response
 from xuloom.protocols.dsml import ToolProtocolError
 

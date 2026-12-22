@@ -13,7 +13,7 @@ from xuloom.core.messages import create_user_message, create_assistant_message
 from xuloom.core.run_result import PersistenceError
 from xuloom.memory.extract_memories import MemoryExtractor
 try:
-    import test_tool_recovery as recovery
+    import tests.test_tool_recovery as recovery
 except ImportError:
     from tests import test_tool_recovery as recovery
 

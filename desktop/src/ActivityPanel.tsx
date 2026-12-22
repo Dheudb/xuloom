@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { Activity, ChevronDown } from "lucide-react";
 import type { SessionView, ToolActivity } from "./types";
-import { toolPresentation } from "./tool-presentation";
+import { outcomeLabel, toolPresentation } from "./tool-presentation";
 import ToolIcon from "./ToolIcon";
 import ToolImages from "./ToolImages";
 import { t, tx } from "./i18n";
 
-export const statusText: Record<string, string> = { queued: t("准备中"), running: t("执行中"), waiting: t("等待批准"), completed: t("已完成"), error: t("失败"), crashed: t("异常"), cancelled: t("已取消"), interrupted: t("已中断") };
+export { statusText } from "./tool-presentation";
 export const names: Record<string, string> = { media_tool: t("媒体生成"), agent_tool: t("管理子代理"), subagent: t("子代理任务"), bash_tool: t("执行命令"), command_tool: t("命令会话"), file_read_tool: t("读取文件"), file_write_tool: t("写入文件"), file_edit_tool: t("编辑文件"), grep_tool: t("搜索内容"), glob_tool: t("查找文件"), tool_search_tool: t("查找工具"), web_search_tool: t("搜索网页"), web_fetch_tool: t("读取网页"), skill_tool: t("加载技能") };
 const pending = (tool: ToolActivity) => ["running", "queued", "waiting"].includes(tool.status);
 const clip = (value: string) => value.length > 16000 ? t("{value}\n…内容较长，展示前 16000 个字符。", { value: value.slice(0, 16000) }) : value;
@@ -18,11 +18,11 @@ export default function ActivityPanel({ session, initialQuery = "" }: { session:
   useEffect(() => { setQuery(initialQuery); setScope("all"); }, [initialQuery]);
   const tools = session.tools.filter((tool) =>
     (scope === "all" || (scope === "main" ? !tool.agentId : !!tool.agentId)) &&
-    JSON.stringify([tool.name, tool.input, tool.result, tool.agentRole, statusText[tool.status]]).toLowerCase().includes(query.toLowerCase()));
+    JSON.stringify([tool.name, tool.input, tool.result, tool.agentRole, tool.error_code, outcomeLabel(tool)]).toLowerCase().includes(query.toLowerCase()));
   return <>
     <div className="panel-title"><h3>{t("执行活动")} <span>{session.tools.length}</span></h3></div>
     <div className="activity-toolbar">
-      <div className="activity-counts"><span>{tx("{length} 进行中", { length: session.tools.filter(pending).length })}</span><span>{tx("{length} 已完成", { length: session.tools.filter((tool) => tool.status === "completed").length })}</span><span>{tx("{length} 异常", { length: session.tools.filter((tool) => ["error", "crashed"].includes(tool.status)).length })}</span></div>
+      <div className="activity-counts"><span>{tx("{length} 进行中", { length: session.tools.filter(pending).length })}</span><span>{tx("{length} 已完成", { length: session.tools.filter((tool) => tool.status === "completed").length })}</span><span>{tx("{length} 异常", { length: session.tools.filter((tool) => ["error", "crashed", "uncertain"].includes(tool.status) || tool.delivery_status === "failed").length })}</span></div>
       <div className="activity-filters"><input aria-label={t("搜索执行活动")} placeholder={t("搜索操作、文件或输出")} value={query} onChange={(event) => setQuery(event.target.value)} />
         <select aria-label={t("活动代理范围")} value={scope} onChange={(event) => setScope(event.target.value)}><option value="all">{t("全部代理")}</option><option value="main">{t("主代理")}</option><option value="children">{t("子代理")}</option></select></div>
     </div>
@@ -41,7 +41,7 @@ export default function ActivityPanel({ session, initialQuery = "" }: { session:
           <summary>
             <ToolIcon kind={view.kind} /><span className={"status-dot " + tool.status} />
             <span className="activity-heading"><strong>{title}</strong><span className="activity-origin" title={origin}>{origin}</span></span>
-            <span className="activity-status">{statusText[tool.status] || tool.status}</span><ChevronDown size={13} />
+            <span className="activity-status">{outcomeLabel(tool)}</span><ChevronDown size={13} />
             {brief && <span className="activity-brief">{String(brief)}</span>}
             <span className="activity-meta"><code>{tool.name}</code>{tool.startedAt && <time>{new Date(tool.startedAt).toLocaleTimeString("zh-CN", { hour12: false })}</time>}{elapsed !== null && <span>{tx("{elapsed} 秒", { elapsed: elapsed.toFixed(1) })}</span>}</span>
             {tool.result && <span className="activity-preview">{resultPreview(tool.result)}</span>}
@@ -49,7 +49,7 @@ export default function ActivityPanel({ session, initialQuery = "" }: { session:
           <div className="activity-detail">
             <ToolImages media={tool.media} sessionId={session.id} />
             <h4>{t("调用参数")}</h4><pre>{clip(JSON.stringify(input, null, 2))}</pre>
-            <h4>{t("执行结果")}</h4><pre>{clip(tool.result || (tool.status === "waiting" ? t("等待你批准后执行。") : pending(tool) ? t("尚未返回结果。") : t("未返回输出。")))}</pre>
+            <h4>{t("执行结果")}</h4>{tool.error_code && <code>{tool.error_code}</code>}<pre>{clip(tool.result || (tool.status === "waiting" ? t("等待你批准后执行。") : pending(tool) ? t("尚未返回结果。") : t("未返回输出。")))}</pre>
           </div>
         </details>;
       })}

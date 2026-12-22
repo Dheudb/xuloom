@@ -77,6 +77,17 @@ files = [
     "xuloom/desktop/bridge_protocol_rpc.py",
     "xuloom/desktop/bridge_workspace_rpc.py",
     "xuloom/core/engine.py",
+    "xuloom/core/runtime_state.py",
+    "xuloom/core/receipt_store.py",
+    "xuloom/core/runtime_policy.py",
+    "xuloom/core/tool_publication.py",
+    "xuloom/core/tool_execution.py",
+    "xuloom/tools/result.py",
+    "xuloom/context/tool_results.py",
+    "xuloom/context/tool_media.py",
+    "xuloom/agents/progress.py",
+    "xuloom/core/session.py",
+    "xuloom/core/session_journal.py",
     "xuloom/core/engine_state.py",
     "xuloom/core/engine_parts",
     "xuloom/core/model_stream.py",
@@ -86,7 +97,18 @@ files = [
 [[tool.mypy.overrides]]
 module = ["xuloom.core.engine", "xuloom.core.engine_parts.*", "xuloom.core.model_stream",
           "xuloom.core.tool_names", "xuloom.core.command_contract", "xuloom.core.tool_feedback",
-          "xuloom.context.delivery", "xuloom.observability.metrics"]
+          "xuloom.context.delivery", "xuloom.observability.metrics",
+          "xuloom.core.runtime_state",
+          "xuloom.core.receipt_store",
+          "xuloom.core.runtime_policy",
+          "xuloom.core.tool_publication",
+          "xuloom.core.tool_execution",
+          "xuloom.tools.result",
+          "xuloom.context.tool_results",
+          "xuloom.context.tool_media",
+          "xuloom.agents.progress",
+          "xuloom.core.session",
+          "xuloom.core.session_journal"]
 check_untyped_defs = true
 
 # BaseAgenticTool dispatches Pydantic-validated kwargs to specialized subclass method signatures.

@@ -72,9 +72,9 @@ class StatusMixin(EngineState):
         lines.append("")
         if self.recent_tool_activity:
             lines.append(f"Recent tool activity ({len(self.recent_tool_activity)})")
-            for item in self.recent_tool_activity[:8]:
+            for receipt in self.recent_tool_activity[:8]:
                 lines.append(
-                    f"- {item.get('tool_name')} [{item.get('status')}] {item.get('result_preview')}"
+                    f"- {receipt.get('tool_name')} [{receipt.get('status')}] {receipt.get('result_preview')}"
                 )
         else:
             lines.append("Recent tool activity: none")

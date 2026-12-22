@@ -2,8 +2,8 @@
 import unittest
 from types import SimpleNamespace
 
-from test_model_adapters import AdapterFixture
-from test_tool_recovery import RecordTool
+from tests.test_model_adapters import AdapterFixture
+from tests.test_tool_recovery import RecordTool
 from xuloom.agents import ultra_decision
 from xuloom.models import ToolCall, model_response
 

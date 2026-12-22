@@ -1,0 +1,757 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Xuloom 0.3.1 本地验收</title><style>body{color:#172c38;font:16px/1.75 "Microsoft YaHei",sans-serif;margin:0;background:#f7f9fb}main{max-width:1180px;background:white;border-top:8px solid #126357;margin:auto;padding:3vw 4vw 8vw}h1,h2,h3{color:#10594e;line-height:1.35}h1{font-size:2.15em}h2{padding-top:1em;border-bottom:2px solid #dfeeea;padding-bottom:.4em}table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}td,th{padding:9px 11px;border:1px solid #d8e2e6;text-align:left;vertical-align:top}tr:nth-child(even){background:#f3f8f8}th{position:sticky;top:0;background:#10594e;color:#fff}table:first-of-type td:last-child{min-width:7em;font-weight:bold;color:#145548}code,pre{background:#eef4f6;font-size:.94em}pre{padding:1em;overflow:auto}li,p,td,code{overflow-wrap:anywhere}a{color:#005caa}@media(max-width:850px){table{display:block;overflow-x:auto}td{min-width:8em}}@media print{body{font-size:10pt}table{font-size:8pt}tr{break-inside:avoid}th{position:static}pre{white-space:pre-wrap}}</style><main><h1>Xuloom v0.3.1 本地验收报告</h1>
+<p>2026-12-22 · Windows 11 x64 · Python 3.12.16 · 20 个逻辑处理器</p>
+<h2>版本与范围</h2>
+<p>从 <strong>v0.3.0</strong> 升级到 <strong>v0.3.1</strong>。开始时 main 分支工作区干净，HEAD 为 <code>863176deea9cba6ddbf57f064d8a6f7e2832d36b</code>。验收时 HEAD 未变，变更共 126 个文件，其中已有文件 85 个、新文件 41 个，含验证资料，不计被忽略的构建缓存。本地工作区包含未提交修改，未推送、未上传安装文件、未创建公开 Release。无远端实验、真实模型调用或付费服务。没有新增专用 Skill、评测特例或 Scaling 功能。</p>
+<p><strong>两版均已应用并验证。</strong> Python 全量 2376 项，2252 项通过，124 项跳过，0 项失败。1,000 条长回执累计写入减少 93.9%，完整证据恢复一致。真实模型行为尚待独立实验。</p>
+<h2>26 项逐条核验</h2>
+<p>表中 test_ 开头的是 tests 目录下的模块。性能数字对应同一台设备、同一版脚本和相同输入。涉及真实模型效果的项目单独标识。</p>
+<table>
+<thead>
+<tr>
+<th>编号</th>
+<th>问题</th>
+<th>原因</th>
+<th>解决方案</th>
+<th>验证证据</th>
+<th>状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>01</td>
+<td>文本前缀误判</td>
+<td>执行层读取展示字符串</td>
+<td>返回值先规范化，内置错误显式标记</td>
+<td>test_result_delivery 正常 Error: 文本与显式错误</td>
+<td>已修复并验证</td>
+</tr>
+<tr>
+<td>02</td>
+<td>长度改变状态</td>
+<td>归档后重新猜测成败</td>
+<td>先保存执行结局，再生成预览和引用</td>
+<td>test_result_delivery 跨 5,000 字符、归档失败</td>
+<td>已修复并验证</td>
+</tr>
+<tr>
+<td>03</td>
+<td>装饰器丢状态</td>
+<td>函数返回值先转 JSON</td>
+<td>保留原生结果、旧信封及媒体，单独记录序列化失败</td>
+<td>test_function_tools、test_result_delivery 循环业务对象</td>
+<td>已修复并验证</td>
+</tr>
+<tr>
+<td>04</td>
+<td>工具返回不一致</td>
+<td>字符串、业务字典、旧信封混用</td>
+<td>公开 ToolResult，兼容旧返回与内置字符串工具，显式 success 可封装保留形状</td>
+<td>test_builtin_outcomes、test_result_delivery 和 CLI 请求对照</td>
+<td>已修复并验证</td>
+</tr>
+<tr>
+<td>05</td>
+<td>错误诊断不足</td>
+<td>执行前和执行后共用错误出口</td>
+<td>记录是否开始、错误码、执行与交付状态，超时保留不确定性</td>
+<td>test_tool_publication、test_evaluation_metrics、test_desktop_receipt_status</td>
+<td>已修复并验证</td>
+</tr>
+<tr>
+<td>06</td>
+<td>同轮回执增长</td>
+<td>每次遍历和转换所有回执</td>
+<td>按轮次及调用 ID 索引，追踪嵌套修改，复用冻结行</td>
+<td>test_receipt_store；1,000 条全部可恢复</td>
+<td>已优化并验证</td>
+</tr>
+<tr>
+<td>07</td>
+<td>日志退化为完整快照</td>
+<td>增长的元数据触及头部上限</td>
+<td>复用已验证快照中的回执后缀，增量保存新段，周期合并</td>
+<td>test_receipt_journal；完整快照 788→31 次</td>
+<td>已优化并验证</td>
+</tr>
+<tr>
+<td>08</td>
+<td>同步检查点</td>
+<td>执行路径在事件线程保存</td>
+<td>提交意图与结果分别确认，批读合并，取消等待归属写入结束</td>
+<td>test_runtime_checkpoints、test_tool_publication、test_crash_recovery</td>
+<td>已优化并验证</td>
+</tr>
+<tr>
+<td>09</td>
+<td>重复构造元数据</td>
+<td>多处预先导出和复制相同状态</td>
+<td>维护冻结行，统一选取需保存的字段，存储层隔离快照</td>
+<td>test_receipt_journal、test_session_restore；头部 4,699,482→41,050 字节</td>
+<td>已优化并验证</td>
+</tr>
+<tr>
+<td>10</td>
+<td>长任务内存</td>
+<td>恢复证据与历史均持有内容</td>
+<td>冷读共享相等的不可变文本，按需选取子代理结果，限制跨轮保留</td>
+<td>长回执 RSS 峰值下降，但当前轮证据仍随调用数增长</td>
+<td>已部分解决</td>
+</tr>
+<tr>
+<td>11</td>
+<td>大文本归档阻塞</td>
+<td>编码和写入发生在事件线程</td>
+<td>后台生成归档，回到所属线程登记与确认</td>
+<td>50 MiB 每组 7 次主线程归档降至 0</td>
+<td>已优化并验证</td>
+</tr>
+<tr>
+<td>12</td>
+<td>媒体处理阻塞</td>
+<td>解码和文档渲染成本集中</td>
+<td>媒体分离处理，图像池最多 2 线程，PyMuPDF 共用串行线程</td>
+<td>test_document_preview、test_result_delivery、test_builtin_outcomes</td>
+<td>已优化并验证</td>
+</tr>
+<tr>
+<td>13</td>
+<td>重复深拷贝</td>
+<td>Hook、回执、子代理等路径重复复制</td>
+<td>保留不可信边界隔离，移除已隔离值的重复拷贝</td>
+<td>128 行输入 × 25 次，非递归深拷贝 2,375→1,050</td>
+<td>已优化并验证</td>
+</tr>
+<tr>
+<td>14</td>
+<td>重复序列化及摘要</td>
+<td>执行前重复编码，恢复校验必须保留</td>
+<td>仅同类型同值的简单标量参数复用摘要，大文本分块散列</td>
+<td>标量 50→25，嵌套 50→50，整体 JSON 调用仍增加</td>
+<td>已部分解决</td>
+</tr>
+<tr>
+<td>15</td>
+<td>权限文件检查</td>
+<td>频繁检查可能耗时</td>
+<td>评估后保留即时检查，审批后及写入后复核工具身份与权限</td>
+<td>权限指纹 P50 约 0.054 ms，test_tool_scope_audit 及授权中撤销测试</td>
+<td>已确认无需修改</td>
+</tr>
+<tr>
+<td>16</td>
+<td>tool_context 职责过多</td>
+<td>运行状态与扩展槽混存</td>
+<td>引擎属性实时映射，管理器按需导出，扩展槽仍可用</td>
+<td>初始化 88 个键中 52 个投影，test_runtime_ownership</td>
+<td>已优化并验证</td>
+</tr>
+<tr>
+<td>17</td>
+<td>跨模块双写</td>
+<td>恢复和切换后旧容器引用失效</td>
+<td>集中所有权，回滚时恢复数据源，绑定工具再读即生效</td>
+<td>test_runtime_ownership、test_session_restore、test_recovery_concurrency</td>
+<td>已修复并验证</td>
+</tr>
+<tr>
+<td>18</td>
+<td>引擎耦合</td>
+<td>混入类共同读写隐式状态</td>
+<td>分出结果交付、回执索引、发布锁与运行策略，抽离钩子准备</td>
+<td>生成器校验及执行、恢复、状态专项；主调度仍较长</td>
+<td>已部分解决</td>
+</tr>
+<tr>
+<td>19</td>
+<td>关键状态 Any</td>
+<td>生成器无法推断动态字段</td>
+<td>工具意图、回执、循环、兼容映射等显式声明，扩大 mypy</td>
+<td>裸 Any 属性 85→46，109 个源文件通过检查</td>
+<td>已部分解决</td>
+</tr>
+<tr>
+<td>20</td>
+<td>阈值分散</td>
+<td>跨实例和子代理默认值难追踪</td>
+<td>不可变 RuntimePolicy 由 EngineConfig 注入，校验边界、子代理继承</td>
+<td>test_runtime_policy、实例隔离与旧配置兼容测试</td>
+<td>已优化并验证</td>
+</tr>
+<tr>
+<td>21</td>
+<td>真实协议错误率未知</td>
+<td>过去难区分原始偏差、兼容及修正</td>
+<td>分开记录解析、别名、执行、拒绝和后继自纠，保留供应商配对</td>
+<td>test_tool_feedback、test_evaluation_metrics、两版离线协议样本</td>
+<td>待真实模型验证</td>
+</tr>
+<tr>
+<td>22</td>
+<td>重复无效操作</td>
+<td>相同失败重启、合法轮询和新证据混淆</td>
+<td>区分重复启动、读取、轮询、接管、无结果搜索和停滞，复核已完成命令</td>
+<td>test_runtime_policy、test_workflow_completion、test_tool_recovery</td>
+<td>已优化并验证</td>
+</tr>
+<tr>
+<td>23</td>
+<td>自主委派效果未知</td>
+<td>工具可见性、受理和收尾竞态影响协作</td>
+<td>统一可见性与准入，补齐取消、邮箱、终局确认和同级清理</td>
+<td>test_worker_ownership、test_agent_pipeline，桌面 40 个独立 worker 的调用配对</td>
+<td>待真实模型验证</td>
+</tr>
+<tr>
+<td>24</td>
+<td>任务级效果证据不足</td>
+<td>缺少区分能力与运行开销的指标</td>
+<td>导出实际调用、结果、费用、保存和人工介入数值，保留终态</td>
+<td>test_evaluation_metrics；脚本替身只能验证计量</td>
+<td>待真实模型验证</td>
+</tr>
+<tr>
+<td>25</td>
+<td>缺乏重复基准</td>
+<td>零散计时难对齐负载</td>
+<td>统一 quick/full，记录脚本哈希、版本、样本、分位数、确定性检查</td>
+<td>两组工具全量对照，一组存储全量对照，故障矩阵与原始 JSON</td>
+<td>已优化并验证</td>
+</tr>
+<tr>
+<td>26</td>
+<td>工程维护风险</td>
+<td>执行协议、状态、存储与构建知识分散</td>
+<td>更新架构、状态清单、运行策略、开发指南、变更记录和本地验收</td>
+<td>本地检查、源包到 wheel、两版安装目录校验；跨平台 CI 未运行</td>
+<td>已优化并验证</td>
+</tr>
+</tbody>
+</table>
+<h2>架构与兼容边界</h2>
+<p>原先执行层从格式化文本判断状态，同时负责回执、展示和保存。现在请求解析、钩子、参数检查、授权和意图确认先于处理程序。等待存储期间若权限撤销或工具替换，执行前会复查。副作用调用返回后，即使这时取消，也要完成可确认的结果写入。写入失败回滚内存视图，保留需要人工核查的执行意图。处理程序已写入但响应丢失时，换新 ID 也不能自动重试。</p>
+<p>公开入口保留 QueryEngine、EngineConfig、PluginAPI、ModelAdapter、@tool 及 Hooks。新增 ToolResult 和 RuntimePolicy。执行状态、是否开始、交付状态和错误码随回执保存。旧工具可以继续返回字符串或完整旧信封，普通 JSON 保持业务含义。旧插件若靠返回 “Error:” 字符串表示失败，需要迁移到 ToolResult.failure。供应商请求按协议筛选字段。</p>
+<p>引擎持有消息、执行中意图、最近回执、子代理注册表和生命周期管理器。管理器负责各自状态，ToolContext 采用 MutableMapping 映射并按需生成快照。依赖具体 dict 类型、直接替换受保护键的插件需要适配。EngineConfig(runtime_policy=RuntimePolicy(...)) 调节阈值，不会扩大权限。当前轮完整保留副作用证据，旧轮依策略裁剪展示；大结果使用归档引用。旧会话仍能读取。每次增量保存验证原快照和写入所有权，原子发布日志头，周期性重建。恢复用调用身份和原消息归属配对。</p>
+<p>参见 <a href="../../architecture.md">架构</a>、<a href="../../runtime-state.md">状态清单</a>、<a href="../../tool-results.md">工具结果</a>、<a href="../../persistence.md">持久化</a>、<a href="../../runtime-policy.md">运行策略</a>、<a href="../../development.md">开发指南</a>。</p>
+<h2>性能实测</h2>
+<p>在本机将原始提交单独解压，使用当前基准脚本分别导入两个版本。比较模块校验脚本 SHA-256 和负载一致性。完整工具基准运行两组，存储基准运行一组。以下默认显示第一组；附第二组容易波动的项目。时间单位为毫秒，P50 为中位数。写入是原子提交的累计逻辑字节，未统计文件系统内部放大。</p>
+<table>
+<thead>
+<tr>
+<th>测试项目</th>
+<th style="text-align:right">v0.3.0 基线</th>
+<th style="text-align:right">v0.3.1</th>
+<th style="text-align:right">变化幅度</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>100 次连续小工具 · 总时间</td>
+<td style="text-align:right">7,328.059</td>
+<td style="text-align:right">5,555.853</td>
+<td style="text-align:right">-24.2%</td>
+</tr>
+<tr>
+<td>100 次连续小工具 · 单次 P50</td>
+<td style="text-align:right">69.087</td>
+<td style="text-align:right">54.898</td>
+<td style="text-align:right">-20.5%</td>
+</tr>
+<tr>
+<td>100 次累计原子写入 B</td>
+<td style="text-align:right">5,421,950</td>
+<td style="text-align:right">2,299,382</td>
+<td style="text-align:right">-57.6%</td>
+</tr>
+<tr>
+<td>500 次连续小工具 · 总时间</td>
+<td style="text-align:right">41,573.610</td>
+<td style="text-align:right">30,952.072</td>
+<td style="text-align:right">-25.5%</td>
+</tr>
+<tr>
+<td>500 次连续小工具 · 单次 P50</td>
+<td style="text-align:right">72.627</td>
+<td style="text-align:right">57.723</td>
+<td style="text-align:right">-20.5%</td>
+</tr>
+<tr>
+<td>500 次累计原子写入 B</td>
+<td style="text-align:right">120,435,551</td>
+<td style="text-align:right">14,572,688</td>
+<td style="text-align:right">-87.9%</td>
+</tr>
+<tr>
+<td>1000 次连续小工具 · 总时间</td>
+<td style="text-align:right">93,858.398</td>
+<td style="text-align:right">66,912.325</td>
+<td style="text-align:right">-28.7%</td>
+</tr>
+<tr>
+<td>1000 次连续小工具 · 单次 P50</td>
+<td style="text-align:right">84.574</td>
+<td style="text-align:right">60.084</td>
+<td style="text-align:right">-29.0%</td>
+</tr>
+<tr>
+<td>1000 次累计原子写入 B</td>
+<td style="text-align:right">474,353,559</td>
+<td style="text-align:right">38,711,570</td>
+<td style="text-align:right">-91.8%</td>
+</tr>
+<tr>
+<td>业务 JSON · P50</td>
+<td style="text-align:right">68.302</td>
+<td style="text-align:right">66.506</td>
+<td style="text-align:right">-2.6%</td>
+</tr>
+<tr>
+<td>文件追加 · P50</td>
+<td style="text-align:right">71.752</td>
+<td style="text-align:right">61.826</td>
+<td style="text-align:right">-13.8%</td>
+</tr>
+<tr>
+<td>8 路只读批次 · P50</td>
+<td style="text-align:right">302.104</td>
+<td style="text-align:right">287.570</td>
+<td style="text-align:right">-4.8%</td>
+</tr>
+<tr>
+<td>1,000 次小工具 · RSS 峰值 B</td>
+<td style="text-align:right">79,732,736</td>
+<td style="text-align:right">81,739,776</td>
+<td style="text-align:right">+2.5%</td>
+</tr>
+<tr>
+<td>1 KiB · 端到端 P50</td>
+<td style="text-align:right">68.681</td>
+<td style="text-align:right">97.302</td>
+<td style="text-align:right">+41.7%</td>
+</tr>
+<tr>
+<td>100 KiB · 端到端 P50</td>
+<td style="text-align:right">82.563</td>
+<td style="text-align:right">61.564</td>
+<td style="text-align:right">-25.4%</td>
+</tr>
+<tr>
+<td>1 MiB · 端到端 P50</td>
+<td style="text-align:right">151.692</td>
+<td style="text-align:right">70.116</td>
+<td style="text-align:right">-53.8%</td>
+</tr>
+<tr>
+<td>10 MiB · 端到端 P50</td>
+<td style="text-align:right">94.768</td>
+<td style="text-align:right">93.684</td>
+<td style="text-align:right">-1.1%</td>
+</tr>
+<tr>
+<td>50 MiB · 端到端 P50</td>
+<td style="text-align:right">264.052</td>
+<td style="text-align:right">220.163</td>
+<td style="text-align:right">-16.6%</td>
+</tr>
+<tr>
+<td>50 MiB · 端到端 P95</td>
+<td style="text-align:right">1,968.099</td>
+<td style="text-align:right">717.206</td>
+<td style="text-align:right">-63.6%</td>
+</tr>
+<tr>
+<td>50 MiB · 端到端 P99</td>
+<td style="text-align:right">1,968.099</td>
+<td style="text-align:right">717.206</td>
+<td style="text-align:right">-63.6%</td>
+</tr>
+<tr>
+<td>50 MiB · 归档 P50</td>
+<td style="text-align:right">104.483</td>
+<td style="text-align:right">93.550</td>
+<td style="text-align:right">-10.5%</td>
+</tr>
+<tr>
+<td>50 MiB · 事件循环最大间隔 P50</td>
+<td style="text-align:right">260.801</td>
+<td style="text-align:right">49.705</td>
+<td style="text-align:right">-80.9%</td>
+</tr>
+<tr>
+<td>50 MiB · 主线程归档次数</td>
+<td style="text-align:right">7</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">-100.0%</td>
+</tr>
+<tr>
+<td>50 MiB · Python 峰值 B</td>
+<td style="text-align:right">104,898,168</td>
+<td style="text-align:right">104,908,252</td>
+<td style="text-align:right">+0.0%</td>
+</tr>
+<tr>
+<td>100 条长回执 · 保存总时间</td>
+<td style="text-align:right">2,585.261</td>
+<td style="text-align:right">2,497.058</td>
+<td style="text-align:right">-3.4%</td>
+</tr>
+<tr>
+<td>100 条长回执 · 累计写入 B</td>
+<td style="text-align:right">34,895,978</td>
+<td style="text-align:right">19,119,398</td>
+<td style="text-align:right">-45.2%</td>
+</tr>
+<tr>
+<td>500 条长回执 · 保存总时间</td>
+<td style="text-align:right">26,638.619</td>
+<td style="text-align:right">13,981.776</td>
+<td style="text-align:right">-47.5%</td>
+</tr>
+<tr>
+<td>500 条长回执 · 累计写入 B</td>
+<td style="text-align:right">1,370,505,549</td>
+<td style="text-align:right">123,327,039</td>
+<td style="text-align:right">-91.0%</td>
+</tr>
+<tr>
+<td>1000 条长回执 · 保存总时间</td>
+<td style="text-align:right">90,945.370</td>
+<td style="text-align:right">32,067.769</td>
+<td style="text-align:right">-64.7%</td>
+</tr>
+<tr>
+<td>1000 条长回执 · 累计写入 B</td>
+<td style="text-align:right">5,338,771,312</td>
+<td style="text-align:right">323,385,461</td>
+<td style="text-align:right">-93.9%</td>
+</tr>
+<tr>
+<td>1,000 条长回执 · 完整快照次数</td>
+<td style="text-align:right">788</td>
+<td style="text-align:right">31</td>
+<td style="text-align:right">-96.1%</td>
+</tr>
+<tr>
+<td>1,000 条长回执 · 增量保存次数</td>
+<td style="text-align:right">212</td>
+<td style="text-align:right">969</td>
+<td style="text-align:right">+357.1%</td>
+</tr>
+<tr>
+<td>1,000 条长回执 · 完整快照 P50</td>
+<td style="text-align:right">101.186</td>
+<td style="text-align:right">64.089</td>
+<td style="text-align:right">-36.7%</td>
+</tr>
+<tr>
+<td>1,000 条长回执 · 增量保存 P50</td>
+<td style="text-align:right">30.219</td>
+<td style="text-align:right">27.478</td>
+<td style="text-align:right">-9.1%</td>
+</tr>
+<tr>
+<td>1,000 条长回执 · 保存 P95</td>
+<td style="text-align:right">186.338</td>
+<td style="text-align:right">54.395</td>
+<td style="text-align:right">-70.8%</td>
+</tr>
+<tr>
+<td>1,000 条长回执 · 恢复耗时</td>
+<td style="text-align:right">139.415</td>
+<td style="text-align:right">66.389</td>
+<td style="text-align:right">-52.4%</td>
+</tr>
+<tr>
+<td>1,000 条长回执 · 峰值 RSS B</td>
+<td style="text-align:right">119,336,960</td>
+<td style="text-align:right">109,453,312</td>
+<td style="text-align:right">-8.3%</td>
+</tr>
+<tr>
+<td>1,000 条长回执 · 日志头元数据 B</td>
+<td style="text-align:right">4,699,482</td>
+<td style="text-align:right">41,050</td>
+<td style="text-align:right">-99.1%</td>
+</tr>
+<tr>
+<td>1,000 条长回执 · 恢复条数</td>
+<td style="text-align:right">1,000</td>
+<td style="text-align:right">1,000</td>
+<td style="text-align:right">+0.0%</td>
+</tr>
+<tr>
+<td>1,000 条消息 · 冷恢复 P50</td>
+<td style="text-align:right">6.165</td>
+<td style="text-align:right">6.678</td>
+<td style="text-align:right">+8.3%</td>
+</tr>
+<tr>
+<td>1,000 条消息 · 合并 P50</td>
+<td style="text-align:right">24.189</td>
+<td style="text-align:right">11.837</td>
+<td style="text-align:right">-51.1%</td>
+</tr>
+<tr>
+<td>10,000 条消息 · 冷恢复 P50</td>
+<td style="text-align:right">25.834</td>
+<td style="text-align:right">26.772</td>
+<td style="text-align:right">+3.6%</td>
+</tr>
+<tr>
+<td>10,000 条消息 · 合并 P50</td>
+<td style="text-align:right">41.986</td>
+<td style="text-align:right">60.197</td>
+<td style="text-align:right">+43.4%</td>
+</tr>
+<tr>
+<td>100,000 条消息 · 冷恢复 P50</td>
+<td style="text-align:right">355.135</td>
+<td style="text-align:right">298.173</td>
+<td style="text-align:right">-16.0%</td>
+</tr>
+<tr>
+<td>100,000 条消息 · 合并 P50</td>
+<td style="text-align:right">289.700</td>
+<td style="text-align:right">198.872</td>
+<td style="text-align:right">-31.4%</td>
+</tr>
+<tr>
+<td>1 路子代理 · 墙钟 P50</td>
+<td style="text-align:right">374.197</td>
+<td style="text-align:right">538.594</td>
+<td style="text-align:right">+43.9%</td>
+</tr>
+<tr>
+<td>4 路子代理 · 墙钟 P50</td>
+<td style="text-align:right">1,389.657</td>
+<td style="text-align:right">1,690.748</td>
+<td style="text-align:right">+21.7%</td>
+</tr>
+<tr>
+<td>8 路子代理 · 墙钟 P50</td>
+<td style="text-align:right">2,731.165</td>
+<td style="text-align:right">2,673.280</td>
+<td style="text-align:right">-2.1%</td>
+</tr>
+<tr>
+<td>16 路子代理 · 墙钟 P50</td>
+<td style="text-align:right">5,198.847</td>
+<td style="text-align:right">5,387.070</td>
+<td style="text-align:right">+3.6%</td>
+</tr>
+<tr>
+<td>16 路子代理 · Python 峰值 B</td>
+<td style="text-align:right">6,309,972</td>
+<td style="text-align:right">3,136,146</td>
+<td style="text-align:right">-50.3%</td>
+</tr>
+<tr>
+<td>第二组 · 1,000 次工具总时间</td>
+<td style="text-align:right">78,429.802</td>
+<td style="text-align:right">66,237.695</td>
+<td style="text-align:right">-15.5%</td>
+</tr>
+<tr>
+<td>第二组 · 1 KiB P50</td>
+<td style="text-align:right">60.252</td>
+<td style="text-align:right">56.006</td>
+<td style="text-align:right">-7.0%</td>
+</tr>
+<tr>
+<td>第二组 · 50 MiB 事件循环最大间隔 P50</td>
+<td style="text-align:right">339.302</td>
+<td style="text-align:right">32.317</td>
+<td style="text-align:right">-90.5%</td>
+</tr>
+<tr>
+<td>第二组 · 16 路子代理 P50</td>
+<td style="text-align:right">6,283.240</td>
+<td style="text-align:right">4,413.954</td>
+<td style="text-align:right">-29.8%</td>
+</tr>
+<tr>
+<td>第二组 · 1,000 次工具 RSS 峰值 B</td>
+<td style="text-align:right">80,023,552</td>
+<td style="text-align:right">81,268,736</td>
+<td style="text-align:right">+1.6%</td>
+</tr>
+</tbody>
+</table>
+<p>工具连续样本先预热一次，100、500、1,000 是同一序列的前缀。结构化、真实临时追加与 8 路批读各 30 次。大输出各档预热一次后计时 7 次，另取一次 Python 分配峰值。事件循环按 1 ms 请求唤醒，报告每次调用最大实际间隔的中位数。1、4、8、16 路子代理各 3 波，另测峰值和取消异常；未发现未结任务及残留子引擎弱引用。会话初始化保存不计时；历史冷恢复和合并各 3 次。完整、增量保存的次数构成已改变，单次耗时须连同累计量和快照次数解读。每一档的 P95、P99、写入、内存、调度及环境信息保存在 JSON。</p>
+<ul>
+<li>前 100 次调用在初版候选中写入 6,859,155 字节，超过基线 120% 加 4 KiB 的原门槛。改为至少 16 条且元数据达到 24 KiB 即可分段，复测 2,299,382 字节。保留既有 1 MiB 头部限制。1,000 次小工具的原子提交仍为 2,000 次，保留了执行前和执行后两次确认。</li>
+<li>两组 1,000 次耗时分别下降 28.7% 和 15.5%，累计提交字节均减少 91.8%。1 KiB 单次耗时首组增加 41.7%，第二组减少 7.0%；短会话额外状态使该档写入量增加约 6.1%。16 路并发首组慢、次组快。机器同时运行测试，负载最高达到 100%，不能认定短调用和并发普遍提速。</li>
+<li>较长回执基准共保留 1,000 条证据与消息配对，末次逻辑元数据保持 4,699,482 字节。当前轮完整列表仍需搬移引用。部分常驻内存峰值升高，不能仅凭短时样本判断泄漏。1 千、1 万消息冷恢复首组分别慢约 0.51、0.94 ms。</li>
+<li>事件线程内 128 行参数 × 25 次的深拷贝累计 344.272→298.410 ms，权限指纹次数 25→75，路径查询 750→883，JSON 序列化 75→157。额外授权核验和持久化处理仍有成本。可变参数在 Hook 边界保持隔离，未跨权限变化缓存。</li>
+<li>此处性能数据来自修复分段阈值后的同一重构候选。之后的收尾调整包括晚到停止信号、Solo 查询、版本入口等。数据反映被测路径，未将每个离线数字视作安装版最终逐字节快照的重测。</li>
+</ul>
+<p>原始记录包括<a href="before/tools.json">工具基线</a>、<a href="after/tools.json">工具候选</a>、<a href="before/replica.json">第二组基线</a>、<a href="after/replica.json">第二组候选</a>、<a href="before/sessions.json">会话基线</a>、<a href="after/sessions.json">会话候选</a>、<a href="before/protocol.json">协议基线</a>、<a href="after/protocol.json">协议候选</a>。<a href="../../bench-tools.md">工具基准说明</a>和<a href="../../bench-sessions.md">会话基准说明</a>包含详细口径。</p>
+<h2>回归验证</h2>
+<table>
+<thead>
+<tr>
+<th>测试类别</th>
+<th style="text-align:right">通过</th>
+<th style="text-align:right">失败</th>
+<th style="text-align:right">跳过</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python 全量</td>
+<td style="text-align:right">2252</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">124</td>
+<td>执行 2376 项，用时 710.78 秒，前后源码哈希一致</td>
+</tr>
+<tr>
+<td>静态检查</td>
+<td style="text-align:right">5</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+<td>Ruff、mypy 109 文件、生成声明、290 个模块的名称检查和 git diff --check</td>
+</tr>
+<tr>
+<td>桌面单测</td>
+<td style="text-align:right">138</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+<td>npm test</td>
+</tr>
+<tr>
+<td>TypeScript、渲染构建与国际化</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+<td>Full、Core 均含 tsc --noEmit，翻译 1,519 条</td>
+</tr>
+<tr>
+<td>源码桌面端到端</td>
+<td style="text-align:right">58</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+<td>按独立场景去重，含移动端与 DSML 变体，未执行的其他场景不在分母</td>
+</tr>
+<tr>
+<td>请求配对</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+<td>SDK、CLI 各两次请求对照</td>
+</tr>
+<tr>
+<td>完整性能对照</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+<td>两组工具和一组存储</td>
+</tr>
+<tr>
+<td>离线打包</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+<td>sdist、wheel（308 个 RECORD 条目）</td>
+</tr>
+<tr>
+<td>安装目录端到端</td>
+<td style="text-align:right">9</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+<td>隔离的真实启动路径</td>
+</tr>
+<tr>
+<td>内置 Python · full</td>
+<td style="text-align:right">85</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+<td>实际安装目录，独立解释器</td>
+</tr>
+<tr>
+<td>内置 Python · core</td>
+<td style="text-align:right">85</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+<td>实际安装目录，独立解释器</td>
+</tr>
+</tbody>
+</table>
+<p>源码场景清单包括 activity、archives、collaboration、compaction-notice、composer、context、context-discovery、conversation-models、core、cost、create-project、empty-recovery、engine-reconnect、execution-diagnostics、extensions、files、followups、framework、goals、goals-limited、i18n、i18n-content、long-task、mcp、mcp-entry、media、mobile、models、moves、native-continuation、permissions、permissions-dsml、pipeline、process-layout、questions、queue-isolation、resume、sandbox-cleanup、scaling、scaling-loading、session-output-budget、session-ownership、sessions、shutdown、side-chat、skills、steering、streaming、subagent-completion、subagents、subagents-dsml、summary、tool-recovery、tool-sequence、turns、ultra-decision、workbench、workspace。</p>
+<p>安装目录使用 <code>python desktop/build/review031/install_checks.py verify</code>、<code>... bundle full core</code>，以及 <code>... smoke core mobile native-continuation permissions side-chat steering tool-recovery tool-sequence workbench</code>。构建与测试日志存放在项目内的 <code>desktop/build/review031</code>。</p>
+<p>Python 主回归按模块分组、在隔离目录执行所有 test_*.py，统计来自验证回执。跳过不计入通过。其余行按命令、构建或场景统计，与主回归重叠的专项不累加。安装目录复验使用各自内置解释器，检查包路径、元数据、MCP、工具执行与回执恢复。桌面场景使用隐藏窗口、临时配置和测试服务。真实浏览器自动化只覆盖本机环境。</p>
+<p><strong>Python 跳过项（按实际原因分组）</strong></p>
+<ul>
+<li>23 项 · set XULOOM_TEST_PI_PROGRAM for installed Pi / localhost contracts</li>
+<li>14 项 · set XULOOM_TEST_DSH_PROGRAM for installed DSH / localhost checks</li>
+<li>9 项 · set XULOOM_TEST_CODEX_PROGRAM for the installed CLI / loopback contract</li>
+<li>9 项 · Installed Claude, system OpenSSH and development SSH fixture required</li>
+<li>9 项 · Installed Codex, system OpenSSH and development SSH fixture required</li>
+<li>9 项 · Installed DSH, system OpenSSH and development SSH fixture required</li>
+<li>9 项 · Installed Pi, system OpenSSH and development SSH fixture required</li>
+<li>8 项 · Set the owned installed CLI and optional MCP runtime</li>
+<li>8 项 · needs Linux with a working bubblewrap</li>
+<li>7 项 · set XULOOM_TEST_BROWSER_RUNTIME=1 with the optional browser extra and Chromium</li>
+<li>6 项 · optional Chromium, dev-only Paramiko and OpenSSH are required</li>
+<li>5 项 · set XULOOM_TEST_CLAUDE_PROGRAM for installed CLI / local API contracts</li>
+<li>3 项 · set XULOOM_TEST_PI_PROGRAM for installed Pi</li>
+<li>2 项 · Opt-in real macOS/Linux native credential service</li>
+<li>1 项 · Symlink creation is unavailable on this host</li>
+<li>1 项 · set XULOOM_TEST_CLAUDE_PROGRAM for installed Claude</li>
+<li>1 项 · Symlink creation unavailable: [WinError 1314] 客户端没有所需的特权。: '[local path] -&gt; '[local path]</li>
+</ul>
+<p><strong>复测记录</strong>。第一次完整运行 2,375 项出现 4 个失败或错误，涉及晚到停止（两例）、Solo 查询及参数冲突后的幂等恢复。修复了最终记忆回调之后遗漏停止信号、Solo 隐藏显式管理查询，以及未新建子代理却记录不确定执行三处问题。中间一次并发回归的两个进程监督用例在高负载下提前返回 running 或缺少 root_exit_code；未放宽其超时和断言，独立专项复测通过。以最后一次完整且源码哈希前后一致的回执计数，没有把多轮通过数相加。</p>
+<p>两个跨任务时序测试明确了前置条件：pipeline 取消前确认两个分支都已启动；命令分页读前等待终态，避免同步读取循环阻塞事件循环。保留了原始行为断言。另增加受理后回执发布前取消、写入失败、晚到消息和不确定执行等测试。Windows 沙箱首次发现断网工作进程加载 asyncio 导致文件操作失败，改为按需导入，原生隔离和命令路径重新验证。</p>
+<p>源码桌面 55 个脚本加 3 种配置，共 58 个场景，含 3 次重试实际执行 61 次。子代理收尾时多一次请求的问题已修复。工作流在重负载下可能先返回 running，复核已结束命令后按原场景重测。隐藏窗口录制夹具曾只有 WebM 头，使用软件渲染和显式重绘后，真实帧及解码断言通过。前端源码哈希一致。按结束时的 Python 源码哈希，11 个场景完全匹配，47 个在并行修改期间完成。安装版专项另外计数。</p>
+<p>快速基准统一入口也已分别对基线和候选执行，命令为 <code>python scripts/bench_runtime.py --mode quick --root &quot;$baseline&quot; --output-dir &quot;$log/quick-before&quot;</code> 和 <code>python scripts/bench_runtime.py --mode quick --compare-dir &quot;$log/quick-before&quot; --output-dir &quot;$log/quick-after&quot;</code>。CLI 通过 <code>python -m xuloom --version</code> 与 Core 入口核验。</p>
+<h3>主要执行命令</h3>
+<p>在仓库根目录的 .venv-mcp 环境执行。下列变量 $log 指向 desktop/build/review031，$baseline 指向其中的原提交解压目录。桌面命令在 desktop 运行，Core 构建使用 VITE_XULOOM_EDITION=core。性能对照中使用相同脚本，先指定 --root 测原版，再指定 --compare 复测。版本化 JSON 已复制到本报告目录。</p>
+<pre><code class="language-powershell">ruff check .
+mypy --cache-dir &quot;$log/root-mypy&quot;
+python scripts/gen_engine_state.py --check
+python scripts/check-python-names.py
+git diff --check
+python scripts/check_local.py --allow-dirty --jobs 3 --output &quot;$log/final.json&quot;
+python scripts/sample_tool_protocol.py
+python scripts/bench_tools.py --mode full --root &quot;$baseline&quot; --output &quot;$log/tools-base.json&quot;
+python scripts/bench_tools.py --mode full --compare &quot;$log/tools-base.json&quot; --output &quot;$log/tools-final.json&quot;
+python scripts/bench_sessions.py --mode full --root &quot;$baseline&quot; --output &quot;$log/sessions-before.json&quot;
+python scripts/bench_sessions.py --mode full --compare &quot;$log/sessions-before.json&quot; --output &quot;$log/sessions-after.json&quot;
+npm test
+npm run i18n:check
+npm run build
+$env:VITE_XULOOM_EDITION = &quot;core&quot;
+npm run build
+</code></pre>
+<p>SDK 与 CLI 各两次请求，检查调用和结果 ID、一致的工具签名、请求角色、一次写入与重启行为。OpenAI、Anthropic、DeepSeek/DSML 等路径用脚本适配器、回环服务和协议夹具验证。历史 SSH、远程工作区和 Scaling 仅使用仓库自有的本机夹具。未连接用户的远端实验环境。</p>
+<p>本机未安装 Python build 前端及 Twine。改用项目 pyproject.toml 指定的 setuptools.build_meta 离线构建源码分发包，从解压的源码包构建 wheel，核对版本、入口、包内源码、ZIP 和全部 RECORD 条目。未进行 Twine 或 PyPI 服务校验。CI 配置中的静态检查、生成声明、Python、npm 和构建要求已在本机对照。未触发 GitHub Actions，不能据此证明其他平台 CI 通过。</p>
+<h2>本地安装与回滚</h2>
+<h3>完整版 · 0.3.1</h3>
+<ul>
+<li>路径 <code>desktop\release\Xuloom-win32-x64\Xuloom.exe</code></li>
+<li>内置引擎 <code>desktop\release\Xuloom-win32-x64\resources\python\Lib\site-packages\xuloom\__init__.py</code>，Python 3.12.14</li>
+<li>构建 20261222-171618，已应用，逐一核验 577 个资源哈希。MCP 可用。版本和 Core 裁剪边界均已验证。</li>
+<li>启动文件 SHA-256 <code>2529b494f4123f152bce346051f7bd855ef95006424a561953cf17c49a3d1ba8</code></li>
+<li>清单 SHA-256 <code>672fd46e777bcd85bd0db79745a57ef589eec3294efc08a742e118a7bab91cf4</code></li>
+<li>回滚目录 <code>desktop/build/pending-update-general-20261222-171618-532c62/backup</code></li>
+</ul>
+<h3>Core · 0.3.1</h3>
+<ul>
+<li>路径 <code>desktop\release\XuloomCore-win32-x64\XuloomCore.exe</code></li>
+<li>内置引擎 <code>desktop\release\XuloomCore-win32-x64\resources\python\Lib\site-packages\xuloom\__init__.py</code>，Python 3.12.14</li>
+<li>构建 20261222-171652，已应用，逐一核验 524 个资源哈希。MCP 可用。版本和 Core 裁剪边界均已验证。</li>
+<li>启动文件 SHA-256 <code>2529b494f4123f152bce346051f7bd855ef95006424a561953cf17c49a3d1ba8</code></li>
+<li>清单 SHA-256 <code>a18ebc0ef61cbafd935b76a6790aa44246b2245a0f0fadcd2a61fba6f08ff162</code></li>
+<li>回滚目录 <code>desktop/build/pending-update-general-20261222-171652-59666e/backup</code></li>
+</ul>
+<p>两版源码树 SHA-256 均为 <code>6a9b7beedf28e01b24183836aacf9bb0deafaf73e0d5b46c111a7fc35238ab9d</code>。本次无待应用更新。各安装目录应用前均检查运行状态。安装版测试为 core、mobile、native-continuation、permissions、side-chat、steering、tool-recovery、tool-sequence、workbench。</p>
+<p>本地源码包和 wheel 的 SHA-256 分别为 <code>d3f93a18a6018f3c24b702d876dd2103848a4e54bf977e9febefaa569ee8cad2</code>，<code>5d422811355733b71407ded676572b81100ca8c33118bdcc0feec082a5ae1cd4</code>。机器可读汇总见 <a href="verification.json">verification.json</a>。</p>
+<p>按项目原有机制使用 <code>desktop/scripts/stage-update.py --validation-receipt</code> 和 <code>desktop/scripts/update-existing.ps1</code>。升级的是应用资源和内置 Python 包，原启动程序及快捷方式保留。安装包内 RELEASE.json、应用元数据、Python 包版本与 CLI 需一致。未终止用户应用，未对真实用户配置、会话、连接、项目、主侧聊进行写入测试。源码哈希覆盖项目验证脚本定义的文件集合，验收后生成的 HTML 和原始 JSON 不在该集合内。</p>
+<p>回滚前正常退出对应版本，另存当前资源和用户数据。按对应暂存目录 manifest.json，将 backup 下 app、xuloom、dependencies、retired-metadata 与 RELEASE.json 恢复到同一版本的原位置；移出新版独有的发行元数据，若有 retired-resources 则按原相对路径恢复。保留新版会话原件。旧版无法直接读取带新回执增量的日志，需要在新版合并为兼容快照或使用升级前备份。只核对了回滚资源与更新逻辑，未在用户安装目录上实际降级。</p>
+<h2>剩余风险与下一步实验</h2>
+<ul>
+<li>当前轮保留所有必要证据，插入、快照引用搬移和旧历史编辑仍可能为线性成本。自定义同步存储、同步宿主、子代理独立转录和部分状态冻结仍可能阻塞。引擎主流程较长，部分动态插件状态仍缺少精确类型。</li>
+<li>离线实验未覆盖数小时连续真实推理、真实计费或不同模型在不确定结果下的决策。协议偏差率、真实完成率、重复调用率、主动委派比例、协作收益与续跑质量均待验证。已有统计中的人工介入仅含已应用的指令与接管，父任务快照不追记之后才结束的子代理。</li>
+<li>后续建议由用户单独安排 RCBench 与普通开发任务的配对实验。两版固定模型、预算、工具集、权限和初始工作区，每任务多次重复并随机化顺序。按模型和任务类别分别比较完成率、协议错误及兼容修复、重复失败、需要人介入次数、自动委派、工具次数、有效时间、Token 与费用。保留无委派的自然样本；分开统计环境故障和模型失败。</li>
+<li>本机无法验证 Linux 原生隔离、macOS 平台行为、其他 Python 版本、实体手机及不同公网条件。未进行公开签名、安装器发布、PyPI 或 GitHub 上传。</li>
+</ul>
+</main></html>

@@ -5,6 +5,7 @@ import os
 from xuloom.context.tool_media import archive_images, receipt_text
 from datetime import datetime
 from xuloom.core.storage import session_directory
+from xuloom.features.receipt_view import activity_status
 
 
 def timestamp(message):
@@ -15,26 +16,43 @@ def timestamp(message):
 
 
 def transcript_activity(messages, agent_id=None, agent_role="main"):
-    tools = {}
+    tools = []
+    pending = {}
+    previous = {}
+    owner = None
     for message in messages:
         content = message.get("content")
+        if message.get("role") == "assistant":
+            pending.clear()
+            owner = message.get("_uuid")
+        elif message.get("_source_assistant_uuid") and message["_source_assistant_uuid"] != owner:
+            continue
+        elif isinstance(content, str) and not message.get("_is_meta"):
+            pending.clear()
         if not isinstance(content, list):
             continue
         for block in content:
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "tool_use" and block.get("id"):
-                tools[block["id"]] = {"id": f"{agent_id or 'main'}:{block['id']}", "name": block.get("name", "tool"),
-                                      "input": block.get("input", {}), "status": "interrupted",
-                                      "agentId": agent_id, "agentRole": agent_role, "startedAt": timestamp(message)}
-            elif block.get("type") == "tool_result" and block.get("tool_use_id") in tools:
-                tool = tools[block["tool_use_id"]]
+                key = block["id"]
+                if key in previous:
+                    prior = previous[key]
+                    prior["id"] = f"history:{len(tools)}:{prior['id']}"
+                tool = {"id": f"{agent_id or 'main'}:{key}", "name": block.get("name", "tool"),
+                        "input": block.get("input") if isinstance(block.get("input"), dict) else {},
+                        "status": "interrupted", "agentId": agent_id, "agentRole": agent_role, "startedAt": timestamp(message)}
+                tools.append(tool)
+                previous[key] = tool
+                pending[key] = tool
+            elif block.get("type") == "tool_result" and block.get("tool_use_id") in pending:
+                tool = pending.pop(block["tool_use_id"])
                 media = archive_images(block.get("content"), name=os.path.basename(str(tool["input"].get("file_path") or tool["input"].get("path") or "")))
                 if media:
                     tool["media"] = media
-                tools[block["tool_use_id"]].update(status="error" if block.get("is_error") else "completed",
-                                                  result=receipt_text(block.get("content", ""))[:16000], finishedAt=timestamp(message))
-    return list(tools.values())
+                tool.update(activity_status(block), result=receipt_text(block.get("content", ""))[:16000],
+                            finishedAt=timestamp(message))
+    return tools
 
 
 def restore_activity(raw, cwd):

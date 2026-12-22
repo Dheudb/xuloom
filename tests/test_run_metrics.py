@@ -5,7 +5,7 @@ import sys
 import unittest
 
 try:
-    from test_model_adapters import AdapterFixture
+    from tests.test_model_adapters import AdapterFixture
 except ImportError:
     from tests.test_model_adapters import AdapterFixture
 from xuloom.models import ToolCall, model_response

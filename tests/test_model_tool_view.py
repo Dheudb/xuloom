@@ -3,7 +3,7 @@ import copy
 import json
 from pathlib import Path
 
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom import tool
 from xuloom.models import ToolCall, model_response
 

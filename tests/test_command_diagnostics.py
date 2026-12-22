@@ -139,7 +139,7 @@ class CommandInputDiagnosticsTests(unittest.TestCase):
                 self.assertIn(expected, shell_guidance())
 
 
-from test_model_adapters import AdapterFixture
+from tests.test_model_adapters import AdapterFixture
 from xuloom.models import ToolCall, model_response
 
 

@@ -24,9 +24,11 @@ from dataclasses import dataclass, field
 from typing import Any, FrozenSet, Mapping, Optional, Tuple
 
 from xuloom.core.reasoning import EFFORTS
+from xuloom.core.runtime_policy import RuntimePolicy
 
 __all__ = [
     "EngineConfig",
+    "RuntimePolicy",
     "resolve_model_provider",
     "resolve_primary_model",
     "resolve_fallback_model",
@@ -165,7 +167,12 @@ class EngineConfig:
     edition: Optional[str] = None
     """Product defaults: full (default) or core. Does not change explicit extension APIs."""
 
+    runtime_policy: RuntimePolicy = field(default_factory=RuntimePolicy)
+    """Per-engine turn limits, continuation, spill and progress thresholds."""
+
     def __post_init__(self):
+        if not isinstance(self.runtime_policy, RuntimePolicy):
+            raise TypeError("runtime_policy must be a RuntimePolicy")
         if self.reasoning_effort is not None and self.reasoning_effort not in EFFORTS:
             raise ValueError("Unsupported reasoning_effort")
         if not isinstance(self.agent_depth, int) or self.agent_depth < 0:
@@ -239,6 +246,7 @@ class EngineConfig:
         """Settings without credentials or live objects, for logs and diagnostics."""
         hidden = {"api_key", "approval_policy", "extra_tools", "plugins", "trace_exporters", "model_prices"}
         data = {item.name: getattr(self, item.name) for item in dataclasses.fields(self) if item.name not in hidden}
+        data["runtime_policy"] = dataclasses.asdict(self.runtime_policy)
         data["disabled_tools"] = sorted(self.disabled_tools)
         data["disabled_plugins"] = sorted(self.disabled_plugins)
         data["extra_tools"] = [getattr(tool, "name", type(tool).__name__) for tool in self.extra_tools]

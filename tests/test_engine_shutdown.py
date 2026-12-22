@@ -12,7 +12,7 @@ from xuloom.core.session_lock import SessionBusyError, SessionConflictError
 from xuloom.desktop.bridge import DesktopBridge
 from xuloom.protocols.mcp_bridge import MCP_AVAILABLE
 try:
-    import test_agent_lifecycle as lifecycle
+    import tests.test_agent_lifecycle as lifecycle
 except ImportError:
     from tests import test_agent_lifecycle as lifecycle
 

@@ -337,7 +337,9 @@ class CommandSessions:
             except (BrokenPipeError, ConnectionResetError):
                 row["stdin_open"] = False
                 if text:
-                    raise ValueError("Command exited before accepting stdin")
+                    raise CommandInputDeliveryError(identity, "Command exited before accepting stdin")
+            except (asyncio.TimeoutError, OSError) as error:
+                raise CommandInputDeliveryError(identity, "Could not confirm command stdin delivery") from error
 
     async def poll(self, identity, owner, wait_ms=0):
         row = self._get(identity, owner)

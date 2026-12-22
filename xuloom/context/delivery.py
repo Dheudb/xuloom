@@ -23,6 +23,9 @@ def execution_evidence(engine, turns):
     for row in engine.recent_tool_activity:
         if row.get("user_turn_id") in identities:
             receipt = {"call": str(row.get("tool_use_id", ""))[:128], "status": row.get("status")}
+            for field in ("execution_status", "delivery_status"):
+                if field in row:
+                    receipt[field] = row[field]
             name = names.get(row.get("tool_name"))
             if name:
                 receipt["tool"] = name
@@ -84,18 +87,24 @@ async def review_delivery(engine, decision, loop_state, turn, event_callback):
         if actions >= 3 and latest:
             break
     command = (latest or {}).get("command_status") or {}
-    failed = bool(latest and latest.get("status") == "error")
+    execution = (latest or {}).get("execution_status")
+    failed = execution == "failed" if execution else bool(latest and latest.get("status") == "error")
+    delivery_gap = (latest or {}).get("delivery_status") in {"failed", "filtered"}
+    unresolved = execution in {"uncertain", "cancelled", "interrupted"}
     complex_work = actions >= 3 and (changed or bool(pending) or bool(command.get("id")))
     # A successful create already records the published file's digest. A
     # save-only request does not imply permission to execute the artifacts.
     checked_by_command = command.get("status") == "completed" and command.get("exit_code") == 0
     unverified = complex_work and changed and not checked_by_command and any(
         not _file_evidence(engine, path, record) for path, record in group["files"].items())
-    if (complex_work and (failed or unverified or pending) and decision.behavior == "allow"
+    if (complex_work and (failed or unresolved or delivery_gap or unverified or pending) and decision.behavior == "allow"
             and not loop_state.get("stop_hook_retries") and not engine.user_inbox and not engine.agent_depth
             and not any(engine.tool_context.get(key) for key in ("review_scope", "side_chat", "delegation"))
             and not engine.abort_event.is_set()):
-        reason = ("The latest artifact operation or command failed." if failed else
+        reason = ("The latest operation has no confirmed final outcome. Check existing receipts before acting."
+                  if unresolved else "The latest artifact operation or command failed." if failed else
+                  "Result delivery was incomplete. Check the recorded execution outcome without repeating the operation."
+                  if delivery_gap else
                   "No later read or command receipt confirms the latest change." if unverified else
                   "The task list still has unfinished items.")
         decision = StopHookDecision("retry",
@@ -106,5 +115,6 @@ async def review_delivery(engine, decision, loop_state, turn, event_callback):
     await engine._emit_stream_event(event_callback, {
         "type": "delivery_check", "turn": turn, "decision": decision.behavior,
         "complex": complex_work, "pending": pending, "failed": failed, "changed": changed,
+        "delivery_gap": delivery_gap, "unresolved": unresolved,
     })
     return decision

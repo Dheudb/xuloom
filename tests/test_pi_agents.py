@@ -14,7 +14,7 @@ from unittest.mock import patch
 if __package__:
     from . import test_external_agents as external
 else:
-    import test_external_agents as external
+    import tests.test_external_agents as external
 from xuloom.agents.external.program import resolve
 from xuloom.core.storage import IOPath
 

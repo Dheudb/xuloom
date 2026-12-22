@@ -6,6 +6,9 @@ import re
 import time
 import uuid
 
+from xuloom.agents.tasks import cancelled_worker
+from xuloom.tools.result import ToolErrorText
+
 
 def concurrency_limit(context):
     from xuloom.agents.collaboration import policy
@@ -33,29 +36,30 @@ class AgentLifecycle:
             raise ValueError("Unknown subagent in this conversation")
         return row
 
-    def _inventory(self):
+    def _inventory(self, identities=None):
         tasks = self.context["subagent_tasks"]
         rows = []
         for saved in self.context.get("subagent_registry", []):
-            row = copy.deepcopy(saved)
+            if identities is not None and saved["agent_id"] not in identities:
+                continue
+            # Do not copy a worker's dispatch context, mailbox or frozen role into tool output.
+            row = copy.deepcopy({key: value for key, value in saved.items() if key not in {
+                "role_definition", "dispatch", "api_base_url", "connection_binding", "pending_messages"}})
             task = tasks.tasks.get(row["agent_id"])
-            row["pending"] = bool(task and not task.done())
+            row["pending"] = bool(task and not task.done()) or tasks.receipt_pending(row["agent_id"])
             row["executing"] = row["agent_id"] in tasks.running
             if row.get("status") == "running" and not row["pending"]:
                 row["status"] = "interrupted"
             if row.get("status") == "queued" and not row["pending"]:
                 row["phase"] = "awaiting_resume"
-            row["pending_message_count"] = len(row.pop("pending_messages", []))
+            row["pending_message_count"] = len(saved.get("pending_messages", []))
             commands = self.context.get("command_sessions")
             if row.get("executor", "local") == "local":
                 row["running_commands"] = sum(r["owner"] == row["agent_id"] and r["status"] == "running" for r in commands.records.values()) if commands else 0
                 legacy = self.context.get("shell_task_manager")
                 if legacy:
                     row["running_commands"] += sum(r.get("owner") == row["agent_id"] and r["status"] == "running" for r in legacy.list_tasks())
-            row.pop("role_definition", None)
-            row.pop("dispatch", None)
-            row.pop("api_base_url", None)
-            binding = row.pop("connection_binding", None)
+            binding = saved.get("connection_binding")
             if binding:
                 row["connection_id"] = binding["connection_id"]
             rows.append(row)
@@ -124,7 +128,7 @@ class AgentLifecycle:
                 raise ValueError("wait_for must be any or all")
             registered = "subagent_registry" in self.context
             ids = list(dict.fromkeys(agent_ids if agent_ids is not None else
-                [r["agent_id"] for r in self._inventory()] if registered else tasks.tasks))
+                [r["agent_id"] for r in self.context["subagent_registry"]] if registered else tasks.tasks))
             for identity in ids:
                 if registered:
                     self._worker(identity)
@@ -133,12 +137,12 @@ class AgentLifecycle:
             live = [tasks.tasks[i] for i in ids if i in tasks.tasks and not tasks.tasks[i].done()]
             def snapshot():
                 if registered:
-                    inventory = {r["agent_id"]: r for r in self._inventory()}
+                    inventory = {r["agent_id"]: r for r in self._inventory(set(ids))}
                 else:
                     # Legacy standalone tools can own only transient task records.
                     # Never use this fallback to bypass a session's worker registry.
                     inventory = {i: {"agent_id": i, "status": "running", **tasks.results.get(i, {}),
-                        "pending": not tasks.tasks[i].done(), "executing": i in tasks.running} for i in ids}
+                        "pending": not tasks.tasks[i].done() or tasks.receipt_pending(i), "executing": i in tasks.running} for i in ids}
                 return [inventory[i] for i in ids]
             def finished(row):
                 return row["status"] not in {"queued", "running"} and not row["pending"]
@@ -148,8 +152,8 @@ class AgentLifecycle:
             if live and not met(rows):
                 await asyncio.wait(live, timeout=timeout_ms / 1000,
                     return_when=asyncio.ALL_COMPLETED if wait_for == "all" else asyncio.FIRST_COMPLETED)
-            rows = snapshot()
-            tasks.delivered.update(r["agent_id"] for r in rows if r["status"] not in {"queued", "running"})
+                rows = snapshot()
+            tasks.delivered.update(r["agent_id"] for r in rows if finished(r))
             return encode({"agents": rows, "wait_for": wait_for, "condition_met": met(rows),
                 "finished_agent_ids": [r["agent_id"] for r in rows if finished(r)],
                 "pending_agent_ids": [r["agent_id"] for r in rows if not finished(r)],
@@ -168,7 +172,7 @@ class AgentLifecycle:
         if action == "result":
             if not running and contact_host and (status != "completed" or row.get("outcome_unknown") or row.get("running_commands") != 0):
                 await self._remote_handle(row).refresh()
-            return encode(next(r for r in self._inventory() if r["agent_id"] == agent_id))
+            return encode(self._inventory({agent_id})[0])
         if action == "cancel":
             if running or tasks.receipt_pending(agent_id):
                 await tasks.cancel(agent_id)
@@ -185,7 +189,7 @@ class AgentLifecycle:
                 await self.context["shell_task_manager"].close(owner=agent_id)
             current = self._worker(agent_id)
             if current.get("status") not in {"cancelled", "completed", "crashed", "closed"} and not current.get("outcome_unknown"):
-                await self._write_subagent_registry_record({"agent_id": agent_id, "status": "cancelled", "finished_at": int(time.time() * 1000)})
+                await self._write_subagent_registry_record({**cancelled_worker(agent_id), "finished_at": int(time.time() * 1000)})
             current = self._worker(agent_id)
             return encode({"agent_id": agent_id, "status": current["status"], "executing": False,
                 **({"external_recovery": current["external_recovery"]} if current.get("external_recovery") else {})})
@@ -207,16 +211,27 @@ class AgentLifecycle:
                 raise ValueError("A message prompt is required")
             message = {"id": str(uuid.uuid4()), "text": prompt, "at": int(time.time() * 1000)}
 
+            rejected = None
+
             def enqueue():
+                nonlocal rejected
                 current = self._worker(agent_id)
                 if current.get("status") == "closed":
-                    raise ValueError("Worker is closed")
+                    rejected = ToolErrorText("Worker is closed", error_code="worker_closed", execution_status="not_executed")
+                    return None
                 pending = list(current.get("pending_messages", []))
                 if len(pending) >= 100:
-                    raise ValueError("Worker mailbox is full")
-                return {"agent_id": agent_id, "pending_messages": pending + [message], "pending_message_count": len(pending) + 1}
+                    rejected = ToolErrorText("Worker mailbox is full", error_code="mailbox_full", execution_status="not_executed")
+                    return None
+                # User instructions take precedence over a pending synthesis hint,
+                # regardless of the order in which concurrent persistence checks finish.
+                index = next((i for i, item in enumerate(pending) if item.get("kind") == "settle"), len(pending))
+                pending.insert(index, message)
+                return {"agent_id": agent_id, "pending_messages": pending, "pending_message_count": len(pending)}
 
             await self._write_subagent_registry_record(enqueue)
+            if rejected is not None:
+                return rejected
             signal = tasks.input_events.get(agent_id)
             if signal is not None:
                 signal.set()
@@ -278,9 +293,8 @@ class AgentLifecycle:
             description=row.get("description", ""), resume_state=state, connection_binding=copy.deepcopy(row.get("connection_binding")))
         tasks.launch(agent_id, work, on_cancelled_before_start=self.context.get("register_subagent_record"))
         if not run_in_background:
-            await tasks.tasks[agent_id]
-            tasks.delivered.add(agent_id)
-        return encode(next(r for r in self._inventory() if r["agent_id"] == agent_id))
+            await tasks.join([agent_id])
+        return encode(self._inventory({agent_id})[0])
 
     async def _resume_queue(self, identities=None):
         from xuloom.agents.collaboration import require_delegation, admit
@@ -322,7 +336,7 @@ class AgentLifecycle:
                 coroutine.close()
             raise
         ids = {r["agent_id"] for r in rows}
-        return json.dumps({"agents": [r for r in self._inventory() if r["agent_id"] in ids], "resumed": len(pending)}, ensure_ascii=False)
+        return json.dumps({"agents": self._inventory(ids), "resumed": len(pending)}, ensure_ascii=False)
 
     async def _request_worker_summaries(self, identities):
         """One safe-boundary settlement request per native worker invocation."""

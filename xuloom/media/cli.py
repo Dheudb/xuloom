@@ -63,6 +63,22 @@ def configure(parent):
     default.add_argument("--clear", action="store_true"); default.add_argument("--json", action="store_true")
 
 
+def _operation(receipt, needed):
+    from xuloom.features.receipt_view import outcome_fields
+    fields = outcome_fields(receipt)
+    execution = fields.get("execution_status")
+    if needed:
+        return {"ok": False, "reason": "approval_required", **fields}
+    if execution in ("cancelled", "interrupted", "uncertain", "not_executed", "failed"):
+        return {"ok": False, "reason": execution, **fields}
+    if fields.get("delivery_status") in ("failed", "filtered"):
+        return {"ok": False, "reason": "delivery_" + fields["delivery_status"], **fields}
+    if execution == "running":
+        return {"ok": True, "reason": "running", **fields}
+    ok = execution == "success" if execution else not receipt["is_error"]
+    return {"ok": ok, "reason": "completed" if ok else "failed", **fields}
+
+
 async def dispatch(args, emit):
     if args.action == 'rename':
         return {'models': config.rename_connection(args.connection, args.name)}
@@ -85,7 +101,7 @@ async def dispatch(args, emit):
         try:
             receipt, record = await run_submit(engine, values)
             needed = bool(getattr(engine, "_noninteractive_approval_required", False))
-            return {"ok": not receipt["is_error"], "reason": "approval_required" if needed else "failed" if receipt["is_error"] else "completed",
+            return {**_operation(receipt, needed),
                     "session_id": engine.session_id, "receipt": receipt, "job": record, "generation_completed": bool(record and record["phase"] == "downloaded")}
         finally:
             await engine.aclose()
@@ -128,7 +144,7 @@ async def dispatch(args, emit):
         try:
             receipt, record = await run_control(engine, args.action, args.job_id, args.wait_ms)
             needed = bool(getattr(engine, "_noninteractive_approval_required", False))
-            return {"ok": not receipt["is_error"], "reason": "approval_required" if needed else "failed" if receipt["is_error"] else "completed",
+            return {**_operation(receipt, needed),
                 "job": record, "generation_completed": record["phase"] == "downloaded"}
         finally:
             await engine.aclose()

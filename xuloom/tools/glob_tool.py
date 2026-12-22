@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, List, Optional, Tuple
 from pydantic import BaseModel, Field
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.tools.result import ToolErrorText
 
 
 MAX_PATTERN_CHARACTERS = 4096
@@ -132,7 +133,7 @@ class GlobTool(BaseAgenticTool):
         base_path = Path(path or os.getcwd())
 
         if not base_path.exists() or not base_path.is_dir():
-            return f"Error: '{base_path}' is not a valid directory path."
+            return ToolErrorText(f"Error: '{base_path}' is not a valid directory path.", error_code="invalid_arguments", execution_status="not_executed")
 
         # Ignore noisy heavy vendor/compiled directories
         ignore_dirs = {".git", "node_modules", "venv", "env", "__pycache__", ".idea", ".vscode", "dist", "build"}
@@ -191,4 +192,4 @@ class GlobTool(BaseAgenticTool):
             return "\n".join(matches)
 
         except Exception as e:
-            return f"Error exploring local directory map: {str(e)}"
+            return ToolErrorText(f"Error exploring local directory map: {str(e)}")

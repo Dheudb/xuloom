@@ -3,6 +3,14 @@ import asyncio
 from collections import deque
 import inspect
 
+from xuloom.observability.metrics import record_agent_result
+
+
+def cancelled_worker(agent_id):
+    """Keep registry and foreground/background receipts consistent after a stop."""
+    return {"agent_id": agent_id, "status": "cancelled", "phase": "cancelled",
+            "receipt": {"status": "cancelled", "legacy_status": "cancelled", "reason": "cancelled", "ok": False}}
+
 
 class SubagentTasks:
     def __init__(self, limit=None, queue_limit=None):
@@ -17,6 +25,8 @@ class SubagentTasks:
         self.pending = deque()
         self._condition = None
         self._closing = False
+        self._close_task = None
+        self._stopping = set()
         self._awaiting_callback = set()
         self._finalizers = {}
 
@@ -31,9 +41,10 @@ class SubagentTasks:
             raise ValueError("Subagent task owner is closing; new tasks are not accepted")
         if self.limit is not None and self.limit <= 0:
             raise ValueError("Subagent execution is disabled")
-        outstanding = sum(not task.done() for task in self.tasks.values())
-        if self.limit is not None and self.queue_limit is not None and max(0, outstanding + count - self.limit) > self.queue_limit:
-            raise ValueError("Subagent queue capacity is exhausted")
+        if self.limit is not None and self.queue_limit is not None:
+            outstanding = sum(not task.done() for task in self.tasks.values())
+            if max(0, outstanding + count - self.limit) > self.queue_limit:
+                raise ValueError("Subagent queue capacity is exhausted")
 
     async def _enter(self, identity):
         if self._condition is None:
@@ -67,6 +78,8 @@ class SubagentTasks:
         self._finalizers[task] = (writer, receipt, asyncio.create_task(persist()))
 
     async def _flush_receipt(self, task):
+        if task.cancelled() and task in self._awaiting_callback:
+            await asyncio.sleep(0)
         if task not in self._finalizers:
             return
         writer, receipt, pending = self._finalizers[task]
@@ -83,12 +96,14 @@ class SubagentTasks:
             raise
         self._finalizers.pop(task, None)
 
+    async def _await_cancellation_callbacks(self):
+        # gather() on already-done tasks can return before their callbacks have
+        # registered the cancellation receipts on newer event loops.
+        if any(task.cancelled() for task in self._awaiting_callback):
+            await asyncio.sleep(0)
+
     async def settle_before_final(self):
-        # A task can already be cancelled one loop tick before its callback
-        # registers the writer. Join those callbacks before inspecting receipts.
-        cancelled = [task for task in self._awaiting_callback if task.cancelled()]
-        if cancelled:
-            await asyncio.gather(*cancelled, return_exceptions=True)
+        await self._await_cancellation_callbacks()
         for task in list(self._finalizers):
             if task not in self._finalizers:
                 continue
@@ -144,7 +159,7 @@ class SubagentTasks:
                 self.results[agent_id] = result
                 return result
             except asyncio.CancelledError:
-                self.results[agent_id] = {"agent_id": agent_id, "status": "cancelled", "result": "Cancelled by user"}
+                self.results[agent_id] = {**cancelled_worker(agent_id), "result": "Cancelled by user"}
                 if not entered:
                     coroutine.close()
                 raise
@@ -160,11 +175,12 @@ class SubagentTasks:
         self._awaiting_callback.add(task)
         def settled(completed):
             self._awaiting_callback.discard(completed)
+            self._stopping.discard(completed)
             if completed.cancelled() and not started:
                 coroutine.close()
                 if agent_id in self.pending:
                     self.pending.remove(agent_id)
-                self.results[agent_id] = {"agent_id": agent_id, "status": "cancelled", "result": "Cancelled before execution"}
+                self.results[agent_id] = {**cancelled_worker(agent_id), "result": "Cancelled before execution"}
                 if self._condition is not None and not self._closing:
                     async def wake():
                         async with self._condition:
@@ -172,28 +188,73 @@ class SubagentTasks:
                     asyncio.create_task(wake())
             if completed.cancelled() and not entered and on_cancelled_before_start:
                 self._start_receipt(completed, on_cancelled_before_start, self.results[agent_id])
+            if completed.cancelled():
+                status = "cancelled"
+            elif completed.exception() is not None:
+                status = "crashed"
+            else:
+                result = completed.result()
+                status = "completed"
+                if isinstance(result, dict):
+                    status = "uncertain" if result.get("outcome_unknown") else result.get("status", status)
+            record_agent_result(status)
         task.add_done_callback(settled)
         self.tasks[agent_id] = task
+
+    def _request_stop(self, task):
+        # A second cancel() can inject CancelledError into the worker's finally
+        # while it persists a receipt or closes an owned resource.
+        if not task.done() and task not in self._stopping:
+            self._stopping.add(task)
+            if not getattr(task, "cancelling", lambda: 0)():
+                task.cancel()
+
+    async def join(self, identities):
+        """Join a foreground batch without treating one worker's stop as a parent abort."""
+        owned = {identity: self.tasks[identity] for identity in identities}
+        group = asyncio.gather(*owned.values(), return_exceptions=True)
+        try:
+            outcomes = await asyncio.shield(group)
+        except asyncio.CancelledError:
+            for task in owned.values():
+                self._request_stop(task)
+            await asyncio.shield(group)
+            for task in owned.values():
+                await self._flush_receipt(task)
+            raise
+        for index, (identity, task) in enumerate(owned.items()):
+            if isinstance(outcomes[index], asyncio.CancelledError):
+                await self._flush_receipt(task)
+                outcomes[index] = {**cancelled_worker(identity), "result": "Cancelled"}
+            elif isinstance(outcomes[index], BaseException):
+                raise outcomes[index]
+        self.delivered.update(identity for identity, task in owned.items() if self.tasks.get(identity) is task)
+        return outcomes
 
     async def cancel(self, agent_id):
         task = self.tasks.get(agent_id)
         if task is None:
             raise ValueError("Unknown background subagent")
-        if not task.done():
-            task.cancel()
-        outcome = (await asyncio.gather(task, return_exceptions=True))[0]
+        self._request_stop(task)
+        outcome = (await asyncio.shield(asyncio.gather(task, return_exceptions=True)))[0]
         await self._flush_receipt(task)
         if isinstance(outcome, BaseException) and not isinstance(outcome, asyncio.CancelledError):
             raise outcome
-        return self.results.get(agent_id, {"agent_id": agent_id, "status": "cancelled"})
+        return self.results.get(agent_id, cancelled_worker(agent_id))
 
     async def close(self):
-        self._closing = True
-        try:
+        if self._close_task is None:
+            self._closing = True
             tasks = list(self.tasks.values())
             for task in tasks:
-                task.cancel()
+                self._request_stop(task)
+            self._close_task = asyncio.create_task(self._close(tasks))
+        await asyncio.shield(self._close_task)
+
+    async def _close(self, tasks):
+        try:
             outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+            await self._await_cancellation_callbacks()
             receipts = await asyncio.gather(*(self._flush_receipt(task) for task in list(self._finalizers)),
                                             return_exceptions=True)
             failures = [value for value in outcomes if isinstance(value, BaseException)
@@ -209,6 +270,7 @@ class SubagentTasks:
                 raise failures[0]
         finally:
             self._closing = False
+            self._close_task = None
 
     def completed(self):
         ready = {key: row for key, row in self.results.items()

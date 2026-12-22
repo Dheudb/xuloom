@@ -2,6 +2,7 @@ import os
 import json
 from pydantic import BaseModel, Field
 from xuloom.tools.base import BaseAgenticTool
+from xuloom.tools.result import ToolErrorText
 
 class LspToolInput(BaseModel):
     action: str = Field(..., description="Action to perform: 'definition', 'references', or 'hover'")
@@ -35,18 +36,18 @@ Note: LSP servers must be configured for the file type. If no server is availabl
     async def execute(self, action: str, absolute_path: str, line: int, character: int) -> str:
         lsp_manager = self.context.get("lsp_manager")
         if not lsp_manager:
-            return "Error: Language Server Manager is currently offline or unconfigured. You must stick to 'grep_tool' blindly."
+            return ToolErrorText("Error: Language Server Manager is currently offline or unconfigured. Use an available file search tool instead.", error_code="dependency_unavailable", execution_status="not_executed")
             
         abs_path = os.path.abspath(absolute_path)
         normalized_path = abs_path.replace('\\\\', '/')
         uri = f"file://{normalized_path}"
         
         if not os.path.exists(abs_path):
-            return f"Error: Target file {abs_path} does not exist on disk."
+            return ToolErrorText(f"Error: Target file {abs_path} does not exist on disk.", error_code="file_not_found")
             
         server_info = await lsp_manager.get_or_create_server(abs_path)
         if not server_info:
-            return f"Error: Cannot find a supported Language Server backend for file '{abs_path}'."
+            return ToolErrorText(f"Error: Cannot find a supported Language Server backend for file '{abs_path}'.", error_code="dependency_unavailable", execution_status="not_executed")
             
         lsp, lang_id = server_info
             
@@ -78,7 +79,7 @@ Note: LSP servers must be configured for the file type. If no server is availabl
             elif action == 'hover':
                 res = await lsp.send_request("textDocument/hover", params, timeout=5.0)
             else:
-                return f"Error: Unrecognized LSP action '{action}'"
+                return ToolErrorText(f"Error: Unrecognized LSP action '{action}'", error_code="invalid_arguments", execution_status="not_executed")
                 
             if not res:
                 return f"LSP daemon returned empty response (No references or definition found for line {line} char {character}). Is it a standard keyword?"
@@ -90,4 +91,4 @@ Note: LSP servers must be configured for the file type. If no server is availabl
             return dump
             
         except Exception as e:
-            return f"Error communicating via JSON-RPC LSP Bridge: {str(e)}"
+            return ToolErrorText(f"Error communicating via JSON-RPC LSP Bridge: {str(e)}")

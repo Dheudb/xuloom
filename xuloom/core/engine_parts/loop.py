@@ -8,12 +8,14 @@ from typing import Any, List, Optional
 from xuloom.core.messages import create_assistant_message, create_tool_result_message, create_user_message, get_msg_uuid
 from xuloom.core.model_stream import AbortRequestedError
 from xuloom.core.reasoning import configured_profile
-from xuloom.core.run_result import PersistenceError, RunResult, finish_run, finish_completed
+from xuloom.core.runtime_policy import policy_for
+from xuloom.core.run_result import PersistenceError, RunResult, finish_run_async
 from xuloom.core.session_lock import SessionBusyError, SessionConflictError
 from xuloom.core.tool_execution import restore_tool_activity
 from xuloom.core import tool_feedback, tool_names
 from xuloom.observability.metrics import observe_event, measure_run
 from xuloom.core.engine_state import EngineState
+from xuloom.core.runtime_state import LoopState
 
 NOT_CONFIGURED_MESSAGE = (
     "Model not configured. Python: pass EngineConfig(model=..., model_provider=\"openai\" or \"anthropic\", "
@@ -41,12 +43,10 @@ class TurnLoopMixin(EngineState):
 
     def set_structured_output_request(self, request: Optional[dict]):
         result = self.structured_output_manager.set_request(request)
-        self.tool_context["structured_output_state"] = self.structured_output_manager.export_state()
         return result
 
     def clear_structured_output_request(self):
         self.structured_output_manager.clear()
-        self.tool_context["structured_output_state"] = self.structured_output_manager.export_state()
 
     def _build_structured_output_feedback(self, reason: str) -> str:
         return (
@@ -129,9 +129,9 @@ class TurnLoopMixin(EngineState):
             await result
 
 
-    def _build_loop_state(self) -> dict:
+    def _build_loop_state(self) -> LoopState:
         env_max = os.environ.get("XULOOM_MAX_TURNS", "")
-        max_turns = None if env_max.strip().lower() == "unlimited" else (int(env_max) if env_max.isdigit() else 1000)
+        max_turns = None if env_max.strip().lower() == "unlimited" else (int(env_max) if env_max.isdigit() else policy_for(self).max_turns)
         if hasattr(self, "_max_turns_override") and self._max_turns_override:
             max_turns = self._max_turns_override
         output_budget = getattr(self, "_output_budget_override", None) or None
@@ -162,7 +162,6 @@ class TurnLoopMixin(EngineState):
         }
         self.loop_transition_history.insert(0, record)
         self.loop_transition_history = self.loop_transition_history[:20]
-        self.tool_context["loop_transition_history"] = self.loop_transition_history
         await self._emit_stream_event(event_callback, {
             "type": "loop_transition",
             **record,
@@ -195,13 +194,15 @@ class TurnLoopMixin(EngineState):
             "xuloom.resume": bool(resume), "gen_ai.request.model": self.primary_model})
         try:
             with self.tracer.activate(span), measure_run(self) as metrics:
-                result = await self._run_task(
-                    user_input, sys_print_callback=sys_print_callback, event_callback=event_callback,
-                    input_blocks=input_blocks, attachments=attachments, display_text=display_text,
-                    selected_skills=selected_skills, resume=resume, takeover=takeover)
-        except PersistenceError as error:
-            # Inbox delivery and error recovery can fail outside the sampling try block.
-            result = finish_run(self, str(error), "persistence_error")
+                try:
+                    result = await self._run_task(
+                        user_input, sys_print_callback=sys_print_callback, event_callback=event_callback,
+                        input_blocks=input_blocks, attachments=attachments, display_text=display_text,
+                        selected_skills=selected_skills, resume=resume, takeover=takeover)
+                except PersistenceError as error:
+                    # Include inbox/recovery failures and their final publication in run metrics.
+                    result = await finish_run_async(self, str(error), "persistence_error")
+                metrics.finish(result, takeover)
         except BaseException as error:
             self.tracer.end(span, error=error, **self._run_span_totals())
             raise
@@ -235,7 +236,7 @@ class TurnLoopMixin(EngineState):
             try:
                 await consume(self, event_callback)
             except PersistenceError as error:
-                return finish_run(self, str(error), 'persistence_error')
+                return await finish_run_async(self, str(error), 'persistence_error')
             mailbox = await self._drain_inbound_messages()
             loop_state["turn_count"] += 1
             turn_count = loop_state["turn_count"]
@@ -275,8 +276,7 @@ class TurnLoopMixin(EngineState):
                         session_output_budget=loop_state["session_output_budget"],
                         output_tokens_used=self.session_token_usage.get("output_tokens", 0),
                     )
-                    self.persist_session_state()
-                    return finish_run(self, "已达到已设置的输出 Token 预算，已有结果已保存。", 'budget_exhausted')
+                    return await finish_run_async(self, "已达到已设置的输出 Token 预算，已有结果已保存。", 'budget_exhausted')
                 blocked = None if offline else self.cost_meter.blocked_reason(loop_state.get("active_model"), connection=self.tool_context.get("pricing_connection_id"))
                 if blocked:  # compaction may have spent the rest of the budget
                     return await self._stop_for_cost(blocked, turn_count, event_callback)
@@ -433,7 +433,7 @@ class TurnLoopMixin(EngineState):
                     continue
                 return outcome
 
-        return finish_run(self, ("[bold red]System Halt:[/bold red] "
+        return await finish_run_async(self, ("[bold red]System Halt:[/bold red] "
             f"Max internal reasoning turns ({loop_state['max_turns']}) reached without returning an answer."), 'turn_limit')
 
     async def _begin_run(self, user_input, *, sys_print_callback, event_callback, input_blocks, attachments,
@@ -459,7 +459,7 @@ class TurnLoopMixin(EngineState):
             validate_media(input_history,
                 self._input_contract(self.primary_model))
         except UnsupportedInput as error:
-            return finish_run(self, str(error), 'unsupported_input'), None, None
+            return await finish_run_async(self, str(error), 'unsupported_input'), None, None
         if self.agent_depth == 0 and not resume:
             from xuloom.agents.collaboration import new_run, policy
             profile = policy(self.collaboration_mode, self.tool_context["skill_registry"].settings(), edition=self.config.edition)
@@ -473,7 +473,7 @@ class TurnLoopMixin(EngineState):
             user_input, input_blocks, display_text, selected_skills, completion, event_callback)
 
         if not self.is_configured:
-            return finish_run(self, NOT_CONFIGURED_MESSAGE, 'not_configured'), None, None
+            return await finish_run_async(self, NOT_CONFIGURED_MESSAGE, 'not_configured'), None, None
 
         if resume:
             from xuloom.core.messages import original_user_message
@@ -500,7 +500,7 @@ class TurnLoopMixin(EngineState):
                 "UserPromptSubmit", prompt=user_input if display_text is None else display_text,
                 attachments=len(attachments or []), selected_skills=list(selected_skills or [])), queue_context=False)
             if prompt_hook.decision == "block":
-                return finish_run(self, "已被 UserPromptSubmit Hook 拦截：" + (prompt_hook.reason or "未说明原因"),
+                return await finish_run_async(self, "已被 UserPromptSubmit Hook 拦截：" + (prompt_hook.reason or "未说明原因"),
                                   'hook_blocked'), None, None
             user_msg = create_user_message(input_blocks if input_blocks is not None else user_input, origin="human")
             if attachments:
@@ -532,9 +532,9 @@ class TurnLoopMixin(EngineState):
             try:
                 await recover(self, user_msg, event_callback=event_callback, sys_print_callback=sys_print_callback)
             except (ValueError, PersistenceError) as error:
-                return finish_run(self, str(error), 'delegation_recovery_error'), None, None
+                return await finish_run_async(self, str(error), 'delegation_recovery_error'), None, None
             except AbortRequestedError:
-                return finish_run(self, "Ultra recovery cancelled; existing receipts were retained.", 'cancelled'), None, None
+                return await finish_run_async(self, "Ultra recovery cancelled; existing receipts were retained.", 'cancelled'), None, None
         return None, user_msg, completion
 
     async def _apply_selected_skills(self, user_input, input_blocks, display_text, selected_skills, completion, event_callback):
@@ -715,7 +715,6 @@ class TurnLoopMixin(EngineState):
                 "retrying": True, "attempt": input_failures,
                 "detail": "Invalid tool input; see the rejected call's tool result."})
             sys_print_callback(message)
-            self.persist_session_state()
         else:
             counters["input_failures"] = 0
 
@@ -781,6 +780,7 @@ class TurnLoopMixin(EngineState):
             return await self._recover_empty_response(assistant_message, loop_state, turn_count, event_callback)
         loop_state["empty_response_streak"] = 0
 
+        completion.refresh(self.tool_context["command_sessions"], self.agent_id)
         if completion.pending:
             return await self._guard_workflow_completion(completion, assistant_message, loop_state, turn_count, event_callback)
 
@@ -796,7 +796,7 @@ class TurnLoopMixin(EngineState):
                 await self._record_loop_transition("plan_mode_guard_exhausted", turn=turn_count, event_callback=event_callback)
                 await self._emit_stream_event(event_callback, {"type": "model_retry", "retrying": False,
                     "message": message, "attempt": 2, "limit": 2})
-                return finish_run(self, message, "plan_incomplete")
+                return await finish_run_async(self, message, "plan_incomplete")
             loop_state["plan_mode_guard_retries"] = loop_state.get("plan_mode_guard_retries", 0) + 1
             from xuloom.core.messages import plan_actions
             pfp = self.plan_manager.plan_file_path
@@ -833,7 +833,7 @@ class TurnLoopMixin(EngineState):
                     event_callback=event_callback, retries=loop_state["structured_output_retries"], detail=structured_reason)
                 await self._emit_stream_event(event_callback, {"type": "model_retry", "retrying": False,
                     "message": message, "attempt": 2, "limit": 2, "detail": structured_reason})
-                return finish_run(self, message, "structured_output_error")
+                return await finish_run_async(self, message, "structured_output_error")
             loop_state["structured_output_retries"] += 1
             self.messages.append(create_user_message(
                 self._build_structured_output_feedback(structured_reason),
@@ -881,7 +881,7 @@ class TurnLoopMixin(EngineState):
                     event_callback=event_callback, detail=stop_hook_decision.reason)
                 await self._emit_stream_event(event_callback, {"type": "model_retry", "retrying": False,
                     "message": message, "attempt": 2, "limit": 2, "detail": stop_hook_decision.reason})
-                return finish_run(self, message, "stop_hook_blocked")
+                return await finish_run_async(self, message, "stop_hook_blocked")
             loop_state["stop_hook_retries"] += 1
             self.messages.append(create_user_message(
                 self._build_stop_hook_feedback(
@@ -912,39 +912,43 @@ class TurnLoopMixin(EngineState):
         )
         if self.abort_event.is_set():
             raise AbortRequestedError("Abort requested before turn finalization.")
-        # Delegated runs own their transcript, not project-wide
-        # durable memories or untracked post-completion model jobs.
-        if not any(self.tool_context.get(key) for key in ("delegation", "review_scope", "side_chat")):
-            estimated_tokens = self.compactor.estimate_tokens(self.messages)
-            await self.session_memory_manager.maybe_extract(
-                self.messages, estimated_tokens,
-            )
-            if self.abort_event.is_set():
-                raise AbortRequestedError("Abort requested during final memory extraction.")
-            self.memory_extractor.record_turn()
-            await self.memory_extractor.maybe_extract(self.messages)
         mailbox = self.tool_context.get("delegated_mailbox")
         pending = mailbox() if mailbox else []
-        # finish_run writes the complete snapshot when no message needs delivery.
-        if (pending or self.user_inbox) and not self.persist_session_state():
-            raise PersistenceError("Could not save the reply before processing pending messages.")
-        settled = {m["id"] for m in pending if m.get("kind") == "settle"}
-        if settled:
-            # This already-validated final result satisfies a settlement nudge.
-            # A real parent/user instruction still requires another turn.
-            self.tool_context["ack_delegated_mailbox"](settled)
-            pending = [m for m in pending if m["id"] not in settled]
-        if self.user_inbox or pending:
+        # A pending delivery must not be acknowledged before the reply is durable.
+        if pending or self.user_inbox:
+            await self._confirm_checkpoint()
+        def needs_turn(messages):
+            # A validated final result satisfies a synthesis request, including
+            # one that arrived while the final checkpoint was being written.
+            settled = {m["id"] for m in messages if m.get("kind") == "settle"}
+            if settled:
+                self.tool_context["ack_delegated_mailbox"](settled)
+            return self.user_inbox or any(m.get("kind") != "settle" for m in messages)
+
+        if needs_turn(pending):
             # A message accepted while the model was streaming is
             # still part of this assignment, not a completed reply.
             return _CONTINUE
         if self.abort_event.is_set():
             raise AbortRequestedError("Abort requested before completion checkpoint.")
-        result = await finish_completed(self, final_answer)
-        if result.ok and (self.user_inbox or (mailbox and mailbox())):
+        # Count eligible turns in the checkpoint, but never launch auxiliary
+        # model calls on behalf of an unconfirmed or superseded reply.
+        remember = not any(self.tool_context.get(key) for key in ("delegation", "review_scope", "side_chat"))
+        if remember:
+            self.memory_extractor.record_turn()
+        result = await finish_run_async(self, final_answer, "completed")
+        if result.ok and needs_turn(mailbox() if mailbox else []):
             return _CONTINUE
         if self.abort_event.is_set():
             raise AbortRequestedError("Abort requested during completion checkpoint.")
+        if result.ok and remember:
+            estimated_tokens = self.compactor.estimate_tokens(self.messages)
+            await self.session_memory_manager.maybe_extract(self.messages, estimated_tokens)
+            if self.abort_event.is_set():
+                raise AbortRequestedError("Abort requested during final memory extraction.")
+            await self.memory_extractor.maybe_extract(self.messages)
+            if self.abort_event.is_set():
+                raise AbortRequestedError("Abort requested after memory extraction.")
         return result
 
     async def _guard_workflow_completion(self, completion, assistant_message, loop_state, turn_count, event_callback):
@@ -973,4 +977,4 @@ class TurnLoopMixin(EngineState):
         if retrying:
             await self._confirm_checkpoint()
             return _CONTINUE
-        return finish_run(self, ("[bold red]System Halt:[/bold red] " + message), 'workflow_incomplete')
+        return await finish_run_async(self, ("[bold red]System Halt:[/bold red] " + message), 'workflow_incomplete')
