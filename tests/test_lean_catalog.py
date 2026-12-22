@@ -20,9 +20,9 @@ class LeanCatalogTests(unittest.IsolatedAsyncioTestCase):
         return {item.get('function', item)['name'] for item in self.engine._get_anthropic_tools_schema()}
 
     async def test_default_catalog_is_small_and_activation_survives_restore(self):
-        self.assertEqual(self.names(), {'command_tool', 'file_read_tool', 'file_edit_tool', 'file_write_tool',
-            'tool_search_tool', 'ask_user_question_tool', 'grep_tool', 'glob_tool', 'spawn_agent',
-            'web_search_tool', 'web_fetch_tool', 'skill_tool'})
+        from xuloom.core.command_contract import shell_name
+        self.assertEqual(self.names(), {shell_name(self.engine), 'Read', 'Edit', 'Write', 'ToolSearch',
+            'AskUserQuestion', 'Grep', 'Glob', 'Agent', 'WebSearch', 'WebFetch', 'Skill'})
         self.assertIn('agent_tool', self.engine.available_tools)
         expected_shell = 'cmd.exe' if os.name == 'nt' else '/bin/sh'
         self.assertIn('shell: ' + expected_shell, self.engine.context_builder.generate_system_prompt())
@@ -40,12 +40,12 @@ class LeanCatalogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ultra_plan_and_custom_tools_remain_visible(self):
         self.engine.set_collaboration_mode('ultra', persist=False)
-        self.assertTrue({'spawn_agent', 'web_search_tool', 'web_fetch_tool', 'file_read_tool'} <= self.names())
+        self.assertTrue({'Agent', 'WebSearch', 'WebFetch', 'Read'} <= self.names())
         self.assertNotIn('ultra_prepare', self.names())
         self.assertIn('ultra_answer', self.engine.available_tools, 'Saved legacy calls remain executable, but are not advertised for greetings')
         self.engine.tool_context['collaboration_run']['assessment']={'kind':'work'}
-        self.assertIn('spawn_agent', self.names())
-        self.assertTrue({'web_search_tool', 'web_fetch_tool'} <= self.names())
+        self.assertIn('Agent', self.names())
+        self.assertTrue({'WebSearch', 'WebFetch'} <= self.names())
         self.engine.set_mode('plan')
         self.assertNotIn('bash_tool', self.names())
         self.assertIn('exit_plan_mode', self.names())
@@ -63,16 +63,16 @@ class LeanCatalogTests(unittest.IsolatedAsyncioTestCase):
     async def test_explicit_role_tool_list_needs_no_discovery_tool(self):
         from xuloom.agents.role_runtime import configure_role
         configure_role(self.engine, {'system_prompt': 'Find evidence'}, allowed_tools=['grep_tool'])
-        self.assertEqual(self.names(), {'grep_tool'})
+        self.assertEqual(self.names(), {'Grep'})
         self.assertNotIn('tool_search_tool', self.engine.available_tools)
 
     async def test_ultra_search_visibility_cannot_restore_role_denied_tools(self):
         from xuloom.agents.role_runtime import configure_role
         self.engine.set_collaboration_mode('ultra', persist=False)
         configure_role(self.engine, {'web_search': 'disabled'}, allowed_tools=None)
-        self.assertNotIn('web_search_tool', self.names())
-        self.assertNotIn('web_fetch_tool', self.names())
-        self.assertNotIn('spawn_agent', self.names())
+        self.assertNotIn('WebSearch', self.names())
+        self.assertNotIn('WebFetch', self.names())
+        self.assertNotIn('Agent', self.names())
 
     async def test_search_reuses_the_actual_sdk_default_without_guessing_another_host(self):
         self.engine.api_base_url = None

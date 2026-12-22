@@ -25,6 +25,7 @@ function reply(res, text, name, input) {
   } else { chunk({ role: "assistant", content: text }); chunk({}, "stop"); }
   res.end("data: [DONE]\n\n");
 }
+const { requestTool, actionReceipt } = require("./discovery-fixture.cjs");
 const server = http.createServer((req, res) => {
   let raw = ""; req.on("data", (chunk) => raw += chunk);
   req.on("end", () => {
@@ -44,9 +45,10 @@ const server = http.createServer((req, res) => {
         children.push(body);
         return reply(res, ["FIRST_REPLY", "SECOND_REPLY", "THIRD_REPLY"][children.length - 1]);
       }
-      const user = [...body.messages].reverse().find((m) => m.role === "user");
+      const user = [...body.messages].reverse().find((m) => m.role === "user" && ["测试通用框架", "重启后继续", "后台命令测试"].includes(m.content));
+      if (user.content !== "后台命令测试" && requestTool(body, res, "agent_tool")) return;
       const after = body.messages.slice(body.messages.indexOf(user) + 1);
-      const tools = after.filter((m) => m.role === "tool");
+      const tools = after.filter(actionReceipt);
       const result = tools.length ? JSON.parse(tools.at(-1).content) : null;
       if (user.content === "测试通用框架") {
         switch (tools.length) {

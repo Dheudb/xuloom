@@ -2,27 +2,30 @@ import logging
 import copy
 import os
 import time
-import uuid as _uuid
+import hashlib
 from typing import Optional
-from xuloom.core.storage import artifact_directory
+from xuloom.core.storage import IOPath, artifact_directory
 
 
 TOOL_RESULT_BUDGET_CHARS = 200_000
 PREVIEW_CHARS = 2000
-MIN_REPLACE_CHARS = 500
 
 
 class ContentReplacementManager:
-    def __init__(self, base_dir: str = None, session_id: str = None):
+    def __init__(self, base_dir: Optional[str] = None, session_id: Optional[str] = None):
         self.base_dir = base_dir if base_dir is not None else str(artifact_directory())
         self.session_id = session_id
-        self.registry = {}
-        self.cleanup_history = []
+        self._exchange_cache: dict[tuple[int, int], tuple] = {}
+        self._verified: dict[str, tuple] = {}
+        self.registry: dict[str, dict] = {}
+        self.cleanup_history: list[dict] = []
         self.seen_ids: set[str] = set()
         self.replacements: dict[str, str] = {}
 
     def set_session(self, session_id: str):
-        self.session_id = session_id
+        if self.session_id != session_id:
+            self.session_id = session_id
+            self.load_state({})
 
     def get_session_dir(self) -> str:
         if self.session_id:
@@ -87,7 +90,8 @@ class ContentReplacementManager:
             entry["exists"] = os.path.exists(path)
 
     def export_state(self) -> dict:
-        self.mark_existing_entries()
+        # Persistence runs at every tool barrier. Existence is a display hint;
+        # refresh on load/summary and verify again before projecting any output.
         return {
             "session_id": self.session_id,
             "registry": copy.deepcopy(self.registry),
@@ -98,94 +102,124 @@ class ContentReplacementManager:
 
     def load_state(self, payload):
         payload = payload or {}
-        self.session_id = payload.get("session_id", self.session_id)
+        self._exchange_cache = {}
+        self._verified = {}
+        if self.session_id is None:
+            self.session_id = payload.get("session_id")
+        elif payload.get("session_id", self.session_id) != self.session_id:
+            payload = {}
         self.registry = dict(payload.get("registry", {}) or {})
         self.cleanup_history = list(payload.get("cleanup_history", []) or [])[:20]
         self.seen_ids = set(payload.get("seen_ids", []) or [])
         self.replacements = dict(payload.get("replacements", {}) or {})
         self.mark_existing_entries()
 
-    def enforce_budget(self, messages: list, budget: int = 0) -> int:
-        """Walk *messages* in-place and replace oversized tool_result blocks.
+    def verified_archive(self, path, digest, original, *, persist, tool_name, tool_use_id, size, format):
+        """Verify a content-addressed file before referencing it from the request."""
+        from xuloom.core.session_journal import _stamp
+        from xuloom.core.storage import atomic_text, file_hash
+        key = str(path)
+        try:
+            try:
+                stamp = _stamp(path)
+            except FileNotFoundError:
+                if not persist:
+                    return False
+                path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_text(path, original(), create_only=True)
+                stamp = _stamp(path)
+            if os.name == "nt":
+                # Windows ctime is creation time. Restoring mtime after a
+                # same-size edit defeats stat-only checks, so compare bytes.
+                with path.open("rb") as stream:
+                    checksum = hashlib.sha256()
+                    for chunk in iter(lambda: stream.read(65536), b""):
+                        checksum.update(chunk)
+                if checksum.hexdigest() != digest or stamp != _stamp(path):
+                    raise ValueError("Archive failed content verification")
+            elif self._verified.get(key) != (digest, stamp):
+                if file_hash(path) != digest or stamp != _stamp(path):
+                    raise ValueError("Archive changed or failed content verification")
+                self._verified[key] = (digest, stamp)
+            entry = self.registry.get(key)
+            if persist and (not entry or (entry.get("metadata") or {}).get("sha256") != digest):
+                self.register_spill(file_path=key, tool_name=tool_name, tool_use_id=tool_use_id,
+                                    original_content_chars=size, metadata={"format": format, "sha256": digest})
+            return True
+        except (OSError, ValueError) as error:
+            self._verified.pop(key, None)
+            logging.getLogger("xuloom.context").warning("Keeping tool output inline: %s", type(error).__name__)
+            return False
 
-        Per-message semantics (matches Claude Code): each ``role: user``
-        message is evaluated independently.  If the aggregate char size of
-        its tool_result blocks exceeds *budget*, the largest **fresh**
-        (never-before-seen) results are spilled to disk and replaced with
-        a short preview.  Already-seen results keep their prior decision
-        (frozen or already-replaced) so the wire payload is stable across
-        turns.
+    def _preview(self, tid, text, digest, *, persist=False):
+        # Derive both path and preview from the actual result. An old checkpoint's
+        # unscoped ID or a path from another session cannot substitute its text.
+        prefix = hashlib.sha256(tid.encode()).hexdigest()[:16]
+        path = IOPath(self.get_session_dir()) / f"tool-result-{prefix}-{digest}.txt"
+        note = (
+            f"<persisted-output>\n"
+            f"Output too large ({len(text):,} chars). Full output saved to: {path}\n\n"
+            f"Preview (first {PREVIEW_CHARS} chars):\n"
+            f"{text[:PREVIEW_CHARS]}\n...\n</persisted-output>"
+        )
+        if len(note) < len(text) and self.verified_archive(path, digest, lambda: text, persist=persist,
+                tool_name="", tool_use_id=tid, size=len(text), format="tool_preview_text"):
+            return note
+        return None
 
-        Returns the number of blocks newly replaced this call.
-        """
+    def apply_previews(self, messages):
+        for message in messages:
+            if message.get("role") != "user" or not isinstance(message.get("content"), list):
+                continue
+            for block in message["content"]:
+                if not isinstance(block, dict) or block.get("type") != "tool_result":
+                    continue
+                text = block.get("content")
+                if isinstance(text, str) and len(text) > PREVIEW_CHARS and isinstance(block.get("tool_use_id"), str):
+                    digest = hashlib.sha256(text.encode()).hexdigest()
+                    tid = block.get("tool_use_id") or ""
+                    if f"v2:{digest}:{tid}" in self.replacements:
+                        block["content"] = self._preview(tid, text, digest) or text
+
+    def enforce_budget(self, messages: list, budget: int = 0, *, stopped=None) -> int:
+        """Budget each result batch independently, in place on the supplied request view."""
         budget = budget or TOOL_RESULT_BUDGET_CHARS
         newly_replaced = 0
-
         for msg in messages:
-            if msg.get("role") != "user":
+            if msg.get("role") != "user" or not isinstance(msg.get("content"), list):
                 continue
-            content = msg.get("content")
-            if not isinstance(content, list):
-                continue
-
-            candidates: list[dict] = []
-            for block in content:
-                if not (isinstance(block, dict) and block.get("type") == "tool_result"):
+            remaining = 0
+            fresh = []
+            for block in msg["content"]:
+                if stopped is not None and stopped.is_set():
+                    return newly_replaced
+                if not isinstance(block, dict) or block.get("type") != "tool_result":
                     continue
-                tid = block.get("tool_use_id", "")
-                text = block.get("content", "")
+                tid = block.get("tool_use_id") or ""
+                text = block.get("content")
                 if not isinstance(text, str):
                     continue
-                candidates.append({"block": block, "tid": tid, "size": len(text)})
-
-            if not candidates:
-                continue
-
-            reapply: list[dict] = []
-            frozen: list[dict] = []
-            fresh: list[dict] = []
-            for c in candidates:
-                tid = c["tid"]
-                if tid in self.replacements:
-                    reapply.append(c)
-                elif tid in self.seen_ids:
-                    frozen.append(c)
-                else:
-                    fresh.append(c)
-
-            for c in reapply:
-                c["block"]["content"] = self.replacements[c["tid"]]
-
-            if not fresh:
-                for c in candidates:
-                    self.seen_ids.add(c["tid"])
-                continue
-
-            frozen_size = sum(c["size"] for c in frozen)
-            fresh_size = sum(c["size"] for c in fresh)
-
-            if frozen_size + fresh_size <= budget:
-                for c in candidates:
-                    self.seen_ids.add(c["tid"])
-                continue
-
-            eligible = [c for c in fresh if c["size"] >= MIN_REPLACE_CHARS]
-            eligible.sort(key=lambda c: c["size"], reverse=True)
-            remaining = frozen_size + fresh_size
-            for c in eligible:
-                if remaining <= budget:
-                    break
-                replacement = self._spill_and_preview(c["block"], c["tid"], c["size"])
-                if replacement is not None and len(replacement) < c["size"]:
-                    saved = c["size"] - len(replacement)
-                    c["block"]["content"] = replacement
-                    self.replacements[c["tid"]] = replacement
-                    remaining -= saved
+                if len(text) > PREVIEW_CHARS and isinstance(tid, str):
+                    digest = hashlib.sha256(text.encode()).hexdigest()
+                    key = f"v2:{digest}:{tid}"
+                    if key in self.replacements:
+                        block["content"] = self._preview(tid, text, digest) or text
+                    elif key not in self.seen_ids:
+                        fresh.append((block, tid, digest, key))
+                remaining += len(block["content"])
+            for block, tid, digest, key in sorted(fresh, key=lambda c: -len(c[0]["content"])):
+                if stopped is not None and stopped.is_set():
+                    return newly_replaced
+                if remaining > budget:
+                    text = block["content"]
+                    replacement = self._preview(tid, text, digest, persist=True)
+                    if replacement is None:
+                        # A failed spill must remain eligible after a transient disk error.
+                        continue
+                    block["content"] = self.replacements[key] = replacement
+                    remaining -= len(text) - len(replacement)
                     newly_replaced += 1
-
-            for c in candidates:
-                self.seen_ids.add(c["tid"])
-
+                self.seen_ids.add(key)
         return newly_replaced
 
     def project_history(self, messages: list, budget: int = 0, *, persist=True) -> list:
@@ -193,40 +227,55 @@ class ContentReplacementManager:
         from xuloom.context.tool_history import project
         return project(self, messages, budget or TOOL_RESULT_BUDGET_CHARS, persist=persist)
 
-    def _spill_and_preview(self, block: dict, tool_use_id: str, size: int) -> Optional[str]:
-        """Write original content to disk and return a preview string."""
-        original = block.get("content", "")
-        if not isinstance(original, str) or not original:
-            return None
-        session_dir = self.get_session_dir()
-        try:
-            os.makedirs(session_dir, exist_ok=True)
-            file_name = f"tool-result-{int(time.time())}-{_uuid.uuid4().hex[:8]}.txt"
-            file_path = os.path.join(session_dir, file_name)
-            with open(file_path, "w", encoding="utf-8") as f:
-                f.write(original)
-            self.register_spill(
-                file_path=file_path,
-                tool_use_id=tool_use_id,
-                original_content_chars=size,
-            )
-        except Exception as error:
-            # Without a saved copy the preview would point at a missing file and lose the
-            # output; keep the original content inline instead.
-            logging.getLogger("xuloom.context").warning(
-                "Could not save oversized tool result %s to disk (%s: %s); keeping it inline",
-                tool_use_id, type(error).__name__, error)
-            return None
+    async def project_history_async(self, messages: list, budget: int = 0, *, context, enforce_budget=False) -> list:
+        """Keep projections with file I/O off the loop and separate from live checkpoints."""
+        if len(messages) < 64 and len(self.registry) < 16 and not any(
+                isinstance(msg.get("content"), list) and any(
+                    isinstance(block, dict) and block.get("type") == "tool_result" for block in msg["content"])
+                for msg in messages):
+            return self.project_history(messages, budget)
+        import threading
+        from xuloom.context.tool_history import project
+        from xuloom.core.session_journal import _copy_tree
+        from xuloom.tools.function import _run_sync
+        from xuloom.core.run_result import PersistenceError
 
-        preview = original[:PREVIEW_CHARS]
-        return (
-            f"<persisted-output>\n"
-            f"Output too large ({size:,} chars). Full output saved to: {file_path}\n\n"
-            f"Preview (first {PREVIEW_CHARS} chars):\n"
-            f"{preview}"
-            + ("\n...\n" if len(original) > PREVIEW_CHARS else "\n")
-            + "</persisted-output>"
-        )
+        # No live messages or mutable engine state are passed to the worker.
+        # Cache rows are immutable snapshots. Only publish after a normal return.
+        registry = self.registry
+        worker = copy.copy(self)
+        existing = set(registry)
+        worker.registry = _copy_tree(registry)
+        # When budgeting the same view, enforce_budget performs the preview pass.
+        # Do not hash and verify each preview twice in a single request.
+        previous = self.replacements.copy()
+        worker.replacements = {} if enforce_budget else previous
+        worker.seen_ids = self.seen_ids.copy()
+        worker._verified = self._verified.copy()
+        worker._exchange_cache = self._exchange_cache.copy()
+        snapshot = _copy_tree(messages)
+        stopped = threading.Event()
+        def build():
+            view = project(worker, snapshot, budget or TOOL_RESULT_BUDGET_CHARS, detached=True, stopped=stopped)
+            if enforce_budget and not stopped.is_set():
+                worker.replacements = previous
+                worker.enforce_budget(view, budget, stopped=stopped)
+            return view
+
+        try:
+            view = await _run_sync(context, build, {})
+        finally:
+            stopped.set()
+        if self.registry is not registry or worker.get_session_dir() != self.get_session_dir():
+            raise PersistenceError("Session changed while projecting tool receipts")
+        for path in worker.registry.keys() - existing:
+            registry.setdefault(path, worker.registry[path])
+        if enforce_budget:
+            self.seen_ids.update(worker.seen_ids)
+            self.replacements.update(worker.replacements)
+        self._exchange_cache = worker._exchange_cache
+        self._verified.update(worker._verified)
+        return view
 
     def render_summary(self) -> str:
         self.mark_existing_entries()

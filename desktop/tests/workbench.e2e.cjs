@@ -115,21 +115,19 @@ const server = http.createServer((request, response) => {
     )
       tools = [
         {
-          name: "agent_tool",
+          name: "Agent",
           arguments: {
             description: "Review project",
             prompt: "DESKTOP_CHILD_PROOF Review the project independently.",
             subagent_type: "reviewer",
-            run_in_background: true,
           },
         },
         {
-          name: "agent_tool",
+          name: "Agent",
           arguments: {
             description: "Second review",
             prompt: "DESKTOP_CHILD_PROOF Perform a second independent review.",
             subagent_type: "reviewer",
-            run_in_background: true,
           },
         },
       ];
@@ -377,7 +375,7 @@ async function main() {
       for (const approval of events.filter(
         (event) =>
           event.type === "permission" &&
-          event.request?.tool_name === "agent_tool",
+          event.request?.tool_name === "spawn_agent",
       )) {
         if (handledApprovals.has(approval.requestId)) continue;
         await page.evaluate(
@@ -412,7 +410,7 @@ async function main() {
     assert(
       childRequests.every(
         (body) =>
-          !body.tools.some((tool) => tool.function.name === "file_write_tool"),
+          !body.tools.some((tool) => ["Write", "file_write_tool"].includes(tool.function.name)),
       ),
     );
     await screenshot("workbench.png");

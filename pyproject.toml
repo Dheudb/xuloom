@@ -47,6 +47,7 @@ files = [
     "xuloom/tools/command_tool.py",
     "xuloom/tools/glob_tool.py",
     "xuloom/tools/grep_tool.py",
+    "xuloom/tools/file_read_tool.py",
     "xuloom/tools/file_edit_tool.py",
     "xuloom/tools/file_write_tool.py",
     "xuloom/tools/tool_search_tool.py",
@@ -67,6 +68,10 @@ files = [
     "xuloom/core/session_lock.py",
     "xuloom/core/output_limits.py",
     "xuloom/core/tool_catalog.py",
+    "xuloom/core/tool_names.py",
+    "xuloom/core/command_contract.py",
+    "xuloom/core/tool_feedback.py",
+    "xuloom/context/delivery.py",
     "xuloom/context/compaction.py",
     "xuloom/desktop/turns.py",
     "xuloom/desktop/bridge_protocol_rpc.py",
@@ -79,7 +84,9 @@ files = [
 
 # Engine methods are mostly unannotated; check their bodies anyway, with the shared state's types.
 [[tool.mypy.overrides]]
-module = ["xuloom.core.engine", "xuloom.core.engine_parts.*", "xuloom.core.model_stream"]
+module = ["xuloom.core.engine", "xuloom.core.engine_parts.*", "xuloom.core.model_stream",
+          "xuloom.core.tool_names", "xuloom.core.command_contract", "xuloom.core.tool_feedback",
+          "xuloom.context.delivery", "xuloom.observability.metrics"]
 check_untyped_defs = true
 
 # BaseAgenticTool dispatches Pydantic-validated kwargs to specialized subclass method signatures.

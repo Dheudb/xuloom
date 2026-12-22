@@ -68,6 +68,17 @@ class WindowsJob:
             raise self.C.WinError(self.C.get_last_error())
         return int.from_bytes(data.raw[40:44], 'little') > 0
 
+    def activity(self):
+        # JobObjectBasicAndIoAccountingInformation: basic accounting followed
+        # by six 64-bit IO counters. Job writes include pipes, not only files.
+        data = self.C.create_string_buffer(96)
+        if not self.api.QueryInformationJobObject(self.handle, 8, data, len(data), None):
+            raise self.C.WinError(self.C.get_last_error())
+        raw = data.raw
+        cpu = int.from_bytes(raw[:8], "little") + int.from_bytes(raw[8:16], "little")
+        return {"cpu_ms": cpu // 10000, "io_write_bytes": int.from_bytes(raw[80:88], "little"),
+                "live_processes": int.from_bytes(raw[40:44], "little")}
+
     def terminate(self):
         if self.handle and not self.api.TerminateJobObject(self.handle, 1):
             raise self.C.WinError(self.C.get_last_error())
@@ -141,6 +152,52 @@ async def spawn_owned(*, argv=None, command=None, **options):
     return process
 
 
+def _linux_members(group, proc):
+    # Match both the new session and the process group. Reading bytes avoids
+    # losing processes whose names are not UTF-8 or contain parentheses.
+    for item in proc.iterdir():
+        if not item.name.isdigit():
+            continue
+        try:
+            fields = (item / "stat").read_bytes().rsplit(b")", 1)[1].split()
+            if int(fields[2]) == group == int(fields[3]) and fields[0] not in {b"Z", b"X"}:
+                yield item, fields
+        except (OSError, ValueError, IndexError):
+            continue
+
+
+def linux_activity(group, proc):
+    """Totals for live members only. Changes of membership invalidate deltas."""
+    ticks = written = count = 0
+    readable = True
+    for item, fields in _linux_members(group, proc):
+        count += 1
+        ticks += int(fields[11]) + int(fields[12])
+        try:
+            io = dict(line.split(b": ", 1) for line in (item / "io").read_bytes().splitlines())
+            written += int(io[b"write_bytes"])
+        except (KeyError, OSError, ValueError):
+            readable = False
+    sample = {"cpu_ms": ticks * 1000 // os.sysconf("SC_CLK_TCK"), "live_processes": count}
+    if readable:
+        sample["io_write_bytes"] = written
+    return sample
+
+
+async def tree_activity(process):
+    """Best effort only. A missing measurement never establishes inactivity."""
+    job = getattr(process, "_xuloom_job", None)
+    group = getattr(process, "_xuloom_group", None)
+    try:
+        if job:
+            return job.activity()
+        if group and sys.platform.startswith("linux"):
+            return await asyncio.to_thread(linux_activity, group, Path("/proc"))
+    except (OSError, ValueError, IndexError):
+        pass
+    return {}
+
+
 def tree_active(process):
     if process.returncode is None:
         return True
@@ -153,16 +210,7 @@ def tree_active(process):
     # killpg(0) also sees zombies. They cannot execute and must not keep a task
     # alive indefinitely in containers whose PID 1 does not reap promptly.
     if sys.platform.startswith('linux'):
-        for item in Path('/proc').iterdir():
-            if not item.name.isdigit():
-                continue
-            try:
-                fields = (item/'stat').read_text().rsplit(')', 1)[1].split()
-                if int(fields[2]) == group and fields[0] not in {'Z', 'X'}:
-                    return True
-            except (OSError, ValueError, IndexError):
-                continue
-        return False
+        return any(_linux_members(group, Path("/proc")))
     result = subprocess.run(['ps', '-axo', 'pgid=,stat='], capture_output=True, text=True, check=True, timeout=2)
     return any(int(pid) == group and not state.startswith(('Z', 'X'))
                for pid, state in (line.split()[:2] for line in result.stdout.splitlines()))
@@ -204,7 +252,12 @@ async def stop_tree(process):
                 process.kill()
             except ProcessLookupError:
                 pass
-    await process.wait()
+        await process.wait()
+    # Process.wait() may wait for an inherited pipe from a process outside
+    # the owned group. Watch the true exit status and leave pipe drainage to
+    # the caller, which enforces its own deadline and preserves partial logs.
+    while process.returncode is None:
+        await asyncio.sleep(.02)
     # Job termination is asynchronous; do not report cancellation before every
     # owned process has actually stopped. No persisted PID is consulted.
     while tree_active(process):

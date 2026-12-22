@@ -12,7 +12,7 @@ const choices = [{ label: "休息", description: "在家放松" }, { label: "旅
 function reply(res, content, input) {
   res.writeHead(200, { "Content-Type": "text/event-stream" });
   const delta = input ? { tool_calls: [{ index: 0, id: "question-" + ++sequence, type: "function",
-    function: { name: "ask_user_question_tool", arguments: JSON.stringify(input) } }] } : { content };
+    function: { name: "AskUserQuestion", arguments: JSON.stringify(input) } }] } : { content };
   res.end("data: " + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: input ? "tool_calls" : "stop" }] }) + "\n\ndata: [DONE]\n\n");
 }
 const server = http.createServer((req, res) => {
@@ -27,7 +27,7 @@ const server = http.createServer((req, res) => {
       if (name === "QUESTION_REPAIR") {
         if (count === 1) {
           // Questions must be usable on the first request without tool discovery.
-          const schema = (body.tools || []).find(t => t.function.name === "ask_user_question_tool")?.function.parameters;
+          const schema = (body.tools || []).find(t => t.function.name === "AskUserQuestion")?.function.parameters;
           assert(schema, "question tool must be visible on the first request");
           assert(schema.properties.questions.items.properties.options.items.properties.label);
           assert(!JSON.stringify(schema).includes('"$ref"'));

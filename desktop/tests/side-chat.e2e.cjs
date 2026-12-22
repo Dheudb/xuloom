@@ -101,7 +101,7 @@ async function select(){
  assert.equal(requests.at(-1).reasoning_effort,"high");
  const inherited=JSON.stringify(requests.at(-1).messages);
  for(const text of ["BASE_CONTEXT","MAIN_RUNNING","MAIN_IS_RUNNING","reference only"])assert(inherited.includes(text),text);
- assert(!requests.at(-1).tools.some(tool=>["spawn_agent","agent_tool"].includes(tool.function.name)));
+ assert(!requests.at(-1).tools.some(tool=>["Agent","spawn_agent","agent_tool"].includes(tool.function.name)));
  assert.equal(await side.getByText("MAIN_RUNNING",{exact:true}).count(),0);
  await page.waitForFunction(()=>!document.querySelector(".side-chat textarea")?.disabled);
  await model.selectOption(original);

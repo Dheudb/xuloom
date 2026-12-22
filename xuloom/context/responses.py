@@ -1,13 +1,14 @@
 """Explicit Responses transport and opaque native compaction; no Chat fallback."""
 import asyncio
 import copy
+import inspect
 import json
 from types import SimpleNamespace
 
 from xuloom.context.compaction import ContextLimitError, route
-from xuloom.core.messages import create_user_message, get_msg_uuid
+from xuloom.core.messages import create_user_message, for_model, get_msg_uuid
 from xuloom.core.output_limits import model_reservation
-from xuloom.protocols.dsml import parse_tool_arguments
+from xuloom.protocols.dsml import ToolProtocolError, parse_tool_arguments
 from xuloom.protocols.stream_watch import StreamWatch, StreamAborted, StreamInterrupted
 
 
@@ -42,7 +43,8 @@ def convert(messages):
         for block in content if isinstance(content, list) else []:
             kind = block.get("type")
             if kind == "tool_use":
-                items.append({"type": "function_call", "call_id": block["id"], "name": block["name"], "arguments": plain(block.get("input", {}))})
+                name = block.get("requested_name", block["name"]) if block.get("_contract_error") else block["name"]
+                items.append({"type": "function_call", "call_id": block["id"], "name": name, "arguments": plain(block.get("input", {}))})
             elif kind == "tool_result":
                 value = block.get("content", "")
                 text = [v for v in value if v.get("type") != "image"] if isinstance(value, list) else value
@@ -69,8 +71,22 @@ def native_tail(engine, native, messages=None):
 def inputs(engine, messages):
     from xuloom.agents.ultra_decision import request_messages
     native = getattr(engine, "native_context", None)
-    if native: return copy.deepcopy(native["items"]) + convert(request_messages(engine, native_tail(engine, native)))
-    return convert(request_messages(engine, messages))
+    from xuloom.core import tool_feedback, tool_names
+    view = tool_names.current(engine)
+    tail = native_tail(engine, native) if native else messages
+    projected = tool_feedback.project(engine, request_messages(engine, tail))
+    items = (copy.deepcopy(native["items"]) if native else []) + convert(for_model(engine, projected))
+    for item in items:
+        if item.get("type") != "function_call":
+            continue
+        try:
+            arguments = parse_tool_arguments(item["arguments"])
+        except (KeyError, ValueError):
+            continue  # Preserve malformed provider history exactly.
+        name, args = view.translate(item["name"], arguments, outbound=True)
+        if name != item["name"] or "__xuloom_continuation" in args or "steps" in args:
+            item.update(name=name, arguments=plain(args))
+    return items
 
 
 def dump(value):
@@ -128,7 +144,11 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
     if model_name != engine.primary_model: raise ContextLimitError("Native Responses routing cannot silently switch models")
     from xuloom.core.model_inputs import validate_media
     validate_media(api_messages, engine._input_contract(model_name))
-    tools = [{"type": "function", "strict": False, **tool.get("function", tool)} for tool in tools_schema]
+    from xuloom.core.model_specs import official
+    from xuloom.models.adapter import strict_function
+    supports_strict = official(engine.model_provider, model_name, engine.api_base_url) is not None
+    functions = (tool.get("function", tool) for tool in tools_schema)
+    tools = [{"type": "function", "strict": False, **(strict_function(fn) if supports_strict else fn)} for fn in functions]
     items = inputs(engine, engine._get_messages_after_compact_boundary())
     if engine.tool_context.get("side_chat"):
         from xuloom.core.side_context import with_reference
@@ -145,6 +165,7 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
     async def stream_status(value): await emit({"type": "stream_status", "turn": turn_count, "metrics": value})
     watch = StreamWatch(engine.abort_event, stream_status)
     visible = []
+    finished_calls = {}
     response, stream = None, None
     try:
         await watch.status("waiting", force=True)
@@ -156,6 +177,10 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
         while True:
             try: event = await watch.wait(iterator.__anext__())
             except StopAsyncIteration: break
+            except (StreamAborted, StreamInterrupted):
+                raise
+            except Exception as exc:
+                raise StreamInterrupted("Responses transport interrupted. Inspect the retained output before resuming.") from exc
             item = dump(event)
             kind = item.get("type")
             output_item = item.get("item") or {}
@@ -175,10 +200,25 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
                 await emit({"type": "text_delta", "turn": turn_count, "text": text})
             elif kind == "response.reasoning_summary_text.delta":
                 await emit({"type": "thinking_delta", "turn": turn_count, "text": item.get("delta", "")})
+            elif tool_done:
+                identity = output_item.get("call_id")
+                if (not isinstance(identity, str) or not identity.strip() or identity in finished_calls
+                        or output_item.get("status") not in (None, "completed")):
+                    raise StreamInterrupted("Invalid or repeated Responses tool completion.")
+                finished_calls[identity] = (output_item.get("name"), output_item.get("arguments"))
             elif kind == "response.completed": response = item.get("response"); break
             elif kind in {"response.failed", "response.incomplete", "error"}:
-                raise ContextLimitError("Responses request did not complete; existing effects retained")
-        if not response or response.get("status") != "completed": raise ContextLimitError("Responses stream ended without a completion receipt")
+                # Some gateways supply partial assistant text only in the
+                # incomplete receipt. Never recover reasoning or calls here.
+                partial = (item.get("response") or {}).get("output") or []
+                if not visible and isinstance(partial, list):
+                    for row in partial:
+                        if isinstance(row, dict) and row.get("type") == "message" and row.get("role") == "assistant":
+                            visible.extend(block["text"] for block in row.get("content") or []
+                                           if isinstance(block, dict) and block.get("type") == "output_text"
+                                           and isinstance(block.get("text"), str))
+                raise StreamInterrupted("Responses request did not complete. Existing effects retained.")
+        if not response or response.get("status") != "completed": raise StreamInterrupted("Responses stream ended without a completion receipt")
         output = response.get("output")
         validate_output(output)
         content = []
@@ -189,11 +229,31 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
                     if block.get("type") in {"output_text", "refusal"}: content.append(engine._make_text_block(block.get("text", block.get("refusal", ""))))
                     else: raise ContextLimitError("Undeclared Responses output content")
             elif item["type"] == "function_call":
-                arguments = parse_tool_arguments(item.get("arguments", ""))
-                content.append(engine._make_tool_use_block(tool_id=item["call_id"], name=item["name"], input_payload=arguments))
+                identity = item.get("call_id")
+                if item.get("status") not in (None, "completed"):
+                    raise StreamInterrupted("Responses returned an unfinished function call.")
+                if isinstance(identity, str) and identity in finished_calls:
+                    if finished_calls.pop(identity) != (item.get("name"), item.get("arguments")):
+                        raise StreamInterrupted("Responses changed an already completed function call.")
+                call = engine._make_tool_use_block(tool_id=item.get("call_id", ""), name=item.get("name", ""), input_payload={})
+                try:
+                    call.input = parse_tool_arguments(item.get("arguments", ""))
+                except ToolProtocolError as error:
+                    # Reject just the malformed call, not valid siblings. Keep
+                    # its original arguments for audit and guarded replay.
+                    call._argument_error = str(error)
+                    call._raw_arguments = item.get("arguments", "")
+                content.append(call)
             elif item["type"] != "reasoning": raise ContextLimitError("Unexpected Responses output type")
+        if finished_calls:
+            raise StreamInterrupted("Responses omitted a completed function call from the final receipt.")
         if not content: raise ContextLimitError("Responses returned no visible answer or callable tool; history retained")
         usage = response.get("usage") or {}
+        from xuloom.core.model_stream import checked_calls, scheduled
+        from xuloom.core.engine_parts.usage import openai_usage
+        token_usage = openai_usage(engine, usage)
+        for call in checked_calls(content, token_usage):
+            await emit(scheduled(engine, call, turn_count))
         watch.metrics["reasoningItems"] = sum(item["type"] == "reasoning" for item in output)
         reasoning_tokens = (usage.get("output_tokens_details") or {}).get("reasoning_tokens")
         if type(reasoning_tokens) is int and reasoning_tokens >= 0:
@@ -202,7 +262,7 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
         await watch.status("completed", force=True)
         await emit({"type": "message_stop", "turn": turn_count, "stop_reason": stop})
         return SimpleNamespace(content=content, stop_reason=stop, responses_output=output,
-            usage=engine._make_usage_block(input_tokens=usage.get("input_tokens", 0), output_tokens=usage.get("output_tokens", 0))), [], False
+            usage=token_usage), [], False
     except StreamAborted:
         await watch.status("cancelled", force=True)
         from xuloom.core.model_stream import AbortRequestedError
@@ -221,4 +281,14 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
         raise
     finally:
         engine.active_stream = None
-        if stream: await stream.close()
+        if stream is not None:
+            close = getattr(stream, "close", None) or getattr(stream, "aclose", None)
+            if close:
+                try:
+                    result = close()
+                    if inspect.isawaitable(result):
+                        await result
+                except Exception:
+                    # A cleanup error cannot invalidate a completed receipt or
+                    # replace an interruption that carries partial output.
+                    pass

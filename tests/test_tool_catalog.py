@@ -18,7 +18,7 @@ class ToolCatalogTests(fixtures.ExternalFixture):
         engine = self.engine()
         search = engine.available_tools["tool_search_tool"]
         output = await search.execute(query="command_tool")
-        self.assertIn(engine.available_tools["command_tool"].prompt(), output["content"])
+        self.assertIn(engine.tool_context["discovery_view"]().prose(engine.available_tools["command_tool"].prompt()), output["content"])
         tool = engine.latent_tools["task_list_tool"]
         output = await search.execute(query="tasks", activate=["task_list_tool"])
         self.assertIn("task_list_tool", engine.available_tools)

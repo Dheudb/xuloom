@@ -58,7 +58,7 @@ class ExecutionBoundaryTests(AdapterFixture):
         blocks = [b for m in self.adapter.requests[1].messages for b in m.get("content", [])
                   if isinstance(b, dict) and b.get("type") == "tool_result"]
         self.assertTrue(blocks[0]["is_error"])
-        self.assertIn("file_read_tool", blocks[0]["content"])
+        self.assertIn("Read(file_path)", blocks[0]["content"])
         self.assertFalse((self.root / "work" / "kept.txt").exists())
 
     async def test_default_wait_finishes_a_short_command_without_model_polling(self):

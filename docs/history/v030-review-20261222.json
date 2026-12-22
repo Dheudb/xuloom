@@ -1,0 +1,387 @@
+{
+  "recordedAt": "2026-12-22T14:08:56.141341+08:00",
+  "version": "0.3.0",
+  "platform": "Windows-11-10.0.22631-SP0",
+  "python": "3.12.16",
+  "sourceCommit": "c2bb0ad901e6d64ae1341abf1fa632bf6a688872",
+  "cleanSource": false,
+  "sourceTreeSha256": "60f674b50b8148eb4a3559f1830c823332874e5449a6f1dfaeea199a6e7fda9c",
+  "preReviewSourceTreeSha256": "0eca51b812786bbf28cd17b274d775598ce4c214d6b136193b5d01e0732f99ec",
+  "sourceFiles": 1016,
+  "changedPathsInManifest": [
+    "desktop/tests/goals.e2e.cjs",
+    "docs/development.md",
+    "docs/observability.md",
+    "docs/scaling.md",
+    "docs/tool-interface.md",
+    "pyproject.toml",
+    "tests/test_command_receipt_audit.py",
+    "tests/test_crash_recovery.py",
+    "tests/test_delegated_visibility.py",
+    "tests/test_feedback_boundaries.py",
+    "tests/test_long_task_audit.py",
+    "tests/test_observability.py",
+    "tests/test_projection_resources.py",
+    "tests/test_reading_contracts.py",
+    "tests/test_request_boundary_audit.py",
+    "tests/test_scaling.py",
+    "tests/test_stream_termination.py",
+    "tests/test_tool_scope_audit.py",
+    "xuloom/agents/agent_tool.py",
+    "xuloom/agents/progress.py",
+    "xuloom/agents/role_runtime.py",
+    "xuloom/agents/ultra_decision.py",
+    "xuloom/context/compaction.py",
+    "xuloom/context/delivery.py",
+    "xuloom/context/file_state_cache.py",
+    "xuloom/context/responses.py",
+    "xuloom/core/engine.py",
+    "xuloom/core/engine_parts/loop.py",
+    "xuloom/core/engine_parts/messages.py",
+    "xuloom/core/engine_parts/modes.py",
+    "xuloom/core/engine_parts/persistence.py",
+    "xuloom/core/engine_parts/sampling.py",
+    "xuloom/core/engine_parts/tools.py",
+    "xuloom/core/engine_parts/usage.py",
+    "xuloom/core/messages.py",
+    "xuloom/core/model_stream.py",
+    "xuloom/core/tool_execution.py",
+    "xuloom/core/tool_feedback.py",
+    "xuloom/core/tool_names.py",
+    "xuloom/features/content_replacement.py",
+    "xuloom/observability/tracing.py",
+    "xuloom/scaling/control.py",
+    "xuloom/scaling/leadership.py",
+    "xuloom/scaling/node.py",
+    "xuloom/scaling/store.py",
+    "xuloom/testing/models.py",
+    "xuloom/tools/command_tool.py",
+    "xuloom/tools/file_read_tool.py",
+    "xuloom/tools/grep_tool.py",
+    "xuloom/tools/tool_search_tool.py",
+    "xuloom/utils/command_sessions.py",
+    "xuloom/utils/process_guard.py",
+    "xuloom/utils/shell.py",
+    "xuloom/utils/vcr.py"
+  ],
+  "lastFixPaths": [
+    "docs/scaling.md",
+    "tests/test_scaling.py",
+    "xuloom/scaling/control.py",
+    "xuloom/scaling/leadership.py",
+    "xuloom/scaling/node.py",
+    "xuloom/scaling/store.py"
+  ],
+  "packages": {
+    "full": {
+      "preReviewBackup": "desktop/build/pending-update-general-20261222-134528-fba623/backup",
+      "preReviewBuild": "20261222-110035",
+      "directory": "desktop/release/Xuloom-win32-x64",
+      "buildId": "20261222-140134",
+      "oldBuildId": "20261222-134528",
+      "rollback": "desktop/build/pending-update-general-20261222-140134-f98fdf/backup",
+      "checkedResourceHashes": 569,
+      "launcherSha256": "2529b494f4123f152bce346051f7bd855ef95006424a561953cf17c49a3d1ba8",
+      "unchangedLauncher": true,
+      "embeddedPython": "3.12.14",
+      "mcp": true,
+      "installedChecks": [
+        "scaling",
+        "tool-sequence"
+      ]
+    },
+    "core": {
+      "preReviewBackup": "desktop/build/pending-update-general-20261222-134612-8075ed/backup",
+      "preReviewBuild": "20261222-110111",
+      "directory": "desktop/release/XuloomCore-win32-x64",
+      "buildId": "20261222-140228",
+      "oldBuildId": "20261222-134612",
+      "rollback": "desktop/build/pending-update-general-20261222-140228-60145f/backup",
+      "checkedResourceHashes": 516,
+      "launcherSha256": "2529b494f4123f152bce346051f7bd855ef95006424a561953cf17c49a3d1ba8",
+      "unchangedLauncher": true,
+      "embeddedPython": "3.12.14",
+      "mcp": true,
+      "installedChecks": [
+        "core"
+      ]
+    }
+  },
+  "finalModuleRegression": {
+    "command": "python -m unittest discover -s tests -p \"test_scaling*.py\" -v",
+    "run": 102,
+    "result": "OK",
+    "logSha256": "ad477a2a858593966964f837110a483d2810364cd8ccd6aeb3ea95fe0943b4fc",
+    "suite": "All seven local scaling test modules after scheduler change"
+  },
+  "preFixPythonRegression": {
+    "command": "python scripts/check_local.py --allow-dirty --jobs 3",
+    "receipt": "desktop/build/recheck-030/verified.json",
+    "receiptSha256": "3520d456ab0ea65a5c9739b9762112b1d52fe31d1a85f004f980dc11a211b51e",
+    "allTestModules": true,
+    "ran": 2262,
+    "passed": 2137,
+    "retry": {
+      "test": "test_scaling_local.LocalScalingTests.test_hundred_local_workers_have_two_leaders_and_one_global_primary",
+      "beforeFix": "100 second deadline also exceeded on isolated rerun",
+      "standalone": [
+        "Ran 1 test in 82.374s",
+        "",
+        "OK"
+      ],
+      "originalTimeoutSeconds": 100,
+      "logSha256": "6a67032a4b41cfad33d7f4fd2574cc59bef1661e4d41cbd7e86864f496655baf"
+    },
+    "unresolvedAfterFix": 0,
+    "skipped": 124,
+    "failures": 1,
+    "skipReasons": {
+      "Set the owned installed CLI and optional MCP runtime": 8,
+      "set XULOOM_TEST_CODEX_PROGRAM for the installed CLI / loopback contract": 9,
+      "set XULOOM_TEST_DSH_PROGRAM for installed DSH / localhost checks": 14,
+      "Installed Claude, system OpenSSH and development SSH fixture required": 9,
+      "Installed Codex, system OpenSSH and development SSH fixture required": 9,
+      "Installed DSH, system OpenSSH and development SSH fixture required": 9,
+      "Installed Pi, system OpenSSH and development SSH fixture required": 9,
+      "Opt-in real macOS/Linux native credential service": 2,
+      "set XULOOM_TEST_BROWSER_RUNTIME=1 with the optional browser extra and Chromium": 7,
+      "set XULOOM_TEST_CLAUDE_PROGRAM for installed CLI / local API contracts": 5,
+      "Symlink creation is unavailable on this host": 1,
+      "set XULOOM_TEST_PI_PROGRAM for installed Pi / localhost contracts": 23,
+      "needs Linux with a working bubblewrap": 8,
+      "set XULOOM_TEST_CLAUDE_PROGRAM for installed Claude": 1,
+      "set XULOOM_TEST_PI_PROGRAM for installed Pi": 3,
+      "Symlink creation unavailable: [WinError 1314] 客户端没有所需的特权。: 'C:\\\\WINDOWS\\\\TEMP\\\\tmp8dlr2ix7\\\\left.txt' -> 'C:\\\\WINDOWS\\\\TEMP\\\\tmp8dlr2ix7\\\\alias.txt'": 1,
+      "optional Chromium, dev-only Paramiko and OpenSSH are required": 6
+    },
+    "elapsedSeconds": 783.55
+  },
+  "staticChecks": {
+    "ruff check .": "passed",
+    "mypy": 98,
+    "generatedEngineState": "passed",
+    "git diff --check": "passed"
+  },
+  "desktop": {
+    "npm": {
+      "tests": 135,
+      "passed": 135,
+      "failed": 0,
+      "skipped": 0,
+      "build": 0,
+      "coreBuild": 0
+    },
+    "sourceE2EBeforeLastFix": 44,
+    "goalBudget": {
+      "status": 0,
+      "rounds": 3,
+      "outputTokens": 12000
+    },
+    "installedBeforeLastFix": [
+      {
+        "name": "core",
+        "edition": "core",
+        "buildId": "20261222-134612",
+        "startedAt": "2026-12-22T13:48:14.401100+08:00",
+        "end": "2026-12-22T13:48:39.949512+08:00",
+        "exitCode": 0
+      },
+      {
+        "name": "workbench",
+        "edition": "full",
+        "buildId": "20261222-134528",
+        "startedAt": "2026-12-22T13:48:40.005083+08:00",
+        "end": "2026-12-22T13:49:53.435399+08:00",
+        "exitCode": 0
+      },
+      {
+        "name": "tool-sequence",
+        "edition": "full",
+        "buildId": "20261222-134528",
+        "startedAt": "2026-12-22T13:49:53.483175+08:00",
+        "end": "2026-12-22T13:50:20.750334+08:00",
+        "exitCode": 0
+      },
+      {
+        "name": "tool-recovery",
+        "edition": "full",
+        "buildId": "20261222-134528",
+        "startedAt": "2026-12-22T13:50:20.799808+08:00",
+        "end": "2026-12-22T13:51:14.507072+08:00",
+        "exitCode": 0
+      },
+      {
+        "name": "subagents",
+        "edition": "full",
+        "buildId": "20261222-134528",
+        "startedAt": "2026-12-22T13:51:14.560508+08:00",
+        "end": "2026-12-22T13:52:05.286445+08:00",
+        "exitCode": 0
+      },
+      {
+        "name": "native-continuation",
+        "edition": "full",
+        "buildId": "20261222-134528",
+        "startedAt": "2026-12-22T13:52:05.356768+08:00",
+        "end": "2026-12-22T13:52:31.836814+08:00",
+        "exitCode": 0
+      },
+      {
+        "name": "permissions",
+        "edition": "full",
+        "buildId": "20261222-134528",
+        "startedAt": "2026-12-22T13:52:31.882166+08:00",
+        "end": "2026-12-22T13:53:44.433173+08:00",
+        "exitCode": 0
+      },
+      {
+        "name": "side-chat",
+        "edition": "full",
+        "buildId": "20261222-134528",
+        "startedAt": "2026-12-22T13:53:44.486757+08:00",
+        "end": "2026-12-22T13:55:03.543931+08:00",
+        "exitCode": 0
+      },
+      {
+        "name": "steering",
+        "edition": "full",
+        "buildId": "20261222-134528",
+        "startedAt": "2026-12-22T13:55:03.546935+08:00",
+        "end": "2026-12-22T13:56:08.941731+08:00",
+        "exitCode": 0
+      }
+    ],
+    "installedAfterLastFix": [
+      {
+        "name": "core",
+        "edition": "core",
+        "buildId": "20261222-140228",
+        "startedAt": "2026-12-22T14:04:38.675416+08:00",
+        "end": "2026-12-22T14:05:06.518341+08:00",
+        "exitCode": 0
+      },
+      {
+        "name": "scaling",
+        "edition": "full",
+        "buildId": "20261222-140134",
+        "startedAt": "2026-12-22T14:05:06.559852+08:00",
+        "end": "2026-12-22T14:06:03.873538+08:00",
+        "exitCode": 0
+      },
+      {
+        "name": "tool-sequence",
+        "edition": "full",
+        "buildId": "20261222-140134",
+        "startedAt": "2026-12-22T14:06:03.926477+08:00",
+        "end": "2026-12-22T14:06:34.596580+08:00",
+        "exitCode": 0
+      }
+    ],
+    "sourceScenarios": [
+      "activity",
+      "archives",
+      "collaboration",
+      "compaction-notice",
+      "composer",
+      "context",
+      "context-discovery",
+      "conversation-models",
+      "core",
+      "cost",
+      "empty-recovery",
+      "engine-reconnect",
+      "execution-diagnostics",
+      "files",
+      "followups",
+      "framework",
+      "goals",
+      "long-task",
+      "mcp",
+      "mobile",
+      "models",
+      "moves",
+      "native-continuation",
+      "permissions",
+      "permissions-dsml",
+      "pipeline",
+      "questions",
+      "queue-isolation",
+      "resume",
+      "session-output-budget",
+      "session-ownership",
+      "sessions",
+      "side-chat",
+      "skills",
+      "steering",
+      "streaming",
+      "subagent-completion",
+      "subagents",
+      "subagents-dsml",
+      "tool-recovery",
+      "tool-sequence",
+      "turns",
+      "ultra-decision",
+      "workbench"
+    ]
+  },
+  "protocol": {
+    "scripted": {
+      "sameRequests": true,
+      "firstToolBytes": 7017,
+      "model_requests": 2,
+      "tool_calls": 1,
+      "alias_hits": 1,
+      "tool_errors": 0,
+      "protocol_errors": 0
+    },
+    "cli": {
+      "sameRequests": true,
+      "firstToolBytes": 8462,
+      "model_requests": 2,
+      "tool_calls": 1,
+      "alias_hits": 1,
+      "tool_errors": 0,
+      "protocol_errors": 0
+    }
+  },
+  "earlierRuns": {
+    "regression": {
+      "summary": {
+        "pythonTests": 2262,
+        "skipped": 124,
+        "failures": 10
+      },
+      "failedTests": [
+        "test_crash_recovery.CrashRecoveryTests.test_execution_checkpoints_survive_process_exit_without_replaying_effects (phase='after_result')",
+        "test_scaling_hierarchy.HierarchyTests.test_fifty_is_a_governance_width_and_group_primary_keeps_its_session",
+        "test_scaling_hierarchy.HierarchyTests.test_inherited_key_is_protected_and_models_can_be_heterogeneous",
+        "test_scaling_hierarchy.HierarchyTests.test_node_primary_finishes_children_while_parent_is_disconnected",
+        "test_scaling_hierarchy.HierarchyTests.test_run_budget_remains_bounded_when_node_runs_offline",
+        "test_scaling.ScalingTests.test_real_queue_to_groups_to_workers_to_final_and_no_duplicate_start",
+        "test_native_ssh_workers.NativeSSHTests.test_remote_workers_use_the_native_fifo_and_do_not_require_model_batching",
+        "test_execution_isolation.NativeExecutionTests.test_native_file_tool_and_owned_command_paths",
+        "test_scaling_local.LocalDaemonTests.test_native_local_service_without_ssh_runs_two_independent_group_sessions",
+        "test_scaling_local.LocalScalingTests.test_hundred_local_workers_have_two_leaders_and_one_global_primary"
+      ]
+    },
+    "candidate": {
+      "summary": {
+        "pythonTests": 2262,
+        "skipped": 124,
+        "failures": 4
+      },
+      "failedTests": [
+        "test_process_supervision.ProcessSupervisionTests.test_repeated_failures_are_scoped_and_never_replayed",
+        "test_scaling_local.LocalScalingTests.test_hundred_local_workers_have_two_leaders_and_one_global_primary",
+        "test_execution_isolation.NativeExecutionTests.test_native_file_tool_and_owned_command_paths",
+        "test_scaling_hierarchy.HierarchyTests.test_fifty_is_a_governance_width_and_group_primary_keeps_its_session"
+      ]
+    }
+  },
+  "scope": [
+    "Uncommitted local source, tested via scripted adapters and loopback only. The full regression preceded the last WAL fix. The final delta was checked separately with the affected suite, static checks and installed smoke tests. Both final packages were compared with the final source manifest.",
+    "Counts for earlier runs, targeted checks and installed tests overlap. Steering passed on retry. Goals now waits for execution or an already completed goal before checking for stop.",
+    "Recovery checks require the original registered tool and authorization before replaying a cached receipt. No repeat of the effect.",
+    "No live providers, real remote hosts, physical phone, native Linux/macOS, external benchmarks or publication."
+  ]
+}

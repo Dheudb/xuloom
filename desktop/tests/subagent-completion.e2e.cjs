@@ -11,7 +11,7 @@ function reply(res, text, tool) {
   res.writeHead(200, { "Content-Type": "text/event-stream" });
   const chunk = (delta, finish_reason = null) => res.write("data: " + JSON.stringify({ id: "fixture", choices: [{ index: 0, delta, finish_reason }] }) + "\n\n");
   if (tool) {
-    chunk({ tool_calls: [{ index: 0, id: "spawn_batch", type: "function", function: { name: "agent_tool", arguments: JSON.stringify(tool) } }] }); chunk({}, "tool_calls");
+    chunk({ tool_calls: [{ index: 0, id: "spawn_batch", type: "function", function: { name: "Agent", arguments: JSON.stringify(tool) } }] }); chunk({}, "tool_calls");
   } else { chunk({ content: text }); chunk({}, "stop"); }
   res.end("data: [DONE]\n\n");
 }
@@ -25,7 +25,7 @@ const server = http.createServer((req, res) => {
         childResponses.push(res); if (childResponses.length === 3) arrived(); return;
       }
       mainRequests++;
-      if (mainRequests === 1) return reply(res, null, { prompt: "Return your assigned output", count: 3, run_in_background: true, response_format: "json" });
+      if (mainRequests === 1) return reply(res, null, { prompt: "Return your assigned output", count: 3 });
       if (mainRequests === 2) return reply(res, "PREMATURE_FINAL");
       assert.equal(mainRequests, 3, "Waiting must not loop through model requests");
       const history = JSON.stringify(body.messages);

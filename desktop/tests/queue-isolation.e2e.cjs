@@ -25,10 +25,10 @@ const server = http.createServer((req, res) => { let raw = ""; req.on("data", ch
     const human = [...body.messages].reverse().find(m => m.role === "user" && typeof m.content === "string" && (m.content.includes("QUEUE_TEST") || m.content.includes("ISOLATION_TEST")));
     const after = human ? body.messages.slice(body.messages.indexOf(human) + 1) : [];
     if (String(human?.content).includes("QUEUE_TEST")) {
-      if (!after.some(m => m.role === "tool")) reply(res, "", { name: "agent_tool", input: { prompt: "你好", description: "Queue worker", count: 10, run_in_background: true } });
+      if (!after.some(m => m.role === "tool")) reply(res, "", { name: "Agent", input: { prompt: "你好", description: "Queue worker", count: 10 } });
       else reply(res, ended === 10 ? "ALL_TEN_DONE" : "PROVISIONAL_DRAFT");
     } else {
-      assert(!body.tools.some(t => ["web_fetch_tool", "bash_tool"].includes(t.function?.name)), "Unconfined tools must be absent from isolation schemas");
+      assert(!body.tools.some(t => ["WebFetch", "web_fetch_tool", "bash_tool"].includes(t.function?.name)), "Unconfined tools must be absent from isolation schemas");
       if (!after.some(m => m.role === "tool")) reply(res, "", { name: "file_write_tool", input: { file_path: path.join(project, "isolated-result.md"), content: "隔离文件工具成功\n" } });
       else reply(res, "ISOLATION_DONE");
     }

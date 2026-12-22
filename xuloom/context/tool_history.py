@@ -1,8 +1,6 @@
 """Bound model-visible historical tool exchanges; keep original session evidence intact."""
-import copy
 import hashlib
 import json
-import logging
 import re
 
 
@@ -12,9 +10,12 @@ def validate_completion(text, messages):
                r'result_error=(?:True|False); original arguments/result: [^\r\n]*?'
                r'tool-history-[a-f0-9]+\.json\. '
                r'This is a saved receipt, not verification of the current filesystem state\.')
+    matches = list(re.finditer(pattern, text))
+    if not matches:
+        return
     known = {b.get('id') for m in messages if m.get('role') == 'assistant'
              for b in (m.get('content') or []) if isinstance(b, dict) and b.get('type') == 'tool_use'}
-    for match in re.finditer(pattern, text):
+    for match in matches:
         prefix = text[:match.start()]
         line = prefix.rsplit('\n', 1)[-1]
         if (prefix.count('```') % 2 or prefix.count('~~~') % 2 or
@@ -31,125 +32,128 @@ def validate_completion(text, messages):
                 code='fabricated_tool_receipt', raw_text=text, tool_name=match[2])
 
 
-def project(manager, messages, budget, *, persist=True):
-    projected = copy.deepcopy(messages)
-    calls, results, ambiguous = {}, {}, set()
-    for mi, message in enumerate(projected):
-        content = message.get('content')
+def _completed_batches(messages):
+    """A provider call ID belongs to one assistant batch, never the whole session."""
+    mi, calls, results, ambiguous = None, {}, {}, set()
+    for index, message in enumerate(messages):
+        role = message.get("role")
+        is_result = role == "user" and message.get("_is_tool_result")
+        if not is_result and (role == "assistant" or not message.get("_is_meta")):
+            if calls and results:
+                yield mi, calls, results, ambiguous
+            mi, calls, results, ambiguous = None, {}, {}, set()
+        content = message.get("content")
         if not isinstance(content, list):
             continue
-        reasoning = message.get('_openai_reasoning')
-        plain = (isinstance(reasoning, dict) and set(reasoning) <= {'connection', 'model', 'content'}
-                 and isinstance(reasoning.get('content'), str))
-        signed = bool(reasoning) and not plain or any(isinstance(b, dict) and
-            b.get('type') in {'thinking', 'redacted_thinking'} for b in content)
-        for bi, block in enumerate(content):
-            if not isinstance(block, dict):
+        if role == "assistant":
+            reasoning = message.get("_openai_reasoning")
+            plain = (isinstance(reasoning, dict) and set(reasoning) <= {"connection", "model", "content"}
+                     and isinstance(reasoning.get("content"), str))
+            if (reasoning and not plain) or any(isinstance(b, dict) and
+                    b.get("type") in {"thinking", "redacted_thinking"} for b in content):
                 continue
-            if message.get('role') == 'assistant' and block.get('type') == 'tool_use':
-                identity = block.get('id')
-                if not isinstance(identity, str) or not identity:
-                    continue
-                if identity in calls:
-                    ambiguous.add(identity)
-                calls[identity] = (mi, bi, block, signed)
-            elif message.get('role') == 'user' and message.get('_is_tool_result') and block.get('type') == 'tool_result':
-                identity = block.get('tool_use_id')
-                if not isinstance(identity, str) or not identity:
-                    continue
-                if identity in results:
-                    ambiguous.add(identity)
-                results[identity] = (mi, bi, block)
-    pairs = []
-    reasoning_saved = set()
-    for identity, (mi, bi, call, signed) in calls.items():
-        if identity in ambiguous or identity not in results:
+            mi = index
+            kind, field, positions = "tool_use", "id", calls
+        elif is_result and mi is not None:
+            owner = message.get("_source_assistant_uuid")
+            if owner and owner != messages[mi].get("_uuid"):
+                continue
+            kind, field, positions = "tool_result", "tool_use_id", results
+        else:
             continue
-        rmi, rbi, result = results[identity]
-        if rmi <= mi or signed or not isinstance(result.get('content'), str):
-            continue  # opaque/signed/media/pending exchanges remain unchanged
-        payload = {'tool_use': call, 'tool_result': result}
-        reasoning = projected[mi].get('_openai_reasoning')
-        if isinstance(reasoning, dict) and isinstance(reasoning.get('content'), str) and mi not in reasoning_saved:
-            payload['reasoning_content'] = reasoning['content']
-            reasoning_saved.add(mi)
-        text = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-        pairs.append({'id': identity, 'call': (mi, bi), 'result': (rmi, rbi),
-                      'payload': payload, 'text': text, 'size': len(text)})
-    # Retain the complete two most recent tool batches, including all parallel results.
-    recent = set(sorted({p['call'][0] for p in pairs})[-2:])
-    prior = {entry.get('tool_use_id') for entry in manager.registry.values()
-             if (entry.get('metadata') or {}).get('format') == 'tool_exchange_json'}
-    remaining = sum(p['size'] for p in pairs)
+        for bi, block in enumerate(content):
+            if not isinstance(block, dict) or block.get("type") != kind:
+                continue
+            identity = block.get(field)
+            if not isinstance(identity, str) or not identity:
+                continue
+            if identity in positions:
+                ambiguous.add(identity)
+            positions[identity] = (index, bi)
+    if calls and results:
+        yield mi, calls, results, ambiguous
+
+
+def _encode(payload):
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def project(manager, messages, budget, *, persist=True, detached=False, stopped=None):
+    # Private snapshots share immutable strings only. Never cache a reference to
+    # the mutable transcript or the view sent to adapters and budget enforcement.
+    from xuloom.core.session_journal import _copy_tree, _same
+    projected = messages if detached else _copy_tree(messages)
+    pairs, updated = [], {}
+    for mi, calls, results, ambiguous in _completed_batches(messages):
+        if stopped is not None and stopped.is_set():
+            return projected
+        reasoning = messages[mi].get("_openai_reasoning")
+        for identity, position in calls.items():
+            if identity in ambiguous or identity not in results:
+                continue
+            rmi, rbi = results[identity]
+            result = messages[rmi]["content"][rbi]
+            if not isinstance(result.get("content"), str):
+                continue
+            call = messages[mi]["content"][position[1]]
+            payload = {"tool_use": call, "tool_result": result}
+            if isinstance(reasoning, dict) and isinstance(reasoning.get("content"), str):
+                payload["reasoning_content"] = reasoning["content"]
+                reasoning = None
+            cached = manager._exchange_cache.get(position)
+            text = None
+            if cached is None or not _same(cached[0], payload):
+                text = _encode(payload)
+                cached = (_copy_tree(payload), len(text), hashlib.sha256(text.encode()).hexdigest())
+            updated[position] = cached
+            pairs.append((position, (rmi, rbi), cached, text))
+    # Discard obsolete rows after compaction, truncation and in-place edits.
+    manager._exchange_cache = updated
+    recent = set(sorted({position[0] for position, *_ in pairs})[-2:])
+    prior = {entry.get("metadata", {}).get("sha256") for entry in manager.registry.values()
+             if (entry.get("metadata") or {}).get("format") == "tool_exchange_json"}
+    remaining = sum(cached[1] for _, _, cached, _ in pairs)
     changed_calls = set()
-    for pair in sorted(pairs, key=lambda p: p['call']):
-        if pair['call'][0] in recent:
+    for position, (rmi, rbi), (payload, size, digest), text in pairs:
+        if stopped is not None and stopped.is_set():
+            return projected
+        if position[0] in recent or (remaining <= budget and digest not in prior):
             continue
-        if remaining <= budget and pair['id'] not in prior:
-            continue
-        replacement = _archive(manager, pair, persist=persist)
+        replacement = _archive(manager, payload, size, digest, text, persist=persist)
         if replacement is None:
-            continue  # never discard data without a complete, verified archive
-        mi, bi = pair['call']; rmi, rbi = pair['result']
-        saved = len(projected[rmi]['content'][rbi]['content']) - len(replacement)
-        if saved <= 0:
             continue
-        # Keep the real call and its paired result envelope on the wire. Turning
-        # calls into assistant prose teaches the model to imitate fake receipts.
-        projected[rmi]['content'][rbi]['content'] = replacement
-        remaining -= saved
-        changed_calls.add(pair['id'])
-    # Plain provider reasoning belongs to the archived batch, not to a fabricated
-    # tool call. Remove it only when that entire batch was archived successfully.
-    for mi in {p['call'][0] for p in pairs if p['id'] in changed_calls}:
+        block = projected[rmi]["content"][rbi]
+        remaining -= len(block["content"]) - len(replacement)
+        block["content"] = replacement
+        changed_calls.add(position)
+    # Remove plain reasoning only after this whole batch was saved.
+    for mi in {position[0] for position in changed_calls}:
         message = projected[mi]
-        if all(b.get('id') in changed_calls for b in message['content']
-               if isinstance(b, dict) and b.get('type') == 'tool_use'):
-            message.pop('_openai_reasoning', None)
-    # Reuse prior per-message spill decisions without mutating original messages.
-    for message in projected:
-        if not isinstance(message.get('content'), list):
-            continue
-        for block in message['content']:
-            if isinstance(block, dict) and block.get('type') == 'tool_result':
-                text = manager.replacements.get(block.get('tool_use_id'))
-                if text is not None:
-                    block['content'] = text
+        if all((mi, bi) in changed_calls for bi, b in enumerate(message["content"])
+               if isinstance(b, dict) and b.get("type") == "tool_use"):
+            message.pop("_openai_reasoning", None)
+    if manager.replacements:
+        manager.apply_previews(projected)
     return projected
 
 
-def _archive(manager, pair, *, persist):
+def _archive(manager, payload, size, digest, text, *, persist):
     from xuloom.core.storage import IOPath
-    text = pair['text']
-    digest = hashlib.sha256(text.encode('utf8')).hexdigest()
-    path = IOPath(manager.get_session_dir()) / ('tool-history-' + digest + '.json')
-    call, result = pair['payload']['tool_use'], pair['payload']['tool_result']
-    inputs = call.get('input')
+    path = IOPath(manager.get_session_dir()) / ("tool-history-" + digest + ".json")
+    call, result = payload["tool_use"], payload["tool_result"]
+    identity = call["id"]
+    inputs = call.get("input")
     targets = {key: value for key, value in (inputs if isinstance(inputs, dict) else {}).items()
-               if key in {'file_path', 'path', 'cwd', 'command_id', 'action'} and isinstance(value, str) and len(value) <= 256}
-    note = (f"[Archived tool receipt {pair['id']}: {call.get('name', '')}; "
+               if key in {"file_path", "path", "cwd", "command_id", "action"} and isinstance(value, str) and len(value) <= 256}
+    note = (f"[Archived tool receipt {identity}: {call.get('name', '')}; "
             f"result_error={bool(result.get('is_error'))}; original arguments/result: {path}. "
             "This is a saved receipt, not verification of the current filesystem state.")
     if targets:
-        note += ' Targets: ' + json.dumps(targets, ensure_ascii=False)
-    note += ']'
-    if len(result['content']) <= len(note):
-        return None  # Do not create archives that cannot reduce the request.
-    try:
-        if path.is_file():
-            if path.read_bytes() != text.encode('utf8'):
-                raise ValueError('Historical tool archive does not match its content address')
-        elif persist:
-            from xuloom.core.storage import atomic_text
-            path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_text(path, text)
-        else:
-            return None
-        if persist:
-            manager.register_spill(file_path=str(path), tool_name='tool_history',
-                tool_use_id=pair['id'], original_content_chars=len(text),
-                metadata={'format': 'tool_exchange_json', 'sha256': digest})
-    except (OSError, ValueError) as error:
-        logging.getLogger('xuloom.context').warning('Keeping tool history inline: %s', type(error).__name__)
+        note += " Targets: " + json.dumps(targets, ensure_ascii=False)
+    note += "]"
+    if len(result["content"]) <= len(note):
         return None
-    return note
+    if manager.verified_archive(path, digest, lambda: text or _encode(payload), persist=persist,
+                                tool_name="tool_history", tool_use_id=identity, size=size, format="tool_exchange_json"):
+        return note
+    return None

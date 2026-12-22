@@ -298,6 +298,7 @@ class QueryEngine(
         """Create per-session managers (context, hooks, memory, permissions, storage, ...)."""
         approval_policy = config.approval_policy
         self.context_builder = ContextBuilder(self.session_cwd)
+        self.context_builder.isolated = self.execution_sandbox.enabled
         self.hook_manager = HookManager(cwd=self.session_cwd)
         self.hook_manager.execution_sandbox = self.execution_sandbox
         self.session_id = str(uuid.uuid4())
@@ -407,6 +408,7 @@ class QueryEngine(
 
     def _init_tool_context(self, permission_handler):
         """Build the shared context handed to every tool and wire runtime callbacks."""
+        from xuloom.core import tool_names
         # Share state across instances for locks and cross-tool persistence
         self.tool_context = {
             "edition": self.config.edition,
@@ -424,8 +426,11 @@ class QueryEngine(
             "content_replacement_manager": self.content_replacement_manager,
             "sandbox_manager": self.sandbox_manager,
             "engine_available_tools": self.available_tools,
+            "agent_reference": self._clean_roles_for_api,
+            "disabled_tools": lambda: self.config.disabled_tools,
             "latent_tools_registry": self.latent_tools,
             "model_tool_names": lambda: set(tool_catalog.visible(self)),
+            "discovery_view": lambda: tool_names.discovery(self),
             "activate_tools": self.activate_tools,
             "permission_manager": self.permission_manager,
             "permission_handler": permission_handler,

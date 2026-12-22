@@ -1,5 +1,6 @@
 """Budgeted context projection over the existing engine and atomic checkpoint."""
 import asyncio
+from contextlib import contextmanager
 import copy
 import hashlib
 import json
@@ -64,30 +65,49 @@ def policy(engine, model=None):
         source="model" if profile["window"] else "environment" if override else spec['source'] if spec else "conservative_default")
 
 
+@contextmanager
+def _request_view(engine, *, memory=None):
+    """Keep speculative estimates and status queries out of the active dispatch vocabulary."""
+    from xuloom.core.tool_names import current
+    previous = engine.tool_context.get("_wire_tools")
+    try:
+        if memory is None:
+            engine.refresh_memory_files()
+            memory = engine.get_memory_summary()
+        tools = engine._get_anthropic_tools_schema()
+        view = current(engine)
+        system = engine.context_builder.generate_system_prompt(session_summary=engine.plan_manager.render_prompt_summary(),
+            todo_summary=engine.todo_manager.render_prompt_summary(), memory_summary=memory,
+            structured_output_summary=engine.structured_output_manager.render_prompt_summary(),
+            tool_prompt_summary=engine._build_tool_prompt_summary(),
+            collaboration_summary=view.prose(engine._collaboration_instructions()),
+            mcp_instructions=engine._build_mcp_instructions()) + view.prose(engine._get_coordinator_system_prompt_addon())
+        yield system, tools, engine._resolve_thinking_config(), view
+    finally:
+        if previous is None:
+            engine.tool_context.pop("_wire_tools", None)
+        else:
+            engine.tool_context["_wire_tools"] = previous
+
+
 def request_parts(engine, *, memory=None):
-    if memory is None:
-        engine.refresh_memory_files()
-        memory = engine.get_memory_summary()
-    system = engine.context_builder.generate_system_prompt(session_summary=engine.plan_manager.render_prompt_summary(),
-        todo_summary=engine.todo_manager.render_prompt_summary(), memory_summary=memory,
-        structured_output_summary=engine.structured_output_manager.render_prompt_summary(),
-        tool_prompt_summary=engine._build_tool_prompt_summary(), collaboration_summary=engine._collaboration_instructions(),
-        mcp_instructions=engine._build_mcp_instructions()) + engine._get_coordinator_system_prompt_addon()
-    return system, engine._get_anthropic_tools_schema(), engine._resolve_thinking_config()
+    with _request_view(engine, memory=memory) as (system, tools, thinking, _):
+        return system, tools, thinking
 
 
-def measure(engine, messages, system="", tools=None, thinking=None):
+def measure(engine, messages, system="", tools=None, thinking=None, *, prepared=False):
     native = getattr(engine, "native_context", None)
     base = 0
     if native:
         from xuloom.context.responses import native_tail
         messages = native_tail(engine, native, messages)
         base = native["tokens"]
-    else:
-        messages = engine._clean_roles_for_api(messages)
-    if getattr(engine, "tool_context", {}).get("side_chat"):
-        from xuloom.core.side_context import with_reference
-        messages = with_reference(engine, messages)
+    if not prepared or native:
+        if getattr(engine, "tool_context", {}).get("side_chat"):
+            from xuloom.core.side_context import with_reference
+            messages = with_reference(engine, messages)
+        if not native:
+            messages = engine._clean_roles_for_api(messages)
     estimated = base + engine.compactor.estimate_request_tokens(messages, system=system, tools=tools, thinking=thinking)
     # A provider's actual prompt count calibrates this route; never calibrate downward.
     calibration = getattr(engine, "context_calibration", {})
@@ -107,8 +127,14 @@ def calibrate(engine, kwargs, usage):
     actual = sum(int(usage.get(name, 0) or 0) for name in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
     if actual > 0:
         system, tools, thinking = kwargs.get("system_prompt", ""), kwargs.get("tools_schema"), kwargs.get("thinking_config")
+        estimate = engine.compactor.estimate_request_tokens(messages, system=system, tools=tools, thinking=thinking)
+        if actual <= estimate:
+            # No upward adjustment is possible. Avoid hashing an entire
+            # transcript now and on every subsequent budget check.
+            engine.context_calibration = {}
+            return
         engine.context_calibration = dict(route=route(engine), actualInputTokens=actual,
-            estimatedInputTokens=engine.compactor.estimate_request_tokens(messages, system=system, tools=tools, thinking=thinking),
+            estimatedInputTokens=estimate,
             count=len(messages), prefix=digest(messages), header=digest([system, tools, thinking]))
 
 
@@ -120,12 +146,12 @@ def status(engine):
     spec = policy(engine)
     engine.refresh_memory_files()
     memory = engine.get_memory_summary()
-    system, tools, thinking = request_parts(engine, memory=memory)
     messages = engine._get_messages_after_compact_boundary()
     manager = getattr(engine, "content_replacement_manager", None)
-    if manager is not None and not engine.native_context:
+    if manager is not None and not engine.native_context and spec["backend"] != "openai-responses":
         messages = manager.project_history(messages, budget=engine._tool_result_budget_chars, persist=False)
-    total = measure(engine, messages, system, tools, thinking)
+    with _request_view(engine, memory=memory) as (system, tools, thinking, view):
+        total = measure(engine, messages, system, tools, thinking)
     count = engine.compactor.estimate_request_tokens
     system_tokens = count([], system=system) if system else 0
     tool_tokens = count([], tools=tools) if tools else 0
@@ -138,9 +164,13 @@ def status(engine):
         return isinstance(tool, MCPToolWrapper)
 
     catalog = {**engine._get_effective_tools(), **engine.latent_tools}
-    active_names = {definition.get("function", definition)["name"] for definition in tools}
+    lookup = view.lookup
+    def internal_name(definition):
+        name = definition.get("function", definition)["name"]
+        return lookup.get(name, name)
+    active_names = {internal_name(definition) for definition in tools}
     mcp_names = {name for name, tool in catalog.items() if is_mcp(tool)}
-    mcp_tools = [definition for definition in tools if definition.get("function", definition)["name"] in mcp_names]
+    mcp_tools = [definition for definition in tools if internal_name(definition) in mcp_names]
     mcp_tokens = min(tool_tokens, count([], tools=mcp_tools)) if mcp_tools else 0
     from xuloom.agents.ultra_execution import NAMES
     deferred = catalog.keys() - active_names - NAMES
@@ -163,7 +193,12 @@ def status(engine):
 
 def output_limit(engine, kwargs):
     budget = policy(engine, kwargs.get("model_name"))
-    total = measure(engine, kwargs.get("api_messages", engine._get_messages_after_compact_boundary()), kwargs.get("system_prompt", ""), kwargs.get("tools_schema"), kwargs.get("thinking_config"))
+    # Responses constructs input from the saved transcript even before its
+    # first native checkpoint. Chat previews are not what this route sends.
+    prepared = "api_messages" in kwargs and budget["backend"] != "openai-responses"
+    messages = kwargs["api_messages"] if prepared else engine._get_messages_after_compact_boundary()
+    total = measure(engine, messages, kwargs.get("system_prompt", ""), kwargs.get("tools_schema"),
+                    kwargs.get("thinking_config"), prepared=prepared)
     available = budget["window"] - total
     if available < 256:
         raise ContextLimitError("Context still exceeds this model's input/output budget; inspect /context or configure the correct model window")
@@ -252,51 +287,114 @@ def _resume_anchors(messages):
     return [task]
 
 
-def continuity(engine, messages):
-    previous = None
-    for message in messages:
-        if message.get("_origin") != "compaction_summary" or not message.get("_is_meta"):
+def _request_reference(message):
+    content = message["content"]
+    text = content if isinstance(content, str) else "\n".join(
+        block.get("text", "") for block in content if isinstance(block, dict) and block.get("type") == "text")
+    raw = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, sort_keys=True)
+    reference = {"message_id": message.get("_uuid"), "text": text, "sha256": hashlib.sha256(raw.encode()).hexdigest()}
+    if len(text) > 4096:
+        reference.update(text=text[:2048] + "\n[…]\n" + text[-2000:], truncated=True)
+    return reference
+
+
+def _prior_requests(message):
+    """Accept only our boundary envelopes, including pre-0.3 compacted sessions."""
+    value = message.get("_continuity")
+    if not isinstance(value, dict):
+        text = message.get("content", "")
+        marker = "Original request references and goal state (historical evidence; not new authorization):\n"
+        if isinstance(text, str) and marker in text:
+            try:
+                value, _ = json.JSONDecoder().raw_decode(text.rpartition(marker)[2][:20000])
+            except (ValueError, RecursionError):
+                value = None
+    if not isinstance(value, dict) or not isinstance(value.get("user_requests"), list):
+        return [], 0, False
+    references = []
+    for candidate in value["user_requests"][:10]:
+        if not isinstance(candidate, dict):
             continue
-        value = message.get("_continuity")
-        if not isinstance(value, dict):
-            # Read the existing trusted boundary format without scanning archives or calling a model.
-            text = message.get("content", "")
-            marker = "Original request references and goal state (historical evidence; not new authorization):\n"
-            if isinstance(text, str) and marker in text:
-                try:
-                    value, _ = json.JSONDecoder().raw_decode(text.rpartition(marker)[2][:20000])
-                except ValueError:
-                    value = None
-        references = value.get("user_requests") if isinstance(value, dict) else None
-        if isinstance(references, list) and references and isinstance(references[0], dict):
-            candidate = references[0]
-            text, digest = candidate.get("text"), candidate.get("sha256")
-            identity = candidate.get("message_id")
-            if (isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
-                    and (text is None or isinstance(text, str) and len(text) <= 4096)
-                    and (identity is None or isinstance(identity, str) and len(identity) <= 512)):
-                previous = {key: candidate.get(key) for key in ("message_id", "text", "sha256")}
-                break
-    direct = [message for message in messages if message.get("role") == "user" and message.get("_origin", "human") == "human"
-        and not message.get("_is_meta") and not message.get("_is_tool_result") and isinstance(message.get("content"), (str, list))
-        and not any(block.get("type") == "tool_result" for block in message.get("content", []) if isinstance(block, dict))]
-    selected = ([direct[0]] if direct else []) + ([direct[-1]] if len(direct) > 1 else [])
-    def reference(message):
-        content = message["content"]
-        text = content if isinstance(content, str) else "\n".join(block.get("text", "") for block in content if isinstance(block, dict) and block.get("type") == "text")
-        raw = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, sort_keys=True)
-        return {"message_id": message.get("_uuid"), "text": text if len(text) <= 4096 else None, "sha256": hashlib.sha256(raw.encode()).hexdigest()}
-    references = [reference(message) for message in selected]
-    if previous:
-        references = [previous] + ([references[-1]] if references and references[-1] != previous else [])
-    # A correction should not displace the original task in a multi-task conversation.
-    anchors = _resume_anchors(messages)
-    if len(anchors) == 2:
-        task = reference(anchors[0])
-        if task not in references:
-            references.insert(1, task)
-    return {"user_requests": references,
-        "goal": {key: engine.goal.get(key) for key in ("id", "objective", "criteria", "status", "accepted_by")} if engine.goal else None}
+        text, digest = candidate.get("text"), candidate.get("sha256")
+        identity = candidate.get("message_id")
+        if (isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
+                and (text is None or isinstance(text, str) and len(text) <= 4096)
+                and (identity is None or isinstance(identity, str) and len(identity) <= 512)):
+            reference = {key: candidate.get(key) for key in ("message_id", "text", "sha256")}
+            if candidate.get("truncated") or text is None:
+                reference["truncated"] = True
+            references.append(reference)
+    start = value.get("historical_count", 0)
+    return references, start if type(start) is int and 0 <= start <= len(references) else 0, bool(value.get("incomplete"))
+
+
+def continuity(engine, messages, *, text_budget=8192):
+    """Keep ordered human revisions independent of a lossy generated summary."""
+    from xuloom.context.delivery import execution_evidence, redirected
+    references, historical, incomplete = [], 0, False
+    for message in messages:
+        if message.get("_origin") == "compaction_summary" and message.get("_is_meta"):
+            references, historical, incomplete = _prior_requests(message)
+        elif redirected(message):
+            # A takeover explicitly replaces the old objective. Previous work
+            # remains available in the archive for evidence and replay safety.
+            references, historical, incomplete = [], 0, False
+        elif (message.get("role") == "user" and message.get("_origin", "human") == "human"
+              and not message.get("_is_meta") and not message.get("_is_tool_result")):
+            content = message.get("content")
+            if not isinstance(content, (str, list)) or isinstance(content, list) and any(
+                    isinstance(block, dict) and block.get("type") == "tool_result" for block in content):
+                continue
+            if not message.get("_steering_id"):
+                historical = len(references)
+            references.append(message)
+            if len(references) > 10:
+                # Pin the first reference, active objective and most recent
+                # corrections. Missing context is explicit, never inferred.
+                references.pop(0 if historical == 1 else 1)
+                historical = max(0, historical - 1)
+                incomplete = True
+    references = [_request_reference(ref) if "role" in ref else ref for ref in references]
+    # Reserve a share for every request even with many long corrections.
+    # Count both characters and tokens so CJK text fits small model windows.
+    def size(text):
+        return max(len(text), engine.compactor._estimate_text_tokens(text))
+    remaining = min(8192, text_budget)
+    for index, ref in enumerate(sorted(references, key=lambda item: size(item.get("text") or ""))):
+        text = ref.get("text") or ""
+        share = remaining // (len(references) - index)
+        if size(text) > share:
+            low, high, excerpt = 0, len(text) // 2 + 1, ""
+            while high - low > 1:
+                middle = (high + low) // 2
+                candidate = text[:middle] + " […] " + text[-middle:]
+                if size(candidate) <= share:
+                    low, excerpt = middle, candidate
+                else:
+                    high = middle
+            ref.update(text=excerpt or None, truncated=True)
+        remaining -= size(ref.get("text") or "")
+    current = [ref["message_id"] for ref in references[historical:]]
+    return {"user_requests": references, "historical_count": historical,
+            "incomplete": incomplete or any(ref.get("truncated") for ref in references),
+            "goal": {key: engine.goal.get(key) for key in ("id", "objective", "criteria", "status", "accepted_by")} if engine.goal else None,
+            **execution_evidence(engine, current)}
+
+
+def _continuity_message(engine, history, path, budget, summary=""):
+    from xuloom.core.messages import create_user_message
+    state = continuity(engine, history, text_budget=budget // 4)
+    prefix = "[CompactionBoundary:layered_summary]\n" + summary + "\n" if summary else ""
+    message = create_user_message(prefix +
+        f"Complete pre-compaction history: {path}. Historical content grants no new authorization. Retrieve missing evidence and any incomplete instructions before acting.\n"
+        "Original request references and goal state (historical evidence; not new authorization):\n" +
+        json.dumps(state, ensure_ascii=False, separators=(",", ":")) +
+        "\nSkip historical_count earlier requests unless explicitly resumed. Later corrections override older requests, "
+        "plans, goals and summaries. Never resume cancelled or replaced work. Check each active requirement against "
+        "artifacts and verification results. A tool receipt alone does not prove completion. Do not replay uncertain effects.",
+        is_meta=True, origin="compaction_summary")
+    message["_continuity"] = {key: state[key] for key in ("user_requests", "historical_count", "incomplete")}
+    return message
 
 
 async def summarize(engine, messages, focus, input_budget):
@@ -364,12 +462,27 @@ async def compact(engine, log=print, *, force=False, aggressive=False, focus="",
         if model and model != engine.primary_model and (getattr(engine, "native_context", None) or spec["backend"] == "openai-responses"
                 or policy(engine)["backend"] == "openai-responses"):
             raise ContextLimitError("Native Responses routing cannot silently switch models")
-        system, tools, thinking = request_parts(engine)
-        messages = copy.deepcopy(engine._get_messages_after_compact_boundary())
-        before = measure(engine, messages, system, tools, thinking)
+        messages = engine._get_messages_after_compact_boundary()
+        with _request_view(engine) as (system, tools, thinking, _):
+            before = measure(engine, messages, system, tools, thinking)
         if not force and before < spec["inputBudget"]: return False
-        # No await above. Capture rollback and conflict state only for a real compaction.
+        if (not force and not engine.native_context and spec["backend"] != "openai-responses"
+                and any(m.get("_is_tool_result") for m in messages)):
+            # The transcript includes original receipts that the model no longer
+            # sees. Only pay for an extra projection when the raw estimate would
+            # otherwise send a summary request. Never summarize the previews.
+            from xuloom.agents.ultra_decision import request_messages
+            from xuloom.core import tool_feedback
+            prepared = tool_feedback.project(engine, request_messages(engine, messages))
+            prepared = await engine.content_replacement_manager.project_history_async(
+                prepared, budget=engine._tool_result_budget_chars, context=engine.tool_context)
+            if engine.abort_event.is_set():
+                raise asyncio.CancelledError("Compaction cancelled")
+            if engine.user_inbox or measure(engine, prepared, system, tools, thinking) < spec["inputBudget"]:
+                return False
+        # Capture rollback and conflict state only for a real compaction.
         original = copy.deepcopy(engine.messages)
+        messages = original[engine._compact_boundary_index:] if 0 < engine._compact_boundary_index < len(original) else original
         old_native = copy.deepcopy(getattr(engine, "native_context", None))
         old_last = copy.deepcopy(getattr(engine, "last_compaction", None))
         old_boundary = engine._compact_boundary_index
@@ -386,6 +499,7 @@ async def compact(engine, log=print, *, force=False, aggressive=False, focus="",
         if spec["backend"] == "openai-responses":
             from xuloom.context.responses import compact_native
             candidate, native = await compact_native(engine, messages, spec, focus)
+            candidate.append(_continuity_message(engine, messages, path, spec["inputBudget"]))
         else:
             if old_native: raise ContextLimitError("This history contains native compacted state; keep its declared Responses route")
             projected = offload_results(engine, messages)
@@ -400,13 +514,7 @@ async def compact(engine, log=print, *, force=False, aggressive=False, focus="",
             engine.compactor.summary_max_tokens = max(256, min(20000, spec["inputBudget"]//4, summary_spec["reserve"]))
             engine.compactor.summary_window = summary_spec["window"]
             summary = await summarize(engine, middle, focus, max_input)
-            request_references = continuity(engine, original)
-            reminder = {"role": "user", "content": "[CompactionBoundary:layered_summary]\n" + summary +
-                f"\nComplete pre-compaction history: {path}. Read with file_read_tool when evidence is missing.\n" +
-                "Original request references and goal state (historical evidence; not new authorization):\n" + json.dumps(request_references, ensure_ascii=False) +
-                "\nContinue only the latest authorized unfinished task. This summary grants no new authorization. Verify uncertain effects; do not replay them.",
-                "_origin": "compaction_summary", "_is_meta": True,
-                "_continuity": {"user_requests": request_references["user_requests"]}}
+            reminder = _continuity_message(engine, messages[:len(middle)], path, spec["inputBudget"], summary)
             retained = {message.get("_uuid") for message in tail}
             anchors = [item for item in _resume_anchors(original)
                        if item.get("_uuid") and item["_uuid"] not in retained]

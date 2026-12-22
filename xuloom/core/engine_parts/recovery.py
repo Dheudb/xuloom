@@ -258,7 +258,13 @@ class TurnRecoveryMixin(EngineState):
             "If using DSML, use only declared parameter names, each exactly once, and close every tag. "
             "Continue the user's selected skill/workflow from the last successful tool result. "
             "Do not repeat completed commands, submissions or agent launches. Do not substitute an ordinary answer for the requested workflow.")
-        self.messages.append(create_user_message(repair_feedback, is_meta=True, origin="tool_protocol"))
+        if e.code == "unavailable_tool":
+            from xuloom.core.tool_names import correction
+            repair_feedback += "\n" + correction(self, e.tool_name)
+        from xuloom.core import tool_feedback
+        repair_message = create_user_message(repair_feedback, is_meta=True, origin="tool_protocol")
+        self.messages.append(repair_message)
+        await tool_feedback.rejected(self, e, repair_message, turn_count, event_callback)
         self._sync_message_context()
         checkpoint_for_continuation(self)
         return _CONTINUE

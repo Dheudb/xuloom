@@ -146,7 +146,8 @@ class ModeAndServerBoundaryTests(AdapterFixture):
             self.assertIn("command_tool", engine.SIBLING_CANCEL_TOOLS)
             engine.set_mode("plan")
             visible_names = {item.get("function", item)["name"] for item in engine._get_anthropic_tools_schema()}
-            self.assertNotIn("command_tool", visible_names)
+            from xuloom.core.command_contract import shell_name
+            self.assertNotIn(shell_name(engine), visible_names)
             self.assertNotIn("bash_tool", visible_names)
 
     async def test_server_respects_core_edition_collaboration_modes(self):

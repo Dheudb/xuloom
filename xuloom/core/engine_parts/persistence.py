@@ -172,6 +172,10 @@ class SessionPersistenceMixin(EngineState):
             raise ValueError("Invalid saved delegated execution authority")
         if msgs or state.get("_valid"):
             self.session_id = sid
+            # Neither the last request's declarations nor its task controls
+            # belong to the restored session. Regenerate them from its catalog.
+            self.tool_context.pop("_wire_tools", None)
+            self.tool_context.pop("_command_task_receipt", None)
             self.tool_context["command_sessions"] = self._new_command_sessions(sid)
             self.tool_context["command_sessions"].restore()
             self.last_persist_ok = self.session_manager.last_save_ok
@@ -214,6 +218,7 @@ class SessionPersistenceMixin(EngineState):
             self.last_compaction = copy.deepcopy(metadata.get("last_compaction"))
             self.context_calibration = copy.deepcopy(metadata.get("context_calibration", {}))
             self.auxiliary_usage = copy.deepcopy(metadata.get("auxiliary_usage", {}))
+            self.tool_context["tool_feedback"] = copy.deepcopy(metadata.get("tool_feedback", {}))
             restore_tool_activity(self, metadata)
             restore_tool_catalog(self, metadata)
             self.agent_id = metadata.get("agent", {}).get("agent_id") or self.agent_id
@@ -367,6 +372,7 @@ class SessionPersistenceMixin(EngineState):
             "context_calibration": copy.deepcopy(self.context_calibration),
             "auxiliary_usage": copy.deepcopy(self.auxiliary_usage),
             "file_changes": self.tool_context.get("file_changes", []),
+            "tool_feedback": self.tool_context.get("tool_feedback", {}),
             "tool_activity": {"in_progress": self.in_progress_tools, "recent": self.recent_tool_activity,
                               "compaction_tracked": True},
             "activated_tools": sorted(self.activated_tools),

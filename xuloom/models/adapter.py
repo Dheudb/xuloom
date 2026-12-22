@@ -64,10 +64,12 @@ class ModelRequest:
 
     def openai_messages(self) -> List[dict]:
         """The history in OpenAI Chat format, system prompt first."""
-        return to_openai_messages(self.messages, self.system_prompt, engine=self._engine)
+        if self._engine is not None:
+            return self._engine._clean_roles_for_openai_api(self.messages, self.system_prompt, prepared=True)
+        return to_openai_messages(self.messages, self.system_prompt)
 
-    def openai_tools(self) -> List[dict]:
-        return to_openai_tools(self.tools)
+    def openai_tools(self, *, strict: bool = False) -> List[dict]:
+        return to_openai_tools(self.tools, strict=strict)
 
     async def emit_text(self, text: str) -> None:
         """Stream visible text to the UI as it arrives (optional)."""
@@ -96,17 +98,42 @@ def model_response(*, text: str = "", tool_calls: Iterable[ToolCall] = (), stop_
             call = ToolCall(**dict(call))
         if not call.id or not call.name:
             raise ValueError("Tool calls need an id and a name")
-        content.append(SimpleNamespace(type="tool_use", id=str(call.id), name=str(call.name), input=dict(call.input or {})))
+        if not isinstance(call.input, Mapping):
+            from xuloom.protocols.dsml import ToolProtocolError
+            raise ToolProtocolError("Tool call input must be an object", code="invalid_json_arguments", tool_name=call.name)
+        content.append(SimpleNamespace(type="tool_use", id=str(call.id), name=str(call.name), input=dict(call.input)))
     usage = SimpleNamespace(input_tokens=int(input_tokens or 0), output_tokens=int(output_tokens or 0),
                             cache_creation_input_tokens=int(cache_creation_input_tokens or 0),
                             cache_read_input_tokens=int(cache_read_input_tokens or 0))
     return SimpleNamespace(stop_reason=reason, content=content, usage=usage)
 
 
-def to_openai_tools(tools: Iterable[Mapping[str, Any]]) -> List[dict]:
-    """Canonical tool definitions -> OpenAI ``tools=[{"type": "function", ...}]``."""
-    return [{"type": "function", "function": {"name": item.get("name", ""), "description": item.get("description", ""),
-             "parameters": item.get("input_schema") or {"type": "object", "properties": {}}}} for item in tools]
+def strict_function(function: Mapping[str, Any]) -> dict:
+    """Opt into strict output only for the common flat, all-required schema subset.
+
+    Never make optional parameters mandatory, invent nullable values or change
+    the source schema. Rich plugin schemas keep their own contract.
+    """
+    schema = function.get("parameters") or {}
+    fields = schema.get("properties")
+    if (schema.get("type") != "object" or not isinstance(fields, dict)
+            or schema.keys() - {"type", "properties", "required", "additionalProperties", "description", "title"}
+            or schema.get("additionalProperties", False) is not False
+            or not isinstance(schema.get("required", []), list)
+            or set(schema.get("required", [])) != fields.keys()
+            or any(not isinstance(field, dict)
+                   or field.keys() - {"type", "description", "title"}
+                   or field.get("type") not in ("string", "boolean", "integer", "number")
+                   for field in fields.values())):
+        return dict(function)
+    return {**function, "strict": True, "parameters": {**schema, "additionalProperties": False}}
+
+
+def to_openai_tools(tools: Iterable[Mapping[str, Any]], *, strict: bool = False) -> List[dict]:
+    """Convert canonical tools. Set strict only for endpoints that explicitly support it."""
+    functions = ({"name": item.get("name", ""), "description": item.get("description", ""),
+                  "parameters": item.get("input_schema") or {"type": "object", "properties": {}}} for item in tools)
+    return [{"type": "function", "function": strict_function(fn) if strict else fn} for fn in functions]
 
 
 def to_openai_messages(messages: List[dict], system_prompt: str = "", *, engine=None) -> List[dict]:

@@ -15,8 +15,8 @@ const server = http.createServer((req, res) => {
       const body = JSON.parse(raw); requests.push(body);
       if (body.stream) {
         const names = body.tools.map(t => t.function.name);
-        for (const name of ["ask_user_question_tool", "grep_tool", "glob_tool"]) assert(names.includes(name), name);
-        assert(!names.includes("web_search_tool") && !names.includes("web_fetch_tool"));
+        for (const name of ["AskUserQuestion", "Grep", "Glob"]) assert(names.includes(name), name);
+        assert(!names.some(name => ["WebSearch", "WebFetch", "web_search_tool", "web_fetch_tool"].includes(name)));
       }
       if (!body.stream) return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { content: '[]' } }] }));
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -67,7 +67,7 @@ const server = http.createServer((req, res) => {
     const live = requests.filter(body => body.stream);
     assert.equal(live.length, 1);
     const toolNames = (live[0].tools || []).map(tool => tool.function?.name || tool.name);
-    assert(toolNames.includes('tool_search_tool') && toolNames.includes('file_read_tool'), toolNames);
+    assert(toolNames.includes('ToolSearch') && toolNames.includes('Read'), toolNames);
     // Ordinary workers remain discoverable instead of bloating every simple request.
     const catalog = await page.evaluate(() => window.xuloom.invoke('capabilities.list', { session: document.querySelector('.session-item.active').dataset.sessionId }));
     assert(catalog.agents.some(agent => agent.name === 'general-purpose'), JSON.stringify(catalog));

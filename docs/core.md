@@ -18,7 +18,7 @@ Windows Core 包解压后运行 `XuloomCore.exe`。双击该目录的 `Install-C
 | 未内置 | 媒体生成、Scaling、SSH、外部 Agent 执行器、Ultra、流水线、定时与持续目标、Computer Use、浏览器捕获 |
 | 网络检索 | 不内置通用网页搜索工具；需要时通过 MCP、Skill 或自定义工具接入 |
 
-图片/PDF 等输入和文件预览仍可用；媒体生成不是输入附件。Core 不默认附带工作流 Skills，不增加默认监督模型或额外模型请求。Auto 直接暴露 spawn_agent；已有子代理时暴露管理入口，有有效 Skill 时暴露 skill_tool。Auto 的并发上限不是必须启动的数量，任务是否需要协作仍由模型判断。
+图片/PDF 等输入和文件预览仍可用；媒体生成不是输入附件。Core 不默认附带工作流 Skills，不增加默认监督模型或额外模型请求。Auto 直接声明 `Agent`，已有子代理时暴露管理入口，有有效 Skill 时声明 `Skill`。两版共用[模型工具接口](tool-interface.md)。Auto 的并发上限不是必须启动的数量，任务是否需要协作仍由模型判断。
 
 ## 配置与完整版隔离
 

@@ -54,8 +54,6 @@ class VCRReplayBlock:
                 self.id = ""
             if not hasattr(self, "name"):
                 self.name = ""
-            if not hasattr(self, "input"):
-                self.input = {}
 
 
 class ReplayMissError(RuntimeError):

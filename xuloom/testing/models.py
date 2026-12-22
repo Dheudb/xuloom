@@ -95,8 +95,9 @@ def response_from_record(record: dict):
     """Turn a recorded response (``engine._serialize_response_for_vcr`` shape) into a model response."""
     content = record.get("content") or []
     text = "".join(str(block.get("text", "")) for block in content if isinstance(block, dict) and block.get("type") == "text")
-    calls = [ToolCall(str(block.get("id", "")), str(block.get("name", "")), dict(block.get("input") or {}))
-             for block in content if isinstance(block, dict) and block.get("type") == "tool_use"]
+    from xuloom.core.model_stream import checked_calls
+    recorded = checked_calls(content)
+    calls = [ToolCall(block.id, block.name, block.input) for block in recorded]
     stop = record.get("stop_reason")
     if stop not in {"end_turn", "tool_use", "max_tokens"}:
         stop = "tool_use" if calls else "end_turn"
@@ -105,6 +106,11 @@ def response_from_record(record: dict):
                           input_tokens=usage.get("input_tokens", 0), output_tokens=usage.get("output_tokens", 0),
                           cache_read_input_tokens=usage.get("cache_read_input_tokens", 0),
                           cache_creation_input_tokens=usage.get("cache_creation_input_tokens", 0))
+    # Dropping a recorded rejection could run a tool with default arguments.
+    for block, original in zip((b for b in response.content if b.type == "tool_use"), recorded):
+        if getattr(original, "_argument_error", ""):
+            block._argument_error = original._argument_error
+            block._raw_arguments = getattr(original, "_raw_arguments", "")
     response._openai_reasoning = copy.deepcopy(record.get("_openai_reasoning"))
     return response
 

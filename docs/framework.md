@@ -75,7 +75,7 @@ Auto / Ultra 默认不设并发上限；只有显式配置有限的宿主并发�
 
 目标模式、正式非交互 CLI 和定时消息使用同一引擎与会话，见 [目标与调度](goals-and-schedules.md)。
 
-Core 与完整版默认提供命令、文件读取／编辑／写入、向用户提问、grep、glob 和工具发现。完整版各档位还直接提供网页搜索和读取；Auto / Ultra 直接提供 spawn_agent，Solo 禁止委派。有有效可用 Skill 时直接提供 skill_tool，仅暴露工具定义，不自动注入 Skill 正文。已有子代理时提供 agent_tool；Plan 模式提供 plan_tool 与退出入口；成功创建后台任务后启用其查询、读取、停止和列表工具，沿用已有会话激活记录恢复。角色、禁用列表和隔离限制仍优先。 ultra_prepare 保留按需发现；ultra_answer 仅兼容旧记录。
+Core 与完整版默认提供命令、文件读取／编辑／写入、向用户提问、grep、glob 和工具发现。完整版各档位还直接提供网页搜索和读取；Auto / Ultra 直接提供 `Agent`，Solo 禁止委派。有有效可用 Skill 时直接提供 `Skill`，仅暴露工具定义，不自动注入 Skill 正文。已有子代理时提供 agent_tool；Plan 模式提供 plan_tool 与退出入口；成功创建后台任务后启用其查询、读取、停止和列表工具，沿用已有会话激活记录恢复。角色、禁用列表和隔离限制仍优先。 ultra_prepare 保留按需发现；ultra_answer 仅兼容旧记录。
 
 Solo 不委派；Auto 在独立工作收益超过协调成本时委派；Ultra 在任务全过程主动寻找能改善速度或质量的独立调查、实现和验证，主代理同步推进关键路径。三档简单任务都可直接回答，所有档位均按取证需要搜索；不按学科关键词分类，不强凑代理数量，不增加 Router 或强制计划请求。推理强度保持用户选择，Chat / Responses / Anthropic 沿用正常自动工具选择。子代理共用原生权限、宿主容量、预算、失败、取消和恢复机制，相关结果收齐后再汇总。旧计划和回执继续兼容，历史记录不删除。协议测试验证执行链路；真实模型如何判断并行收益仍需单独的任务验收。
 
@@ -172,14 +172,14 @@ read_only: true
 子代理默认继承父任务的模型、供应商和实际思考选择。模型接口可声明 Thinking 开关和支持的 effort；
 `reasoning_effort` 可显式请求 `none/minimal/low/medium/high/xhigh/max`，但只能使用目标模型允许的值。
 Anthropic 模型声明相应能力后通过 `output_config.effort` 传递；不同模型不盲目继承父任务参数。
-模型可用 `spawn_agent(prompt="独立任务")` 简化后台派发，仍使用 `agent_tool` 的原生命周期与权限。
+模型可用 `Agent(prompt="独立任务")` 简化后台派发，仍使用 `agent_tool` 的原生命周期与权限。
 详见 [模型思考控制](history/model-reasoning-2026-10-30.md)。
 
 ## 命令会话
 
 宿主显式设置 `XULOOM_MAX_TURNS=unlimited` 时不限制模型/工具内部循环轮数；默认仍为 1000，显式数字上限仍有效。它不取消用户停止、配置的预算、模型流空闲超时或工具自身明确设置的期限。
 
-新增 `command_tool`，保留已有 `bash_tool` 和后台任务接口。
+下列字段对应内部 `command_tool`。模型优先使用[实际 Shell 名及后台控制](tool-interface.md)，原有 `bash_tool` 和后台任务接口保留。
 
 - `start`：优先使用 `argv`（程序和参数数组），也可使用 `command` 执行 shell；默认工作目录为当前会话目录。
 - `stdin`：直接传入 UTF-8 内容，不需要 shell 引号、临时文件或 Base64；默认发送后关闭输入。
@@ -193,7 +193,7 @@ Anthropic 模型声明相应能力后通过 `output_config.effort` 传递；不�
 
 回执超过 5000 字符时，仍走既有工具结果落盘路径，完整 JSON 不变；行内摘要保留实际状态、command_id、退出码和最多 600 字符的诊断尾部，失败不会因归档显示成成功。原始 `status=error`（例如程序未启动）同样属于失败，完整日志可按引用路径继续读取。
 
-`argv` 是字面程序参数；明确的 JSON 字符串数组可以规范化，普通 shell 字符串不会被猜成 argv。参数冲突、缺少 command_id 和未知字段在执行前拒绝；无法启动的程序返回 `executed=false` 与具体原因。如果进程已经启动但 stdin 交付失败，则返回 `executed=true`、原 command_id 和已保存输出，继续前需核对已有操作。`capabilities` 还提供当前平台、shell 与 Python 路径。Windows shell 使用 cmd.exe，Linux/macOS 使用 /bin/sh；本轮 macOS 仅验证共享 POSIX 分支，未做 Mac 实机验收。
+`argv` 是字面程序参数；明确的 JSON 字符串数组可以规范化，普通 shell 字符串不会被猜成 argv。参数冲突、缺少 command_id 和未知字段在执行前拒绝；无法启动的程序返回 `executed=false` 与具体原因。如果进程已经启动但 stdin 交付失败，则返回 `executed=true`、原 command_id 和已保存输出，继续前需核对已有操作。`capabilities` 还提供当前平台、shell 与 Python 路径。Windows 默认使用 COMSPEC，Linux/macOS 默认使用 /bin/sh，非隔离环境可用 XULOOM_SHELL 指定解释器绝对路径；本轮 macOS 仅验证共享 POSIX 分支，未做 Mac 实机验收。
 
 标准输出和错误输出分开保存到集中存储中的会话工具资源目录。分页不会静默删除中间内容，
 UTF-8 多字节字符跨页保留；只有读到 `eof=true` 且命令成功结束（`completed`、退出码 0），才能把整段控制 JSON 当作成功响应。

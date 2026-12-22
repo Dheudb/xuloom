@@ -35,8 +35,8 @@ const server = http.createServer((req, res) => {
         assert.equal(body.tool_choice || 'auto','auto');
         const names = body.tools.map(t=>t.function.name);
         assert(!names.includes('collaboration_decision'));
-        assert(names.includes('spawn_agent') && names.includes('file_read_tool'));
-        for (const name of ['ask_user_question_tool', 'grep_tool', 'glob_tool', 'web_search_tool', 'web_fetch_tool', 'skill_tool']) assert(names.includes(name), name);
+        assert(names.includes('Agent') && names.includes('Read'));
+        for (const name of ['AskUserQuestion', 'Grep', 'Glob', 'WebSearch', 'WebFetch', 'Skill']) assert(names.includes(name), name);
         assert(!names.includes('ultra_prepare'));
         return reply(res, 'SIMPLE_PASS');
       }
@@ -44,14 +44,14 @@ const server = http.createServer((req, res) => {
         switch (++calls) {
           case 1:
             assert.equal(body.tool_choice || 'auto','auto');
-            assert(body.tools.some(t=>t.function.name==='spawn_agent'));
+            assert(body.tools.some(t=>t.function.name==='Agent'));
             assert(!body.tools.some(t=>t.function.name==='ultra_prepare'));
             return reply(res, 'Independent supplied sources', [
-              {name:'spawn_agent',args:{description:'第一来源',prompt:'CHILD_FIRST: check source one'}},
-              {name:'spawn_agent',args:{description:'第二来源',prompt:'CHILD_SECOND: check source two'}}]);
+              {name:'Agent',args:{description:'第一来源',prompt:'CHILD_FIRST: check source one'}},
+              {name:'Agent',args:{description:'第二来源',prompt:'CHILD_SECOND: check source two'}}]);
           case 2:
-            assert(body.tools.some(t => t.function.name === 'spawn_agent'));
-            return reply(res, null, 'file_write_tool', { file_path: 'main-evidence.txt', content: 'PARENT_WORK' });
+            assert(body.tools.some(t => t.function.name === 'Agent'));
+            return reply(res, null, 'Write', { file_path: 'main-evidence.txt', content: 'PARENT_WORK' });
           case 3:
             res.writeHead(200, {'Content-Type':'text/event-stream'});
             res.write('data: '+JSON.stringify({choices:[{index:0,delta:{content:'PROVISIONAL_MUST_WAIT'},finish_reason:null}]})+'\n\n');

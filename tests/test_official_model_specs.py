@@ -96,7 +96,7 @@ class OfficialResponsesWireTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.ok, result)
         self.assertEqual(len(requests),1)
         self.assertEqual(requests[0]['reasoning'], {'effort':'high'})
-        self.assertIn('file_read_tool',{t['name'] for t in requests[0]['tools']})
+        self.assertIn('Read',{t['name'] for t in requests[0]['tools']})
         self.assertIn('# Collaboration: auto', requests[0]['instructions'])
         self.assertNotIn('max_tokens', requests[0])
         metrics = self.recorder.record['modelStreams'][0]
@@ -162,7 +162,7 @@ class OfficialResponsesWireTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('tool_choice',body)
             self.assertNotIn('parallel_tool_calls',body)
             names = {tool['name'] for tool in body['tools']}
-            self.assertTrue({'spawn_agent', 'file_read_tool', 'web_search_tool'} <= names)
+            self.assertTrue({'Agent', 'Read', 'WebSearch'} <= names)
             self.assertNotIn('ultra_prepare',names)
             self.assertNotIn('collaboration_decision',names)
             item = {'type':'message','id':'simple_message','role':'assistant','status':'completed',
@@ -214,7 +214,11 @@ class OfficialResponsesWireTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[0]['reasoning'], {'effort': 'high'})
         self.assertNotIn('max_tokens', requests[0])
         self.assertNotIn('reasoning_effort', requests[0])
-        self.assertTrue(all(not tool['strict'] for tool in requests[0]['tools']))
+        tools = {tool['name']: tool for tool in requests[0]['tools']}
+        self.assertFalse(tools['record_tool']['strict'])  # its input has an optional value
+        self.assertTrue(tools['Write']['strict'])
+        self.assertFalse(tools['Write']['parameters']['additionalProperties'])
+        self.assertEqual(set(tools['Write']['parameters']['required']), {'file_path', 'content'})
 
     async def test_summary_uses_responses_and_rejects_incomplete_output(self):
         create = AsyncMock(return_value=NS(status='completed', output_text='Evidence retained.', usage=NS(input_tokens=30, output_tokens=10)))

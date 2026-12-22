@@ -63,7 +63,12 @@ def instructions(profile):
     mode = profile["mode"]
     principle = {
         "solo": "Complete work yourself using tools; do not delegate or resume subagents. If workers are requested, ask the user to switch mode; never switch it yourself.",
-        "auto": "Delegate clearly independent work when benefits exceed coordination cost; answer simple tasks directly.",
+        "auto": (
+            "Handle simple or dependent steps directly. At the start and when the plan changes, look for "
+            "independent investigation, parallel work on disjoint modules or read-only verification against acceptance criteria. "
+            "Delegate early when benefits exceed coordination cost. Respect user instructions, permissions, depth, "
+            "concurrency and budget limits. Request evidence and continue other work. Check findings before delivery."
+        ),
         "ultra": "Proactive delegation is active throughout the task. "
             "For complex research or multi-part tasks, use spawn_agent early for independent investigation or verification; "
             "continue the main work yourself. Choose useful assignments, not a headcount. "

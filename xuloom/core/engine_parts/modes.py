@@ -44,12 +44,16 @@ class ModesMixin(EngineState):
             if policy == "full" else "The runtime requests tool approval when required; do not duplicate it with a question.")]
         if self.tool_context.get("review_scope"):
             return "Read-only Git review: use only the supplied tools to inspect evidence."
-        if self.config.edition != "core":
+        if "tool_search_tool" in self._get_effective_tools():
+            sections.append("Use tool_search_tool with query and activate=[exact name] for advanced options and optional literal continuations.")
+        if self.activated_tools:
             sections.append(PROTOCOL)
         if self.execution_sandbox.enabled:
             sections.append("System workspace isolation: file tools, command_tool and repl_tool run in restricted OS processes. "
                 "Network access and unconfined MCP/browser/LSP/legacy shell tools are blocked. Do not attempt host fallbacks. "
                 "Only the authorized working directory is writable; runtime libraries are read-only. Approval cannot bypass isolation.")
+        from xuloom.core.tool_names import current
+        sections = [current(self).prose("\n".join(sections))]
         if self.tool_context.get("agent_system_prompt"):
             sections.append("# Assigned agent role\n" + self.tool_context["agent_system_prompt"])
         if self.tool_context.get("workspace_moves"):
@@ -96,13 +100,15 @@ class ModesMixin(EngineState):
     def _get_effective_tools(self) -> dict:
         """Return tool set filtered by current mode (plan / coordinator)."""
         tools = self.available_tools
+        if self.config.disabled_tools:
+            tools = {name: tool for name, tool in tools.items() if name not in self.config.disabled_tools}
         if self.tool_context.get("side_chat"):
             from xuloom.core.side_context import TOOLS
             tools = {name: tool for name, tool in tools.items() if name in TOOLS}
         if self.tool_context.get("review_scope"):
             from xuloom.features.review import READ_TOOLS
             return {name: tool for name, tool in {**tools, "review_git": self.tool_context["review_git_tool"]}.items()
-                    if name in READ_TOOLS}
+                    if name in READ_TOOLS and name not in self.config.disabled_tools}
         if self.execution_sandbox.enabled:
             from xuloom.security.execution import FILE_TOOLS, CONTROL_TOOLS, PROCESS_TOOLS
             tools = {name: tool for name, tool in tools.items() if name in FILE_TOOLS | CONTROL_TOOLS | PROCESS_TOOLS}

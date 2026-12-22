@@ -45,13 +45,15 @@ async function main() {
       await page.getByLabel('最多执行轮数',{exact:true}).fill('3');
     }
     await page.getByRole('button',{name:'发送任务',exact:true}).click();
+    const completed=page.getByRole('button',{name:'查看目标完成依据',exact:true});
+    // During goal.create the draft still shows Append. Wait for execution or a fast completion.
+    await page.locator('.send-button.stop').or(completed).first().waitFor();
     await page.waitForFunction(()=>!document.querySelector('.send-button.stop'));
     for(let i=0;i<100 && JSON.parse(fs.readFileSync(checkpoint)).metadata.goal?.status!=='completed';i++) await page.waitForTimeout(100);
     assert.equal(JSON.parse(fs.readFileSync(checkpoint)).metadata.goal.status,'completed');
     assert.equal(JSON.parse(fs.readFileSync(checkpoint)).metadata.goal.budget.output_tokens,limited ? 12000 : null);
     if (limited) assert.equal(JSON.parse(fs.readFileSync(checkpoint)).metadata.goal.budget.rounds,3);
     assert.equal(JSON.parse(fs.readFileSync(checkpoint)).metadata.goal.accepted_by,'model_report');
-    const completed=page.getByRole('button',{name:'查看目标完成依据',exact:true});
     await completed.waitFor(); assert((await completed.innerText()).includes('模型报告完成'));
     await completed.click();
     await page.getByRole('region',{name:'目标完成依据',exact:true}).getByText('这是模型对任务完成情况的报告，未经过独立程序检查或用户验收。',{exact:true}).waitFor();

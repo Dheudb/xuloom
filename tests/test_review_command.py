@@ -149,7 +149,7 @@ class ReviewCommandTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(hook_marker.exists())
                 self.assertEqual(callback_events, [])
                 self.assertEqual({tool["name"] for tool in model.requests[0].tools},
-                                 {"file_read_tool", "grep_tool", "glob_tool", "review_git"})
+                                 {"Read", "Grep", "Glob", "review_git"})
                 engine.set_collaboration_mode("solo")
                 await engine.run("Write the fixture", sys_print_callback=lambda _: None)
                 self.assertEqual(forbidden.read_text(encoding="utf-8"), "allowed")

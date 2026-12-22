@@ -1,0 +1,958 @@
+{
+  "baseline_commit": "c2bb0ad901e6d64ae1341abf1fa632bf6a688872",
+  "source": "scripts/sample_tool_protocol.py",
+  "before": {
+    "version": "0.2.50",
+    "scripted": {
+      "elapsed_ms": 526.49,
+      "requests": [
+        {
+          "tools": {
+            "command_tool": [
+              "action",
+              "command",
+              "argv",
+              "cwd",
+              "command_id",
+              "stdin",
+              "keep_stdin_open",
+              "eof",
+              "wait_ms",
+              "timeout_ms",
+              "stream",
+              "offset",
+              "max_bytes",
+              "__xuloom_continuation"
+            ],
+            "file_read_tool": [
+              "file_path",
+              "offset",
+              "limit",
+              "pages",
+              "force",
+              "pdf_mode",
+              "char_offset",
+              "char_limit",
+              "encoding",
+              "__xuloom_continuation"
+            ],
+            "file_edit_tool": [
+              "file_path",
+              "old_string",
+              "new_string",
+              "replace_all",
+              "__xuloom_continuation"
+            ],
+            "file_write_tool": [
+              "file_path",
+              "content",
+              "__xuloom_continuation"
+            ],
+            "grep_tool": [
+              "pattern",
+              "path",
+              "glob",
+              "output_mode",
+              "-B",
+              "-A",
+              "-C",
+              "-i",
+              "type",
+              "head_limit",
+              "offset",
+              "multiline",
+              "__xuloom_continuation"
+            ],
+            "glob_tool": [
+              "path",
+              "pattern",
+              "__xuloom_continuation"
+            ],
+            "web_search_tool": [
+              "query",
+              "max_results",
+              "__xuloom_continuation"
+            ],
+            "web_fetch_tool": [
+              "url",
+              "prompt",
+              "__xuloom_continuation"
+            ],
+            "skill_tool": [
+              "action",
+              "skill_name",
+              "query",
+              "resource_path",
+              "max_chars",
+              "__xuloom_continuation"
+            ],
+            "tool_search_tool": [
+              "query",
+              "activate",
+              "__xuloom_continuation"
+            ],
+            "ask_user_question_tool": [
+              "questions",
+              "__xuloom_continuation"
+            ]
+          },
+          "tool_bytes": 8897,
+          "system_chars": 2715,
+          "roles": [
+            "user"
+          ],
+          "blocks": [
+            {
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "tools": {
+            "command_tool": [
+              "action",
+              "command",
+              "argv",
+              "cwd",
+              "command_id",
+              "stdin",
+              "keep_stdin_open",
+              "eof",
+              "wait_ms",
+              "timeout_ms",
+              "stream",
+              "offset",
+              "max_bytes",
+              "__xuloom_continuation"
+            ],
+            "file_read_tool": [
+              "file_path",
+              "offset",
+              "limit",
+              "pages",
+              "force",
+              "pdf_mode",
+              "char_offset",
+              "char_limit",
+              "encoding",
+              "__xuloom_continuation"
+            ],
+            "file_edit_tool": [
+              "file_path",
+              "old_string",
+              "new_string",
+              "replace_all",
+              "__xuloom_continuation"
+            ],
+            "file_write_tool": [
+              "file_path",
+              "content",
+              "__xuloom_continuation"
+            ],
+            "grep_tool": [
+              "pattern",
+              "path",
+              "glob",
+              "output_mode",
+              "-B",
+              "-A",
+              "-C",
+              "-i",
+              "type",
+              "head_limit",
+              "offset",
+              "multiline",
+              "__xuloom_continuation"
+            ],
+            "glob_tool": [
+              "path",
+              "pattern",
+              "__xuloom_continuation"
+            ],
+            "web_search_tool": [
+              "query",
+              "max_results",
+              "__xuloom_continuation"
+            ],
+            "web_fetch_tool": [
+              "url",
+              "prompt",
+              "__xuloom_continuation"
+            ],
+            "skill_tool": [
+              "action",
+              "skill_name",
+              "query",
+              "resource_path",
+              "max_chars",
+              "__xuloom_continuation"
+            ],
+            "tool_search_tool": [
+              "query",
+              "activate",
+              "__xuloom_continuation"
+            ],
+            "ask_user_question_tool": [
+              "questions",
+              "__xuloom_continuation"
+            ]
+          },
+          "tool_bytes": 8897,
+          "system_chars": 2715,
+          "roles": [
+            "user",
+            "assistant",
+            "user"
+          ],
+          "blocks": [
+            {
+              "type": "text"
+            },
+            {
+              "type": "tool_use",
+              "name": "file_write_tool",
+              "id": "c1"
+            },
+            {
+              "type": "tool_result",
+              "tool_use_id": "c1",
+              "is_error": false
+            }
+          ]
+        }
+      ],
+      "tokens": {
+        "input_tokens": 22,
+        "output_tokens": 3,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      },
+      "metrics": null,
+      "attempts": 1
+    },
+    "cli": {
+      "elapsed_ms": 7185.66,
+      "requests": [
+        {
+          "keys": [
+            "max_tokens",
+            "messages",
+            "model",
+            "stream",
+            "stream_options",
+            "tools"
+          ],
+          "tools": {
+            "command_tool": [
+              "action",
+              "command",
+              "argv",
+              "cwd",
+              "command_id",
+              "stdin",
+              "keep_stdin_open",
+              "eof",
+              "wait_ms",
+              "timeout_ms",
+              "stream",
+              "offset",
+              "max_bytes",
+              "__xuloom_continuation"
+            ],
+            "file_read_tool": [
+              "file_path",
+              "offset",
+              "limit",
+              "pages",
+              "force",
+              "pdf_mode",
+              "char_offset",
+              "char_limit",
+              "encoding",
+              "__xuloom_continuation"
+            ],
+            "file_edit_tool": [
+              "file_path",
+              "old_string",
+              "new_string",
+              "replace_all",
+              "__xuloom_continuation"
+            ],
+            "file_write_tool": [
+              "file_path",
+              "content",
+              "__xuloom_continuation"
+            ],
+            "grep_tool": [
+              "pattern",
+              "path",
+              "glob",
+              "output_mode",
+              "-B",
+              "-A",
+              "-C",
+              "-i",
+              "type",
+              "head_limit",
+              "offset",
+              "multiline",
+              "__xuloom_continuation"
+            ],
+            "glob_tool": [
+              "path",
+              "pattern",
+              "__xuloom_continuation"
+            ],
+            "web_search_tool": [
+              "query",
+              "max_results",
+              "__xuloom_continuation"
+            ],
+            "web_fetch_tool": [
+              "url",
+              "prompt",
+              "__xuloom_continuation"
+            ],
+            "spawn_agent": [
+              "prompt",
+              "request_id",
+              "description",
+              "subagent_type",
+              "inherit_context",
+              "count",
+              "__xuloom_continuation"
+            ],
+            "skill_tool": [
+              "action",
+              "skill_name",
+              "query",
+              "resource_path",
+              "max_chars",
+              "__xuloom_continuation"
+            ],
+            "tool_search_tool": [
+              "query",
+              "activate",
+              "__xuloom_continuation"
+            ],
+            "ask_user_question_tool": [
+              "questions",
+              "__xuloom_continuation"
+            ]
+          },
+          "tool_bytes": 10390,
+          "roles": [
+            "system",
+            "user"
+          ],
+          "calls": [],
+          "results": []
+        },
+        {
+          "keys": [
+            "max_tokens",
+            "messages",
+            "model",
+            "stream",
+            "stream_options",
+            "tools"
+          ],
+          "tools": {
+            "command_tool": [
+              "action",
+              "command",
+              "argv",
+              "cwd",
+              "command_id",
+              "stdin",
+              "keep_stdin_open",
+              "eof",
+              "wait_ms",
+              "timeout_ms",
+              "stream",
+              "offset",
+              "max_bytes",
+              "__xuloom_continuation"
+            ],
+            "file_read_tool": [
+              "file_path",
+              "offset",
+              "limit",
+              "pages",
+              "force",
+              "pdf_mode",
+              "char_offset",
+              "char_limit",
+              "encoding",
+              "__xuloom_continuation"
+            ],
+            "file_edit_tool": [
+              "file_path",
+              "old_string",
+              "new_string",
+              "replace_all",
+              "__xuloom_continuation"
+            ],
+            "file_write_tool": [
+              "file_path",
+              "content",
+              "__xuloom_continuation"
+            ],
+            "grep_tool": [
+              "pattern",
+              "path",
+              "glob",
+              "output_mode",
+              "-B",
+              "-A",
+              "-C",
+              "-i",
+              "type",
+              "head_limit",
+              "offset",
+              "multiline",
+              "__xuloom_continuation"
+            ],
+            "glob_tool": [
+              "path",
+              "pattern",
+              "__xuloom_continuation"
+            ],
+            "web_search_tool": [
+              "query",
+              "max_results",
+              "__xuloom_continuation"
+            ],
+            "web_fetch_tool": [
+              "url",
+              "prompt",
+              "__xuloom_continuation"
+            ],
+            "spawn_agent": [
+              "prompt",
+              "request_id",
+              "description",
+              "subagent_type",
+              "inherit_context",
+              "count",
+              "__xuloom_continuation"
+            ],
+            "skill_tool": [
+              "action",
+              "skill_name",
+              "query",
+              "resource_path",
+              "max_chars",
+              "__xuloom_continuation"
+            ],
+            "tool_search_tool": [
+              "query",
+              "activate",
+              "__xuloom_continuation"
+            ],
+            "ask_user_question_tool": [
+              "questions",
+              "__xuloom_continuation"
+            ]
+          },
+          "tool_bytes": 10390,
+          "roles": [
+            "system",
+            "user",
+            "assistant",
+            "tool"
+          ],
+          "calls": [
+            [
+              "effect",
+              "file_write_tool"
+            ]
+          ],
+          "results": [
+            "effect"
+          ]
+        }
+      ],
+      "metrics": null
+    }
+  },
+  "after": {
+    "version": "0.3.0",
+    "scripted": {
+      "elapsed_ms": 372.22,
+      "requests": [
+        {
+          "tools": {
+            "Cmd": [
+              "command",
+              "timeout",
+              "run_in_background"
+            ],
+            "Read": [
+              "file_path",
+              "offset",
+              "limit",
+              "pages",
+              "force",
+              "pdf_mode",
+              "char_offset",
+              "char_limit",
+              "encoding"
+            ],
+            "Edit": [
+              "file_path",
+              "old_string",
+              "new_string",
+              "replace_all"
+            ],
+            "Write": [
+              "file_path",
+              "content"
+            ],
+            "Grep": [
+              "pattern",
+              "path",
+              "glob",
+              "output_mode",
+              "-B",
+              "-A",
+              "-C",
+              "-i",
+              "type",
+              "head_limit",
+              "offset",
+              "multiline"
+            ],
+            "Glob": [
+              "path",
+              "pattern"
+            ],
+            "WebSearch": [
+              "query",
+              "max_results"
+            ],
+            "WebFetch": [
+              "url",
+              "prompt"
+            ],
+            "Skill": [
+              "action",
+              "skill_name",
+              "query",
+              "resource_path",
+              "max_chars"
+            ],
+            "ToolSearch": [
+              "query",
+              "activate"
+            ],
+            "AskUserQuestion": [
+              "questions"
+            ]
+          },
+          "tool_bytes": 7017,
+          "system_chars": 2478,
+          "roles": [
+            "user"
+          ],
+          "blocks": [
+            {
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "tools": {
+            "Cmd": [
+              "command",
+              "timeout",
+              "run_in_background"
+            ],
+            "Read": [
+              "file_path",
+              "offset",
+              "limit",
+              "pages",
+              "force",
+              "pdf_mode",
+              "char_offset",
+              "char_limit",
+              "encoding"
+            ],
+            "Edit": [
+              "file_path",
+              "old_string",
+              "new_string",
+              "replace_all"
+            ],
+            "Write": [
+              "file_path",
+              "content"
+            ],
+            "Grep": [
+              "pattern",
+              "path",
+              "glob",
+              "output_mode",
+              "-B",
+              "-A",
+              "-C",
+              "-i",
+              "type",
+              "head_limit",
+              "offset",
+              "multiline"
+            ],
+            "Glob": [
+              "path",
+              "pattern"
+            ],
+            "WebSearch": [
+              "query",
+              "max_results"
+            ],
+            "WebFetch": [
+              "url",
+              "prompt"
+            ],
+            "Skill": [
+              "action",
+              "skill_name",
+              "query",
+              "resource_path",
+              "max_chars"
+            ],
+            "ToolSearch": [
+              "query",
+              "activate"
+            ],
+            "AskUserQuestion": [
+              "questions"
+            ]
+          },
+          "tool_bytes": 7017,
+          "system_chars": 2478,
+          "roles": [
+            "user",
+            "assistant",
+            "user"
+          ],
+          "blocks": [
+            {
+              "type": "text"
+            },
+            {
+              "type": "tool_use",
+              "name": "Write",
+              "id": "c1"
+            },
+            {
+              "type": "tool_result",
+              "tool_use_id": "c1",
+              "is_error": false
+            }
+          ]
+        }
+      ],
+      "tokens": {
+        "input_tokens": 22,
+        "output_tokens": 3,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      },
+      "metrics": {
+        "attempts": 1,
+        "raw_errors": 1,
+        "alias_hits": 1,
+        "pre_execution_rejections": 0,
+        "repeated_errors": 0,
+        "repairs": 0,
+        "restored_repairs": 0,
+        "protocol_errors": 0,
+        "command_starts": 0,
+        "command_completions": 0,
+        "command_cancelled": 0,
+        "command_failures": 0,
+        "command_duration_ms": 0,
+        "command_timeouts": 0,
+        "command_repeated_failures": 0,
+        "input_tokens": 22,
+        "output_tokens": 3,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "model_requests": 2,
+        "model_errors": 0,
+        "replayed_responses": 0,
+        "auxiliary_requests": 0,
+        "tool_calls": 1,
+        "tool_errors": 0,
+        "repeated_operations": 0,
+        "stalls": 0,
+        "compactions": 0,
+        "compaction_errors": 0,
+        "compaction_ms": 0,
+        "delegation_submissions": 0,
+        "delivery_checks": 1,
+        "delivery_retries": 0,
+        "delivery_blocks": 0,
+        "model_ms": 2.007,
+        "tool_ms": 70.29,
+        "queue_ms": 4.712,
+        "elapsed_ms": 371.643,
+        "raw_error_rate": 1.0,
+        "alias_rate": 1.0,
+        "rejection_rate": 0.0,
+        "repeat_error_rate": 0.0,
+        "repair_rate": 0.0,
+        "command_failure_rate": 0.0
+      },
+      "attempts": 1
+    },
+    "cli": {
+      "elapsed_ms": 3605.66,
+      "requests": [
+        {
+          "keys": [
+            "max_tokens",
+            "messages",
+            "model",
+            "stream",
+            "stream_options",
+            "tools"
+          ],
+          "tools": {
+            "Cmd": [
+              "command",
+              "timeout",
+              "run_in_background"
+            ],
+            "Read": [
+              "file_path",
+              "offset",
+              "limit",
+              "pages",
+              "force",
+              "pdf_mode",
+              "char_offset",
+              "char_limit",
+              "encoding"
+            ],
+            "Edit": [
+              "file_path",
+              "old_string",
+              "new_string",
+              "replace_all"
+            ],
+            "Write": [
+              "file_path",
+              "content"
+            ],
+            "Grep": [
+              "pattern",
+              "path",
+              "glob",
+              "output_mode",
+              "-B",
+              "-A",
+              "-C",
+              "-i",
+              "type",
+              "head_limit",
+              "offset",
+              "multiline"
+            ],
+            "Glob": [
+              "path",
+              "pattern"
+            ],
+            "WebSearch": [
+              "query",
+              "max_results"
+            ],
+            "WebFetch": [
+              "url",
+              "prompt"
+            ],
+            "Agent": [
+              "prompt",
+              "request_id",
+              "description",
+              "subagent_type",
+              "inherit_context",
+              "count"
+            ],
+            "Skill": [
+              "action",
+              "skill_name",
+              "query",
+              "resource_path",
+              "max_chars"
+            ],
+            "ToolSearch": [
+              "query",
+              "activate"
+            ],
+            "AskUserQuestion": [
+              "questions"
+            ]
+          },
+          "tool_bytes": 8462,
+          "roles": [
+            "system",
+            "user"
+          ],
+          "calls": [],
+          "results": []
+        },
+        {
+          "keys": [
+            "max_tokens",
+            "messages",
+            "model",
+            "stream",
+            "stream_options",
+            "tools"
+          ],
+          "tools": {
+            "Cmd": [
+              "command",
+              "timeout",
+              "run_in_background"
+            ],
+            "Read": [
+              "file_path",
+              "offset",
+              "limit",
+              "pages",
+              "force",
+              "pdf_mode",
+              "char_offset",
+              "char_limit",
+              "encoding"
+            ],
+            "Edit": [
+              "file_path",
+              "old_string",
+              "new_string",
+              "replace_all"
+            ],
+            "Write": [
+              "file_path",
+              "content"
+            ],
+            "Grep": [
+              "pattern",
+              "path",
+              "glob",
+              "output_mode",
+              "-B",
+              "-A",
+              "-C",
+              "-i",
+              "type",
+              "head_limit",
+              "offset",
+              "multiline"
+            ],
+            "Glob": [
+              "path",
+              "pattern"
+            ],
+            "WebSearch": [
+              "query",
+              "max_results"
+            ],
+            "WebFetch": [
+              "url",
+              "prompt"
+            ],
+            "Agent": [
+              "prompt",
+              "request_id",
+              "description",
+              "subagent_type",
+              "inherit_context",
+              "count"
+            ],
+            "Skill": [
+              "action",
+              "skill_name",
+              "query",
+              "resource_path",
+              "max_chars"
+            ],
+            "ToolSearch": [
+              "query",
+              "activate"
+            ],
+            "AskUserQuestion": [
+              "questions"
+            ]
+          },
+          "tool_bytes": 8462,
+          "roles": [
+            "system",
+            "user",
+            "assistant",
+            "tool"
+          ],
+          "calls": [
+            [
+              "effect",
+              "Write"
+            ]
+          ],
+          "results": [
+            "effect"
+          ]
+        }
+      ],
+      "metrics": {
+        "attempts": 1,
+        "raw_errors": 1,
+        "alias_hits": 1,
+        "pre_execution_rejections": 0,
+        "repeated_errors": 0,
+        "repairs": 0,
+        "restored_repairs": 0,
+        "protocol_errors": 0,
+        "command_starts": 0,
+        "command_completions": 0,
+        "command_cancelled": 0,
+        "command_failures": 0,
+        "command_duration_ms": 0,
+        "command_timeouts": 0,
+        "command_repeated_failures": 0,
+        "input_tokens": 20,
+        "output_tokens": 10,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "model_requests": 2,
+        "model_errors": 0,
+        "replayed_responses": 0,
+        "auxiliary_requests": 0,
+        "tool_calls": 1,
+        "tool_errors": 0,
+        "repeated_operations": 0,
+        "stalls": 0,
+        "compactions": 0,
+        "compaction_errors": 0,
+        "compaction_ms": 0,
+        "delegation_submissions": 0,
+        "delivery_checks": 1,
+        "delivery_retries": 0,
+        "delivery_blocks": 0,
+        "model_ms": 327.95,
+        "tool_ms": 43.285,
+        "queue_ms": 0.41,
+        "elapsed_ms": 616.838,
+        "raw_error_rate": 1.0,
+        "alias_rate": 1.0,
+        "rejection_rate": 0.0,
+        "repeat_error_rate": 0.0,
+        "repair_rate": 0.0,
+        "command_failure_rate": 0.0
+      }
+    }
+  }
+}

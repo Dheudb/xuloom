@@ -62,6 +62,34 @@ class FakeExecution:
     async def close(self): pass
 
 
+class StoreLifetimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_scheduler_keeps_wal_without_pinning_a_read_or_write_transaction(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "scheduler.sqlite3"
+            store = Store(path)
+            entered = asyncio.Event()
+
+            async def wait():
+                entered.set()
+                await asyncio.Event().wait()
+
+            task = asyncio.create_task(store.run_loop(wait))
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                store.put("task", {"id": "one", "status": "running"})
+                wal = Path(str(path) + "-wal")
+                self.assertTrue(wal.exists())
+                with store.connection() as db:
+                    self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 0)
+                store.update("task", "one", lambda row: row.update(status="completed"))
+                self.assertEqual(store.get("task", "one")["status"], "completed")
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            self.assertFalse(wal.exists())
+            self.assertEqual(Store(path).get("task", "one")["status"], "completed")
+
+
 class ScalingTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="xuloom-scaling-")

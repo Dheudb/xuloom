@@ -1,7 +1,6 @@
 """The engine's single authorized tool-execution path, shared by streaming and batch calls."""
 import asyncio
 import copy
-import difflib
 import hashlib
 import json
 import os
@@ -11,15 +10,6 @@ from xuloom.core.storage import artifact_directory
 from xuloom.core.run_result import PersistenceError
 from xuloom.protocols.dsml import ToolProtocolError
 from xuloom.tools.function import _FunctionTool
-
-
-def registered_tool_name(name, names):
-    """Only unique casing/underscore variants of an exposed name, never fuzzy dispatch."""
-    if not isinstance(name, str) or name in names:
-        return name
-    key = name.replace("_", "").casefold()
-    matches = [candidate for candidate in names if candidate.replace("_", "").casefold() == key]
-    return matches[0] if len(matches) == 1 else name
 
 
 def _human_turn(message):
@@ -40,7 +30,9 @@ def restore_tool_catalog(engine, metadata):
     names = metadata.get("activated_tools", [])
     if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
         raise ValueError("Invalid activated tool checkpoint")
-    for name in engine.activated_tools:
+    promoted = engine.tool_context.pop("_promoted_tools", set())
+    declared = engine.tool_context.get("role_declared_tools", ())
+    for name in promoted.intersection(engine.activated_tools).difference(declared):
         tool = engine.available_tools.pop(name, None)
         if tool is not None:
             engine.latent_tools[name] = tool
@@ -275,7 +267,7 @@ async def execute_tool(self, tool_block, sys_print_callback=print, *, turn: int 
         return {"type": "tool_result", "tool_use_id": tool_id, "content": str(error), "is_error": True}
     prior = self.in_progress_tools.get(tool_id)
     if prior is not None and not prior.get("recovery_uncertain"):
-        return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True,
+        return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True, "_not_executed": True,
             "content": "This tool call ID is already in progress. The duplicate was not executed."}
     try:
         return await _execute_tool(self, tool_block, sys_print_callback, turn=turn,
@@ -381,23 +373,41 @@ def _flush_read_checkpoints(engine, queue):
             waiter.set_result(None)
 
 
+def _request_handlers_current(engine, view, name, inputs, declaration):
+    """A hook or approval may change the catalog after a whole batch was parsed."""
+    if view is None or name not in view.tools:
+        return True  # Host operations have a separate native admission path.
+    effective = engine._get_effective_tools()
+    if effective.get(name) is not view.tools[name]:
+        return False
+    groups = []
+    if isinstance(declaration, dict):
+        groups.append(declaration.get("nodes"))
+    if name == "tool_sequence":
+        groups.append(inputs.get("steps"))
+    for group in groups:
+        for item in group if isinstance(group, list) else ():
+            key = item.get("tool") if isinstance(item, dict) else None
+            if isinstance(key, str) and (key not in view.tools or view.tools[key] is not effective.get(key)):
+                return False
+    return True
+
+
 async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_callback, result_callback):
-    original_name = self._tb_get(tool_block, "name", "")
-    tool_name = original_name
+    tool_name = self._tb_get(tool_block, "name", "")
+    requested_name = self._tb_get(tool_block, "requested_name", tool_name)
     literal = self._tb_get(tool_block, "_literal_input", False) or "__xuloom_continuation" in (self._tb_get(tool_block, "input", {}) or {})
-    if not literal:
-        exposed = self.available_tools.keys() & self._get_effective_tools().keys()
-        tool_name = registered_tool_name(original_name, exposed)
+    unavailable = self._tb_get(tool_block, "_unavailable", False)
     tool_id = self._tb_get(tool_block, "id", "")
     if (self.tool_context.get("review_scope") or self.tool_context.get("side_chat")) and tool_name not in self._get_effective_tools():
         reason = ("This tool is unavailable in a side conversation." if self.tool_context.get("side_chat")
                   else "This tool is outside the read-only review scope.")
         await self._emit_stream_event(event_callback, {"type": "tool_result", "tool_name": tool_name,
             "tool_use_id": tool_id, "result": reason, "is_error": True, "status": "error"})
-        return {"type": "tool_result", "tool_use_id": tool_id, "content": reason, "is_error": True}
+        return {"type": "tool_result", "tool_use_id": tool_id, "content": reason, "is_error": True, "_not_executed": True}
     from xuloom.core.steering import pending, deferred_result
     if pending(self):
-        receipt = deferred_result(tool_id)
+        receipt = {**deferred_result(tool_id), "_not_executed": True}
         await self._emit_stream_event(event_callback, {"type":"tool_result", "tool_name":tool_name,
             "tool_use_id":tool_id, "result":receipt['content'], "is_error":True, "status":"cancelled"})
         return receipt
@@ -406,27 +416,39 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
     has_declaration = FIELD in tool_inputs
     declaration = tool_inputs.pop(FIELD, None)
     input_error = bool(self._tb_get(tool_block, "_argument_error", ""))
+    input_code = "invalid_json_arguments" if input_error else "invalid_tool_input"
+    command_receipt = None
     handler_invoked = False
     batch_read = False
     raw_result = None
     native_content = None
     native_errors = []
     status = "error"
-    user_turn_id, digest = tool_identity(self, original_name, tool_inputs)
+    from xuloom.core.tool_feedback import scope
+    view = self.tool_context.get("_wire_tools") if self._tb_get(tool_block, "type") == "tool_use" else None
+    user_turn_id, digest = tool_identity(self, tool_name, tool_inputs)
+    declaration_digest = _input_digest(FIELD, declaration) if has_declaration else None
+    receipt_scope = scope(self)
     for row in self.recent_tool_activity:
         if user_turn_id and row.get("tool_use_id") == tool_id and row.get("user_turn_id") == user_turn_id and row.get("tool_result"):
-            if row.get("input_digest") == digest:
-                return copy.deepcopy(row["tool_result"])
-            return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True,
-                "content": "Tool call ID already has a durable result for different arguments; it was not executed again."}
+            if unavailable or input_error or self._tb_get(tool_block, "_contract_error", ""):
+                return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True, "_not_executed": True,
+                    "_input_error": True, "_input_error_code": "unavailable_tool" if unavailable else input_code,
+                    "content": "Invalid call with an existing ID. No action was repeated. Inspect the original receipt."}
+            if (row.get("input_digest") == digest and row.get("declaration_digest") == declaration_digest
+                    and row.get("receipt_scope") == receipt_scope and tool_name in self._get_effective_tools()
+                    and _request_handlers_current(self, view, tool_name, tool_inputs, declaration)):
+                return {**copy.deepcopy(row["tool_result"]), "_cached": True}
+            return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True, "_not_executed": True,
+                "content": "Tool call ID already has a durable result for different arguments or scope; it was not executed again."}
     if self.in_progress_tools.get(tool_id, {}).get("recovery_uncertain"):
-        return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True,
+        return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True, "_not_executed": True,
             "content": "This interrupted tool call has uncertain effects and cannot be automatically replayed. Inspect existing state and request approval for a new attempt."}
     spill_recorder = self._build_spill_recorder(tool_name=tool_name, tool_use_id=tool_id)
 
     sys_print_callback(f"  [dim cyan]↳ calling {tool_name}[/dim cyan]")
     self._record_tool_start(tool_name, tool_id, tool_inputs)
-    self.in_progress_tools[tool_id].update(user_turn_id=user_turn_id, input_digest=digest, phase="preparing")
+    self.in_progress_tools[tool_id].update(requested_name=requested_name, user_turn_id=user_turn_id, input_digest=digest, phase="preparing")
     before_tool_decision = self.hook_manager.evaluate_before_tool_hooks({
         "tool_name": tool_name,
         "tool_use_id": tool_id,
@@ -474,32 +496,31 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
             reason=before_tool_decision.reason,
         )
 
-    if self._tb_get(tool_block, "_argument_error", ""):
+    if unavailable or (tool_name not in self.available_tools and not self.tool_context.get("review_scope")):
+        from xuloom.core.tool_names import correction
+        input_error = True
+        input_code = "unavailable_tool"
+        res_text = serialize_tool_result(build_tool_result(ok=False,
+            content=correction(self, requested_name),
+            metadata={"code": input_code, "executed": False}, is_error=True))
+    elif self._tb_get(tool_block, "_contract_error", ""):
+        input_error = True
+        res_text = serialize_tool_result(build_tool_result(ok=False, is_error=True,
+            content=self._tb_get(tool_block, "_contract_error") + " This call was not executed. Correct only this call.",
+            metadata={"code": input_code, "executed": False}))
+    elif self._tb_get(tool_block, "_argument_error", ""):
         res_text = serialize_tool_result(build_tool_result(
             ok=False, content=(self._tb_get(tool_block, "_argument_error", "") +
                 "\nThis call was not executed. Correct the arguments using the tool schema and resubmit only this call; do not repeat completed operations."),
             metadata={"tool_name": tool_name, "executed": False, "code": "invalid_json_arguments"}, is_error=True))
+    elif not _request_handlers_current(self, view, tool_name, tool_inputs, declaration):
+        res_text = serialize_tool_result(build_tool_result(ok=False, is_error=True,
+            content="A declared tool changed before authorization. This call was not executed.",
+            metadata={"executed": False, "code": "tool_scope_changed"}))
     elif (has_declaration or self._tb_get(tool_block, "_literal_input", False)) and tool_inputs != {key: value for key, value in self._tb_get(tool_block, "input", {}).items() if key != FIELD}:
         res_text = serialize_tool_result(build_tool_result(ok=False, is_error=True,
             content="A hook changed a literal sequence action. Return to the model before executing it.",
             metadata={"executed": False, "code": "literal_action_changed"}))
-    elif tool_name not in self.available_tools and not self.tool_context.get("review_scope"):
-        input_error = True
-        eligible = self._get_effective_tools()
-        suggestions = difflib.get_close_matches(tool_name, sorted(eligible), n=3, cutoff=0.65)
-        # Repair hints consider the actual field signature, without fuzzy dispatch.
-        fields = set(tool_inputs)
-        signatures = []
-        for name, candidate in eligible.items():
-            schema = getattr(candidate, "input_schema", None)
-            overlap = len(fields.intersection(getattr(schema, "model_fields", {})))
-            if overlap >= 2:
-                signatures.append((overlap, difflib.SequenceMatcher(None, tool_name, name).ratio(), name))
-        suggestions = list(dict.fromkeys([item[2] for item in sorted(signatures, reverse=True)] + suggestions))[:3]
-        hint = (" Available matching names: " + ", ".join(suggestions) + ".") if suggestions else ""
-        res_text = serialize_tool_result(build_tool_result(ok=False,
-            content=f"Tool '{tool_name}' is unavailable. This call was not executed.{hint} Use a declared tool or tool_search_tool.",
-            metadata={"code": "unavailable_tool", "executed": False}, is_error=True))
     elif before_tool_decision.behavior == "reject":
         res_text = serialize_tool_result(
             build_tool_result(
@@ -625,6 +646,11 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
                     artifact_dir=str(artifact_directory(self.session_cwd) / self.session_id),
                     spill_recorder=spill_recorder,
                 )
+            elif (self._get_effective_tools().get(tool_name) is not handler
+                    or not _request_handlers_current(self, view, tool_name, tool_inputs, declaration)):
+                res_text = serialize_tool_result(build_tool_result(ok=False, is_error=True,
+                    content="The authorized tool or its scope changed during approval. This call was not executed.",
+                    metadata={"executed": False, "code": "tool_scope_changed"}))
             elif _stop_pending(self):
                 res_text = serialize_tool_result(build_tool_result(ok=False, is_error=True,
                     content="Tool cancelled before execution; no operation was started.",
@@ -674,7 +700,8 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
                         if len(raw_result) > 5000:
                             # The full control receipt stays in the normal archive;
                             # its error must not disappear behind the head preview.
-                            metadata = {key: command_receipt[key] for key in ("id", "status", "exit_code", "executed", "shell_syntax_hint") if key in command_receipt}
+                            metadata = {key: command_receipt[key] for key in ("id", "status", "exit_code", "executed", "shell_syntax_hint",
+                                "wait_interrupted", "recovery_hint", "cleanup_error", "same_failure_count", "output_complete") if key in command_receipt}
                             tails = [label + ": " + block["text"][-600:]
                                 for label, block in (("stderr", command_receipt.get("stderr") or {}),
                                                      ("stdout", command_receipt.get("stdout_tail") or {})) if block.get("text")]
@@ -687,11 +714,13 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
                                 metadata["diagnostic_tail"] = str(diagnostic)[-600:]
                             serialized_result = build_tool_result(ok=not command_failed, is_error=command_failed,
                                 content=raw_result, metadata=metadata)
+                from xuloom.core.tool_names import current as current_view
                 res_text = serialize_tool_result(
                     "\n".join(part["text"] for part in native_content if part.get("type") == "text") + "\n[Media blocks retained in tool receipt.]" if native_content is not None else serialized_result,
                     spill_threshold_chars=tool_inputs.get("max_chars", 100000) if tool_name == "skill_tool" else 5000,
                     artifact_dir=str(artifact_directory(self.session_cwd) / self.session_id),
                     spill_recorder=spill_recorder,
+                    reader=current_view(self).names.get("file_read_tool", "an authorized file reader"),
                 )
                 if isinstance(raw_result, dict) and {"ok", "is_error"}.issubset(raw_result):
                     failed = not raw_result["ok"] or raw_result["is_error"] or res_text.startswith("Status: error")
@@ -743,21 +772,21 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
             res_text = str(res_text) + extra_context
             if native_content is not None: native_content.append({"type":"text","text":extra_context})
     receipt = {"type": "tool_result", "tool_use_id": tool_id, "content": native_content if native_content is not None else res_text,
-               "is_error": status == "error", **({"_input_error": True} if input_error else {})}
+               "is_error": status == "error", **({"_input_error": True, "_input_error_code": input_code} if input_error else {}),
+               **({"_not_executed": True} if not handler_invoked else {})}
     from xuloom.context.tool_media import archive_images, artifact_owner
     media_owner = artifact_owner(self.tool_context)
     media = archive_images(native_content, artifact_directory(self.session_cwd) / media_owner,
         name=os.path.basename(str(tool_inputs.get("file_path") or tool_inputs.get("path") or ""))) if native_content is not None else []
-    observation = {}
-    from xuloom.agents.progress import EVIDENCE_TOOLS
-    if self.agent_depth and tool_name in EVIDENCE_TOOLS and handler_invoked:
-        # Hash before archival: spill filenames and request timings are not new
-        # evidence. Full text remains in the existing tool-result archive.
-        content = raw_result.get("content", "") if isinstance(raw_result, dict) else raw_result
-        observation["observation_digest"] = hashlib.sha256(
-            json.dumps(content, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
-    result_row = {"tool_name": tool_name, "tool_use_id": tool_id, "status": status,
+    from xuloom.agents.progress import observation_fields
+    observation = observation_fields(self, tool_name, tool_inputs, raw_result, status) if handler_invoked else {}
+    result_row = {"requested_name": requested_name, "tool_name": tool_name, "tool_use_id": tool_id, "status": status,
         "result_preview": str(res_text)[:280], "tool_result": receipt, "user_turn_id": user_turn_id, "input_digest": digest, "media": media, **observation}
+    result_row["receipt_scope"] = receipt_scope
+    if has_declaration:
+        result_row["declaration_digest"] = declaration_digest
+    if handler_invoked and tool_name == "command_tool" and isinstance(command_receipt, dict):
+        result_row["command_status"] = {key: command_receipt[key] for key in ("id", "status", "exit_code") if key in command_receipt}
     if batch_read and not self.tool_context.get(KEY):
         await _read_checkpoint(self, result_row, raw_result)
     else:

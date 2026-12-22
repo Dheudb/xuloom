@@ -53,7 +53,7 @@ const server = http.createServer((req, res) => {
     if (taskText === "FILE_DENY" && !results.length) tools = [tool("file_write_tool", { file_path: "denied.md", content: "must not exist" })];
     if (taskText.startsWith("FILE_CHILD") && !results.length) tools = [child
       ? tool("file_write_tool", { file_path: "child.txt", content: "child result\n" })
-      : tool("agent_tool", { subagent_type: "file-writer", description: "子代理写文件", prompt: "FILE_CHILD_WRITE" })];
+      : tool("Agent", { subagent_type: "file-writer", description: "子代理写文件", prompt: "FILE_CHILD_WRITE" })];
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     const chunk = (delta, finish_reason = null) => res.write("data: " + JSON.stringify({ id: "fixture", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] }) + "\n\n");
     if (tools.length) {

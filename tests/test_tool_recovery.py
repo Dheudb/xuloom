@@ -317,7 +317,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Valid example", feedback)
             self.assertIn("executed: False", feedback)
             declared = next(t["function"]["parameters"] for t in self.requests[1]["tools"]
-                if t["function"]["name"] == "ask_user_question_tool")
+                if t["function"]["name"] == "AskUserQuestion")
             self.assertIn("options", declared["properties"]["questions"]["items"]["properties"])
             answer.set_result({"Which weekend?": "Travel"})
             self.assertEqual(await run, "DONE")

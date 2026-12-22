@@ -50,6 +50,8 @@ engine = QueryEngine(EngineConfig(model="m1", model_provider="my-api", api_key="
 - `await emit_text(text)`：边收边显示文字（可选；未调用时引擎在结束后一次性显示）；
 - `await emit_status("connected" | "reasoning" | "receiving")`：更新界面状态（可选）。
 
+0.3.0 的 `tools` 和 `messages` 已使用[本次请求的工具名](tool-interface.md)。适配器原样传回模型调用的名称与 ID，保留分片次序和独立调用边界。若端点明确支持严格结构化调用，使用 `request.openai_tools(strict=True)`。只有满足受支持子集的对象才会带上严格标记。内置 Responses 仅对识别的官方路由启用该子集。其余情况继续由本地执行器验证参数。
+
 规范消息格式与 Anthropic Messages 相同：`text`、`image`、`tool_use`（`id`、`name`、`input`）和 `tool_result`（`tool_use_id`、`content`、`is_error`）块。
 
 ## 行为边界

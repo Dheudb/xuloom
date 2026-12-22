@@ -245,9 +245,10 @@ class ConversationPolicyTests(unittest.IsolatedAsyncioTestCase):
     fixture = recovery.RecoveryTests.fixture
 
     async def test_native_background_delegation_works_alongside_parent_and_waits_before_final(self):
-        await self.background_delegation("spawn_agent")
+        await self.background_delegation("Agent")
 
     async def test_agent_tool_omitted_background_runs_alongside_parent_and_waits_before_final(self):
+        self.engine.activate_tools(["agent_tool"])
         await self.background_delegation("agent_tool")
 
     async def background_delegation(self, launch_tool):
@@ -289,6 +290,7 @@ class ConversationPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('agent_tool', {tool['function']['name'] for tool in self.requests[1]['tools']})
 
     async def test_registered_role_enum_and_invalid_role_repair_precede_approval_or_execution(self):
+        self.engine.activate_tools(["agent_tool"])
         roles = self.root / ".xuloom/agents"
         roles.mkdir(parents=True)
         (roles / "science.md").write_text("---\nname: science\ndescription: Scientific evidence check\n---\nCheck the supplied evidence.", encoding="utf-8")
@@ -309,6 +311,7 @@ class ConversationPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.engine.available_tools["agent_tool"].get_tool_definition()["input_schema"]["properties"]["run_in_background"]["default"])
 
     async def test_explicit_foreground_still_waits(self):
+        self.engine.activate_tools(["agent_tool"])
         self.engine.permission_manager.approval_policy.set_mode("full")
         gate, entered = asyncio.Event(), asyncio.Event()
         async def child_run(child, user_input, sys_print_callback):
@@ -362,14 +365,15 @@ class ConversationPolicyTests(unittest.IsolatedAsyncioTestCase):
         system = "\n".join(message["content"] for message in request["messages"] if message["role"] == "system")
         self.assertIn("Proactive delegation is active throughout the task", system)
         self.assertIn("complex research or multi-part tasks", system)
-        self.assertIn("use spawn_agent early", system)
+        self.assertIn("use Agent early", system)
+        self.assertNotIn("spawn_agent", system)
         self.assertIn("Choose useful assignments, not a headcount", system)
         self.assertNotIn("use ultra_prepare", system)
         self.assertIn("continue the main work yourself", system)
         self.assertEqual(system.count("# Collaboration: ultra"), 1)
         self.assertGreater(system.index("# Collaboration: ultra"), system.index("# Tool-Specific Rules"))
         names = {tool['function']['name'] for tool in request['tools']}
-        self.assertTrue({'spawn_agent', 'web_search_tool', 'web_fetch_tool', 'file_read_tool'} <= names)
+        self.assertTrue({'Agent', 'WebSearch', 'WebFetch', 'Read'} <= names)
         self.assertNotIn('ultra_prepare', names)
         self.assertNotIn('collaboration_decision', names)
         self.assertEqual(request.get('tool_choice', 'auto'),'auto')
@@ -387,9 +391,10 @@ class ConversationPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("benefits exceed coordination cost", system)
         self.assertNotIn("Proactive delegation is enabled", system)
         names = [tool['function']['name'] for tool in self.requests[0]['tools']]
-        self.assertIn('tool_search_tool', names)
-        self.assertIn('spawn_agent', names)
-        self.assertTrue({'web_search_tool', 'web_fetch_tool', 'ask_user_question_tool', 'grep_tool', 'glob_tool'} <= set(names))
+        self.assertIn('ToolSearch', names)
+        self.assertIn('Agent', names)
+        self.assertNotIn('spawn_agent', names)
+        self.assertTrue({'WebSearch', 'WebFetch', 'AskUserQuestion', 'Grep', 'Glob'} <= set(names))
         self.assertNotIn('agent_tool', names)
         self.assertIn('agent_tool', self.engine.available_tools)
         self.assertEqual(before, (self.engine.reasoning_effort, self.engine.permission_manager.approval_policy.mode))

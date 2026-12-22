@@ -23,6 +23,48 @@ class ReadingContracts(unittest.IsolatedAsyncioTestCase):
         self.tool.context = {"file_state_cache": FileStateCache(), "model_provider": "openai",
                              "model_input_modalities": ["text", "image"]}
 
+    async def test_image_decode_runs_off_loop_and_does_not_cache_a_replaced_file(self):
+        import threading
+        from PIL import Image
+        p = self.root / "photo.jpg"
+        Image.new("L", (10, 10)).save(p)
+        thread = threading.get_ident()
+        threads = []
+        original = Image.open
+
+        def open_then_replace(*args, **kwargs):
+            threads.append(threading.get_ident())
+            image = original(*args, **kwargs)
+            image.load()
+            p.write_bytes(b"changed while decoding")
+            return image
+
+        with patch.object(Image, "open", open_then_replace):
+            result = await self.tool.execute(str(p))
+        self.assertTrue(threads)
+        self.assertNotIn(thread, threads)
+        self.assertTrue(str(result).startswith("Error:"), str(result)[:80])
+        self.assertFalse(self.tool.context["file_state_cache"].has_been_read(str(p)))
+        Image.new("L", (2000, 200)).save(p)
+        blocks = await self.tool.execute(str(p))
+        self.assertIn("1500x150", blocks[0]["text"])
+        self.assertEqual(blocks[1]["source"]["media_type"], "image/jpeg")
+        self.assertTrue(base64.b64decode(blocks[1]["source"]["data"]).startswith(b"\xff\xd8"))
+        self.assertTrue(self.tool.context["file_state_cache"].has_been_read(str(p)))
+
+    def test_file_page_options_are_omittable_and_keep_their_wire_types(self):
+        from pydantic import ValidationError
+        from xuloom.tools.file_read_tool import FileReadToolInput
+        model = FileReadToolInput(file_path="file.txt")
+        fields = model.model_json_schema()["properties"]
+        for name in ("offset", "limit", "pages", "char_offset"):
+            self.assertIsNone(getattr(model, name))
+            self.assertEqual(fields[name]["type"], "string" if name == "pages" else "integer")
+            with self.assertRaises(ValidationError):
+                FileReadToolInput(file_path="file.txt", **{name: None})
+        self.assertEqual(fields["limit"]["minimum"], 1)
+        self.assertEqual(fields["char_offset"]["minimum"], 0)
+
     async def test_changed_version_does_not_inherit_other_read_ranges(self):
         p = self.root / 'data.txt'; p.write_text('old first\nold second\n')
         for offset in (1, 2): await self.tool.execute(str(p), offset=offset, limit=1)

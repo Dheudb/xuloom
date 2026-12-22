@@ -5,6 +5,7 @@ const os = require("node:os");
 const http = require("node:http");
 const assert = require("node:assert/strict");
 const { atomicJSON } = require("../electron/catalog.cjs");
+const { requestTool, actionReceipt } = require("./discovery-fixture.cjs");
 const { encodeDSML } = require("./dsml-fixture.cjs");
 const root = path.resolve(__dirname, "..");
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "xuloom-subagents-e2e-"));
@@ -47,13 +48,13 @@ const server = http.createServer((req, res) => {
         }
         return;
       }
-      const task = [...body.messages].reverse().find((message) => message.role === "user");
+      if (requestTool(body, res, "agent_tool")) return;
+      const task = [...body.messages].reverse().find((message) => message.role === "user" && String(message.content).startsWith("启动10个"));
       const afterTask = task ? body.messages.slice(body.messages.indexOf(task) + 1) : [];
-      if (typeof task?.content === "string" && task.content.startsWith("启动10个") && !afterTask.some((message) => message.role === "tool")) {
+      if (typeof task?.content === "string" && task.content.startsWith("启动10个") && !afterTask.some(actionReceipt)) {
         batch++;
-        // agent_tool may be deferred behind tool_search_tool; its count bound is covered by tests/test_agent_schema_bounds.py.
         const schema = (body.tools || []).find((tool) => tool.function?.name === "agent_tool")?.function.parameters;
-        if (schema) assert.equal(schema.properties.count.maximum, 10);
+        assert.equal(schema.properties.count.maximum, 10);
         const background = task.content.includes("后台");
         reply(res, null, task.content.includes("单次")
           ? [{ description: `问候测试 ${batch}`, prompt: "你好", count: 10, subagent_type: "general-purpose", run_in_background: background }]

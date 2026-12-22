@@ -65,7 +65,7 @@ class OpenAIReasoningTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(self.requests[0].get('tool_choice', 'auto'), 'auto')
         self.assertEqual(self.requests[0]['thinking'], {'type': 'enabled'})
-        self.assertTrue({'spawn_agent', 'file_read_tool', 'web_search_tool'} <= {x['function']['name'] for x in self.requests[0]['tools']})
+        self.assertTrue({'Agent', 'Read', 'WebSearch'} <= {x['function']['name'] for x in self.requests[0]['tools']})
         self.assertNotIn('parallel_tool_calls', self.requests[0])
         result = await self.run_task('Hello again')
         self.assertTrue(result.ok, result.text)

@@ -71,6 +71,10 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
     input_schema = AgentToolInput
     risk_level = "medium"
 
+    def _disabled_tools(self):
+        disabled = self.context.get("disabled_tools")
+        return disabled() if callable(disabled) else frozenset()
+
     def _roles(self):
         registry = self.context.get("agent_registry") or AgentRegistry(self.context.get("session_cwd"))
         roles = registry.definitions()
@@ -157,45 +161,11 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
     def _filter_incomplete_tool_messages(self, messages):
         if not messages:
             return []
-
-        tool_result_ids = set()
-        for msg in messages:
-            if msg.get("role") != "user":
-                continue
-            content = msg.get("content")
-            if not isinstance(content, list):
-                continue
-            for block in content:
-                if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("tool_use_id"):
-                    tool_result_ids.add(block["tool_use_id"])
-
-        filtered = []
-        for msg in messages:
-            if msg.get("role") != "assistant":
-                filtered.append(msg)
-                continue
-
-            content = msg.get("content")
-            if not isinstance(content, list):
-                filtered.append(msg)
-                continue
-
-            has_incomplete_tool_use = False
-            for block in content:
-                if (
-                    isinstance(block, dict)
-                    and block.get("type") == "tool_use"
-                    and block.get("id")
-                    and block.get("id") not in tool_result_ids
-                ):
-                    has_incomplete_tool_use = True
-                    break
-
-            if not has_incomplete_tool_use:
-                filtered.append(msg)
-
-        return filtered
-    
+        # A parent's call ID is local to its assistant batch. Share the same
+        # paired, model-facing history as a reference, never provider reasoning
+        # or session metadata. Do not rewrite the stored parent transcript.
+        from xuloom.core.messages import strip_all_internal
+        return strip_all_internal(self.context["agent_reference"](messages))
 
     def _share_runtime_managers(self, sub_engine):
         shared_manager_fields = [
@@ -302,6 +272,7 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
             execution_mode=getattr(self.context.get("execution_sandbox"), "mode", "host"),
             model_connection_id=connection_binding["connection_id"] if connection_binding is not None else self.context.get("pricing_connection_id"),
             model_contract=connection_binding["contract"] if connection_binding is not None else inherited_contract,
+            disabled_tools=self._disabled_tools(),
             plugins=self.context.get("plugin_specs", ()),
             bundled_plugins=False,  # inherit exactly the parent's loaded plugins
             **options,
@@ -617,7 +588,10 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         registry = self.context.get("agent_registry") or AgentRegistry(self.context.get("session_cwd"))
         builtin_def = registry.resolve(subagent_type or "general-purpose")
         builtin_def = copy.deepcopy(builtin_def)
-        builtin_def["disallowed_tools"] = list(builtin_def.get("disallowed_tools", []))
+        # Freeze the controller's exclusions with the assignment. A remote
+        # execution host may have its own tools under the same internal IDs.
+        disabled = self._disabled_tools()
+        builtin_def["disallowed_tools"] = sorted(set(builtin_def.get("disallowed_tools", ())) | disabled)
         if self.context.get("edition") == "core" and (builtin_def.get("backend", "native") != "native" or builtin_def.get("executor", "local") != "local"):
             raise ValueError("Xuloom Core supports native local subagents; connect other executors through an explicit extension")
         from xuloom.agents.executors import executor, profile as execution_profile
@@ -651,9 +625,11 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         parent_agent_id = self.context.get("agent_id")
 
         allowed = builtin_def.get("allowed_tools")
-        if not remote and allowed and "*" not in allowed:
-            available = {**self.context.get("engine_available_tools", {}), **self.context.get("latent_tools_registry", {})}
-            unknown = set(allowed) - set(available)
+        if allowed and "*" not in allowed:
+            unknown = set(allowed) & disabled
+            if not remote:
+                available = self.context.get("engine_available_tools", {}).keys() | self.context.get("latent_tools_registry", {}).keys()
+                unknown.update(set(allowed) - available)
             if unknown:
                 raise ValueError("Subagent requires unavailable tools: " + ", ".join(sorted(unknown)))
         # Check the complete batch before registering or scheduling any workers.

@@ -1,5 +1,7 @@
 # 项目结构
 
+[工具接口](tool-interface.md)由 `core/tool_catalog.py` 决定可见性，`core/tool_names.py` 与 `core/command_contract.py` 生成请求视图并解析回调，`core/tool_execution.py` 按内部 ID 授权和调度。`core/tool_feedback.py` 管理任务内纠错，`context/delivery.py` 提取交付证据，`observability/metrics.py` 汇总数值事件。
+
 ```text
 xuloom/
   main.py             CLI 与终端交互主循环入口

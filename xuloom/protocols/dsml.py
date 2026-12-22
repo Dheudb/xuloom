@@ -1,5 +1,6 @@
 """Decode leaked DeepSeek tool envelopes from assistant completion text."""
 import json
+import math
 import re
 import uuid
 
@@ -19,8 +20,14 @@ class ToolProtocolError(ValueError):
         self.usage = None
 
 
-def parse_tool_arguments(raw):
-    """Never replace corrupt, duplicate-key or non-object arguments with {}."""
+def _finite_float(raw):
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("JSON number out of range")
+    return value
+
+
+def _decode_value(raw):
     def unique_object(pairs):
         result = {}
         for key, value in pairs:
@@ -28,12 +35,18 @@ def parse_tool_arguments(raw):
                 raise ValueError("duplicate JSON key: " + key)
             result[key] = value
         return result
+    return json.loads(raw, parse_constant=invalid_json_constant, parse_float=_finite_float,
+                      object_pairs_hook=unique_object)
+
+
+def parse_tool_arguments(raw):
+    """Never replace corrupt, duplicate-key or non-object arguments with {}."""
     try:
-        result = json.loads(raw, parse_constant=invalid_json_constant, object_pairs_hook=unique_object)
+        result = _decode_value(raw)
         if not isinstance(result, dict):
             raise ValueError("arguments must be a JSON object")
         return result
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, RecursionError) as exc:
         raise ToolProtocolError("Tool arguments must be one valid JSON object with unique keys: " + str(exc),
                                 code="invalid_json_arguments", raw_text=raw) from None
 
@@ -53,22 +66,39 @@ def marker_position(text):
 
 
 class ToolTextFilter:
+    """Only a possible split marker needs to be rescanned with the next chunk."""
+
     def __init__(self):
-        self.text = ""
+        self._chunks = []
+        self._pending = ""
+        self._holding = False
         self.emitted = 0
 
+    @property
+    def text(self):
+        return "".join(self._chunks)
+
     def feed(self, delta):
-        self.text += delta
-        end = marker_position(self.text)
-        if end is None:
-            end = len(self.text)
+        self._chunks.append(delta)
+        if self._holding:
+            return ""
+        fresh = self._pending + delta
+        end = len(fresh)
+        if any(marker in fresh for marker in STARTS):
+            # Full prefix is needed only to distinguish a real envelope from
+            # documentation inside a code fence or an inline quote.
+            position = marker_position(self.text)
+            if position is not None:
+                self._holding = True
+                end = position - self.emitted
+        if not self._holding and "<" in fresh:
             for marker in STARTS:
                 for size in range(1, len(marker)):
-                    if self.text.endswith(marker[:size]):
-                        end = min(end, len(self.text) - size)
-        value = self.text[self.emitted:end]
-        self.emitted = end
-        return value
+                    if fresh.endswith(marker[:size]):
+                        end = min(end, len(fresh) - size)
+        self._pending = fresh[end:] if not self._holding else ""
+        self.emitted += end
+        return fresh[:end]
 
     def finish(self, visible):
         value = visible[self.emitted:]
@@ -76,7 +106,7 @@ class ToolTextFilter:
         return value
 
 
-def decode_tool_text(text, tools_schema):
+def decode_tool_text(text, tools_schema, *, compatibility_schema=None):
     position = marker_position(text)
     if position is None:
         return text, []
@@ -91,7 +121,13 @@ def decode_tool_text(text, tools_schema):
     outer = re.fullmatch(pattern, envelope, flags=re.S)
     if not outer:
         reject("Incomplete DSML tool_calls envelope. Close every invoke/parameter and the tool_calls envelope.")
-    declared = {tool["function"]["name"]: tool["function"].get("parameters", {}) for tool in tools_schema}
+    declared = {}
+    for tool in tools_schema:
+        definition = tool.get("function", tool)
+        name = definition["name"]
+        if name in declared:
+            reject("Ambiguous DSML tool name: " + name, "unavailable_tool", name)
+        declared[name] = definition.get("parameters", definition.get("input_schema", {}))
     invoke = re.compile(rf'<{re.escape(token)}invoke\s+name="([^"<>]+)">\s*(.*?)\s*</{re.escape(token)}invoke>', re.S)
     parameter = re.compile(rf'<{re.escape(token)}parameter\s+name="([^"<>]+)"\s+string="(true|false)">(.*?)</{re.escape(token)}parameter>', re.S)
     body, cursor, calls = outer.group(1), 0, []
@@ -99,6 +135,10 @@ def decode_tool_text(text, tools_schema):
         if body[cursor:match.start()].strip():
             reject("Unexpected text between DSML invoke blocks.")
         name, parameters = match.group(1), match.group(2)
+        if name not in declared and compatibility_schema is not None:
+            schema = compatibility_schema(name, declared)
+            if schema is not None:
+                declared[name] = schema
         if name not in declared:
             reject("Tool is unavailable: " + name + ". Use a tool declared in the current tools schema.", "unavailable_tool", name)
         args, offset = {}, 0
@@ -130,8 +170,8 @@ def decode_tool_text(text, tools_schema):
                 reject("Unknown parameter " + key + " in " + name + ". Allowed parameters: " +
                        ", ".join(declared[name].get("properties", {})), "unknown_parameter", name)
             try:
-                args[key] = value if string == "true" else json.loads(value, parse_constant=invalid_json_constant)
-            except (ValueError, TypeError):
+                args[key] = value if string == "true" else _decode_value(value)
+            except (ValueError, TypeError, RecursionError):
                 reject("Parameter " + key + " in " + name + " is not valid JSON. Use string=true only for strings.", tool_name=name)
             offset = item.end()
         if parameters[offset:].strip():

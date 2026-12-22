@@ -83,6 +83,69 @@ def create_tool_result_message(
     }
 
 
+def plan_actions(engine):
+    """Render only available built-ins, even for old reminders after a role change."""
+    from xuloom.core.tool_names import current
+    names = current(engine).names
+    actions = []
+    if "ask_user_question_tool" in names and "ask_user_question_tool" in engine.builtin_tool_names:
+        actions.append(f"Use {names['ask_user_question_tool']} only to clarify requirements.")
+    if "exit_plan_mode" in names and "exit_plan_mode" in engine.builtin_tool_names:
+        actions.append(f"Call {names['exit_plan_mode']} to request plan approval. Never ask for approval in plain text.")
+    else:
+        actions.append("Plan approval is unavailable. Do not start implementation.")
+    return " ".join(actions)
+
+
+def _reminder(engine, kind, text):
+    from xuloom.core.tool_names import current, discovery
+    view = current(engine)
+    if kind == "todo_reminder":
+        name = "todo_write_tool"
+        if name not in engine.builtin_tool_names or engine.tool_context.get("review_scope"):
+            return None
+        action = view.names.get(name)
+        if action is None:
+            search = view.names.get("tool_search_tool")
+            if not search or "tool_search_tool" not in engine.builtin_tool_names:
+                return None
+            target = discovery(engine).names.get(name)
+            if not target:
+                return None
+            action = f'{search}(query="{target}", activate=["{target}"])'
+        return text.replace(name, action)
+    # The rest of the message includes a literal path. Never run a
+    # vocabulary-wide substitution over paths or previous user content.
+    marker = {"plan_mode_reminder": "### Call exit_plan_mode",
+              "plan_mode_sparse": "End turns with ask_user_question_tool"}.get(kind)
+    if marker and marker in text:
+        text = text.partition(marker)[0] + plan_actions(engine) + "\n</system-reminder>"
+        for key in ("file_edit_tool", "file_write_tool"):
+            label = view.names.get(key) if key in engine.builtin_tool_names else None
+            text = text.replace(f"using the {key}.", f"using {label}." if label else "using available plan tools.")
+    return text
+
+
+def for_model(engine, messages):
+    """Check explicit batch links before stripping UUIDs on any model route."""
+    from xuloom.core.model_inputs import UnsupportedInput
+    owner = None
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("role") == "assistant":
+            owner = msg.get("_uuid")
+        elif msg.get("_source_assistant_uuid") and msg["_source_assistant_uuid"] != owner:
+            raise UnsupportedInput("工具回执与原始调用的会话记录不匹配。已保留原记录，请核对后继续。")
+        kind = msg.get("_attachment_type")
+        if msg.get("_is_meta") and kind in ("plan_mode_reminder", "plan_mode_sparse", "todo_reminder") and isinstance(msg.get("content"), str):
+            content = _reminder(engine, kind, msg["content"])
+            if content is None:
+                continue
+            msg = {**msg, "content": content}
+        yield msg
+
+
 def get_msg_uuid(msg: dict) -> Optional[str]:
     """Extract UUID from a message, if present."""
     return msg.get("_uuid")

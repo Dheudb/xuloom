@@ -6,6 +6,7 @@ const os = require("node:os");
 const http = require("node:http");
 const assert = require("node:assert/strict");
 const { atomicJSON } = require("../electron/catalog.cjs");
+const { requestTool, actionReceipt } = require("./discovery-fixture.cjs");
 const { encodeDSML } = require("./dsml-fixture.cjs");
 const root = path.resolve(__dirname, "..");
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "xuloom-permissions-e2e-"));
@@ -29,9 +30,11 @@ const server = http.createServer((req, res) => {
     const taskText = match ? match[0] : "";
     const after = task ? body.messages.slice(body.messages.indexOf(task) + 1) : [];
     let tool;
-    if (match && !after.some((message) => message.role === "tool")) {
+    if (match && !after.some(actionReceipt)) {
       const [_, kind, filename] = match;
+      if (kind === "CHILD" && !child && requestTool(body, res, "agent_tool")) return;
       if (kind === "CHILD" && !child) tool = { name: "agent_tool", arguments: { description: "Write test file", prompt: taskText, subagent_type: "writer", run_in_background: false } };
+      else if (kind === "SHELL" && requestTool(body, res, "bash_tool")) return;
       else if (kind === "SHELL") tool = { name: "bash_tool", arguments: { command: "echo permission-shell > " + filename } };
       else tool = { name: "file_write_tool", arguments: { file_path: path.join(filename === "outside.txt" ? fixture : project, filename), content: "permission-proof" } };
     }

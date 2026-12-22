@@ -35,7 +35,7 @@ class Leadership(Controller):
                 owned = self.host.store.get("execution", run["parent_task"]).get("child_run_id") == run["id"]
             except ValueError: owned = False
             self.store.update("run", run["id"], lambda row: row.update(status="running" if owned else "blocked", ownership_missing=not owned, error=None if owned else "Coordinator ownership record is missing; inspect saved history"))
-        self.loop_task = asyncio.create_task(self.loop())
+        self.loop_task = asyncio.create_task(self.store.run_loop(self.loop))
 
     async def loop(self):
         while True:

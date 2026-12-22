@@ -52,6 +52,7 @@ def serialize_tool_result(
     spill_threshold_chars: int = 5000,
     artifact_dir: str = None,
     spill_recorder=None,
+    reader="file_read_tool",
 ) -> str:
     artifact_dir = artifact_dir if artifact_dir is not None else str(artifact_directory())
     if isinstance(payload, str) and len(payload) > spill_threshold_chars:
@@ -95,7 +96,7 @@ def serialize_tool_result(
                 content = (
                     "Tool result was too large for inline context and has been written to disk.\n"
                     f"Reference path: {file_path}\n"
-                    "Read the complete result with file_read_tool using offset and limit for lines, or char_offset and char_limit for long single lines; this preview is not the full result.\n"
+                    f"Read the complete result with {reader} using offset and limit for lines, or char_offset and char_limit for long single lines; this preview is not the full result.\n"
                     f"Preview:\n{preview}"
                 )
             except Exception as e:

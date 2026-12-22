@@ -2,10 +2,12 @@
 import codecs
 import locale
 import os
+from os import environ
+from pathlib import Path
 import re
 import shlex
 import subprocess
-from xuloom.utils.process_guard import ProcessTerminationDenied, reject_protected_termination
+from xuloom.utils.process_guard import ProcessTerminationDenied, UnscopedTerminationDenied, reject_protected_termination
 
 
 def shell_reads_stdin(argv, _depth=0):
@@ -45,9 +47,34 @@ def command_reads_stdin(command):
         return False
 
 
+def shell_executable(*, isolated=False):
+    """Match the launcher. OS isolation uses fixed interpreters regardless of host preferences."""
+    if isolated:
+        return "cmd.exe" if os.name == "nt" else "/bin/sh"
+    selected = environ.get("XULOOM_SHELL")
+    if selected:
+        if not Path(selected).is_absolute():
+            raise ValueError("XULOOM_SHELL must be an absolute path to a shell executable.")
+        return selected
+    return environ.get("COMSPEC", "cmd.exe") if os.name == "nt" else "/bin/sh"
+
+
+def shell_label(*, isolated=False):
+    executable = shell_executable(isolated=isolated)
+    if executable == "/bin/sh":
+        return executable
+    return executable.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def shell_kind(*, isolated=False):
+    label = shell_label(isolated=isolated).rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    return {"powershell": "PowerShell", "pwsh": "PowerShell", "bash": "Bash",
+            "sh": "Sh", "cmd": "Cmd"}.get(label, "Shell")
+
+
 def shell_argv(command, executable=None):
     """One platform command contract, shared by foreground and background tools."""
-    executable = executable or (os.environ.get('COMSPEC', 'cmd.exe') if os.name == 'nt' else '/bin/sh')
+    executable = executable or shell_executable()
     name = os.path.basename(executable.replace('\\', '/')).lower().removesuffix('.exe')
     if name in {'powershell', 'pwsh'}:
         import base64
@@ -118,27 +145,30 @@ def reject_global_process_kill(command=None, argv=None, stdin=None):
             return False  # Invalid shell quoting is handled by the real shell.
 
     if (broad(list(argv)) if argv else scan(str(command or ""))) or (argv and shell_reads_stdin(argv) and scan(stdin or "")):
-        raise PermissionError("Name/filter-wide process termination can stop other conversations or the host. "
-            "Nothing was started. Stop your own job with command_tool action=cancel and its command_id.")
+        raise UnscopedTerminationDenied("Name/filter-wide process termination can stop other conversations or the host. "
+            "Nothing was started. Only stop an owned command using its command_id.")
 
 
-def validate_native_shell(command):
+def validate_native_shell(command, *, isolated=False):
     """cmd /c can silently stop at a newline inside a quoted program."""
-    if os.name == "nt" and command and ("\n" in command or "\r" in command):
+    if command and shell_kind(isolated=isolated) == "Cmd" and ("\n" in command or "\r" in command):
         raise ValueError("Windows cmd command text cannot contain line breaks; no process was started. "
-                         "Use command_tool argv with a multiline argument, or argv=[python, '-'] and exact stdin for Python code.")
+                         "Use the advanced argv option with a multiline argument, or argv=[python, '-'] and exact stdin for Python code.")
 
 
-def shell_guidance(*, compact=False):
-    if os.name == "nt":
+def shell_guidance(*, compact=False, isolated=False):
+    kind = shell_kind(isolated=isolated)
+    label = shell_label(isolated=isolated)
+    if kind == "Cmd":
         if compact:
-            return "Windows cmd.exe: one-line shell text, no POSIX utilities/heredocs. Multiline code: argv or UTF-8 stdin. "
-        return ("The actual shell is Windows cmd.exe, NOT Bash or PowerShell. Use cmd syntax; "
-                "mkdir -p, heredocs and Unix quoting are not supported. "
-                "Prefer command_tool with argv and UTF-8 stdin for multiline code. ")
-    if compact:
-        return "Native /bin/sh; multiline shell text allowed. Use argv/stdin for literal code. "
-    return "Commands use the native /bin/sh shell. Prefer command_tool argv for exact arguments. "
+            return "Windows cmd.exe: one-line shell text, no POSIX utilities/heredocs. "
+        return ("The actual shell is Windows cmd.exe. Use one-line cmd syntax. "
+                "Prefer argv and UTF-8 stdin for multiline code. ")
+    if kind == "PowerShell":
+        return "PowerShell with no profile, non-interactive. Multiline scripts allowed. "
+    if kind == "Bash":
+        return "Bash (-c). Multiline shell text allowed. "
+    return f"Native {label} (-c). Multiline shell text allowed. "
 
 
 def process_options():

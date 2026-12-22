@@ -79,7 +79,7 @@ class ScriptedAdapterTests(AdapterFixture):
         results = [block for message in second.messages for block in message.get("content", [])
                    if isinstance(block, dict) and block.get("type") == "tool_result"]
         self.assertEqual(results[0]["tool_use_id"], "c1")
-        self.assertIn("file_write_tool", {tool["name"] for tool in second.tools})
+        self.assertIn("Write", {tool["name"] for tool in second.tools})
         self.assertTrue(second.system_prompt)
         types = [event["type"] for event in events]
         self.assertIn("tool_scheduled", types)

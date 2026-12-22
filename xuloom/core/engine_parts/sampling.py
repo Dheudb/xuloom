@@ -3,7 +3,7 @@ import asyncio
 import inspect
 import os
 import sys
-from xuloom.core.model_stream import AbortRequestedError
+from xuloom.core.model_stream import AbortRequestedError, checked_calls, scheduled
 from xuloom.core.engine_parts.loop import _drain_cancelled
 from xuloom.core.engine_state import EngineState
 
@@ -41,6 +41,7 @@ class ModelSamplingMixin(EngineState):
         }
 
     async def _replay_vcr_response_events(self, response, *, turn_count: int, event_callback=None):
+        checked_calls(response.content, getattr(response, "usage", None), stop_reason=response.stop_reason)
         await self._emit_stream_event(event_callback, {
             "type": "message_start",
             "turn": turn_count,
@@ -57,13 +58,7 @@ class ModelSamplingMixin(EngineState):
                         "replayed": True,
                     })
             elif getattr(block, "type", "") == "tool_use":
-                await self._emit_stream_event(event_callback, {
-                    "type": "tool_scheduled",
-                    "turn": turn_count,
-                    "tool_name": getattr(block, "name", ""),
-                    "tool_use_id": getattr(block, "id", None),
-                    "replayed": True,
-                })
+                await self._emit_stream_event(event_callback, {**scheduled(self, block, turn_count), "replayed": True})
         await self._emit_stream_event(event_callback, {
             "type": "message_stop",
             "turn": turn_count,
@@ -193,7 +188,7 @@ class ModelSamplingMixin(EngineState):
 
         async def emit(event):
             if event.get("type") == "text_delta":
-                streamed.append(True)
+                streamed.append(event["text"])
             await self._emit_stream_event(event_callback, event)
 
         request = ModelRequest(client=self.client, model=model_name, system_prompt=system_prompt,
@@ -207,9 +202,21 @@ class ModelSamplingMixin(EngineState):
         abort = asyncio.ensure_future(self.abort_event.wait())
         try:
             done, _ = await asyncio.wait({task, abort}, return_when=asyncio.FIRST_COMPLETED)
-            if task not in done:
+            if task not in done or self.abort_event.is_set():
                 raise AbortRequestedError("Abort requested while waiting for the model adapter.")
-            response = task.result()
+            try:
+                response = task.result()
+            except Exception as exc:
+                from xuloom.core.run_result import PersistenceError
+                from xuloom.protocols.stream_watch import StreamInterrupted
+                if not streamed or isinstance(exc, (AbortRequestedError, PersistenceError)):
+                    raise
+                if isinstance(exc, StreamInterrupted):
+                    exc.partial_text = exc.partial_text or "".join(streamed)
+                    raise
+                error = StreamInterrupted("Model adapter stopped after partial output. Check the retained answer before resuming.")
+                error.partial_text = "".join(streamed)
+                raise error from exc
         finally:
             # Every exit path (stop request, outer cancellation, errors) ends the
             # adapter call too; an orphaned request must not keep running.
@@ -220,12 +227,12 @@ class ModelSamplingMixin(EngineState):
                 await _drain_cancelled(pending)
         if getattr(response, "stop_reason", None) not in STOP_REASONS or not isinstance(getattr(response, "content", None), list):
             raise TypeError(f"Model adapter {adapter.name!r} must return xuloom.models.model_response(...)")
+        calls = checked_calls(response.content, getattr(response, "usage", None), stop_reason=response.stop_reason)
         if not streamed:
             text = "".join(getattr(block, "text", "") for block in response.content if getattr(block, "type", "") == "text")
             if text:
                 await emit({"type": "text_delta", "turn": turn_count, "text": text})
-        for block in response.content:
-            if getattr(block, "type", "") == "tool_use":
-                await emit({"type": "tool_scheduled", "turn": turn_count, "tool_name": block.name, "tool_use_id": block.id})
+        for block in calls:
+            await emit(scheduled(self, block, turn_count))
         await emit({"type": "message_stop", "turn": turn_count, "stop_reason": response.stop_reason})
         return response, [], False

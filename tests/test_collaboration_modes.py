@@ -26,7 +26,7 @@ class CollaborationModesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.tool.calls, ['MAIN_WORK'])
         self.assertEqual(len(self.requests), 3)
         names = {t['function']['name'] for t in self.requests[0]['tools']}
-        self.assertTrue({'spawn_agent', 'web_search_tool', 'file_read_tool', 'record_tool'} <= names)
+        self.assertTrue({'Agent', 'WebSearch', 'Read', 'record_tool'} <= names)
         self.assertNotIn('ultra_prepare', names)
         self.assertNotIn('assessment', self.engine.tool_context['collaboration_run'])
         self.assertNotIn('parallel_tool_calls', self.requests[0])

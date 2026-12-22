@@ -14,6 +14,7 @@ from xuloom.core.run_result import PersistenceError
 from xuloom.core.session_lock import SessionBusyError, SessionConflictError
 from xuloom.core.tool_execution import execute_tool, execute_tool_batches
 from xuloom.core.engine_state import EngineState
+from xuloom.observability.metrics import measure_tool
 
 _logger = logging.getLogger("xuloom.core.engine")
 
@@ -36,6 +37,10 @@ class ToolOrchestrationMixin(EngineState):
                 if name not in FILE_TOOLS | CONTROL_TOOLS | PROCESS_TOOLS:
                     continue
             tool = self.latent_tools.pop(name, None)
+            if tool is not None:
+                # Expansion of a resident schema is distinct from promotion
+                # of a hidden handler when changing sessions.
+                self.tool_context.setdefault("_promoted_tools", set()).add(name)
             if tool is None and name in self.available_tools:
                 tool = self.available_tools[name]
             if not tool:
@@ -133,10 +138,24 @@ class ToolOrchestrationMixin(EngineState):
         if not handler:
             return False
 
+        # File permissions do not model engine state. Mode transitions,
+        # discovery, progress reports and messages are ordering barriers.
+        if tool_name in {"enter_plan_mode", "exit_plan_mode", "goal_report_tool", "brief_tool", "tool_search_tool"}:
+            return False
+        # Hooks can replace a harmless poll with a command start after batching.
+        # Run through the original authorized path, serially, in that case.
+        if self.hook_manager.has_callbacks("BeforeToolUse") or self.hook_manager.has_configured("BeforeToolUse"):
+            return False
         inspector = getattr(handler, "is_concurrency_safe_call", None)
         if callable(inspector):
             try:
-                return bool(inspector(**tool_inputs))
+                if not inspector(**tool_inputs):
+                    return False
+                # Explicit worker launches have their own admission scheduler.
+                if (tool_name in self.builtin_tool_names and tool_name in {"spawn_agent", "agent_tool"}
+                        and tool_inputs.get("action", "spawn") == "spawn"):
+                    return True
+                return self.permission_manager._is_read_only(handler, tool_inputs)
             except Exception:
                 return False  # unknown -> run sequentially (the conservative choice); input errors surface at execution
 
@@ -163,12 +182,16 @@ class ToolOrchestrationMixin(EngineState):
                 })
         return batches
 
+    @measure_tool
     async def _execute_tool_wrapper(self, tool_block, sys_print_callback=print, *, turn: int = 0, event_callback=None, result_callback=None):
         tracer = getattr(self, "tracer", None)
         if tracer is None or not tracer.enabled:
             return await execute_tool(self, tool_block, sys_print_callback, turn=turn, event_callback=event_callback, result_callback=result_callback)
+        name = self._tb_get(tool_block, "name", "")
+        if self._tb_get(tool_block, "_unavailable", False) or name not in self._get_effective_tools():
+            name = "unavailable"
         span = tracer.start("xuloom.tool", "tool", **{
-            "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": self._tb_get(tool_block, "name", ""),
+            "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name,
             "gen_ai.tool.call.id": self._tb_get(tool_block, "id", ""), "xuloom.turn": turn})
         try:
             with tracer.activate(span):
@@ -294,18 +317,19 @@ class ToolOrchestrationMixin(EngineState):
     ):
         if gate is not None:
             await gate
-        if self.abort_event.is_set():
-            raise AbortRequestedError("Abort requested before tool execution.")
-        if sibling_cancel is not None and sibling_cancel.is_set():
-            tool_id = getattr(tool_block, "id", "") or (tool_block.get("id", "") if isinstance(tool_block, dict) else "")
-            return {
-                "type": "tool_result",
-                "tool_use_id": tool_id,
-                "content": "Cancelled: sibling tool in batch failed.",
-                "is_error": True,
-            }
 
         async def _do_execute():
+            # A queued stream call can lose its slot to cancellation while
+            # suspended on the semaphore, after the dependency gate opened.
+            if self.abort_event.is_set():
+                raise AbortRequestedError("Abort requested before tool execution.")
+            if sibling_cancel is not None and sibling_cancel.is_set():
+                return {
+                    "type": "tool_result",
+                    "tool_use_id": self._tb_get(tool_block, "id", ""),
+                    "content": "Cancelled: sibling tool in batch failed.",
+                    "is_error": True,
+                }
             res = await self._execute_tool_wrapper(
                 tool_block, sys_print_callback, turn=turn, event_callback=event_callback,
             )

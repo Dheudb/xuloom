@@ -131,13 +131,15 @@ async function choose(mode) {
     assert(system.includes("continue the main work yourself"));
     assert(!JSON.stringify(requests[0].messages).includes("run_in_background=false when the current answer requires"));
     const names = requests[0].tools.map(tool=>tool.function.name);
-    for (const name of ['spawn_agent', 'file_read_tool', 'web_search_tool', 'web_fetch_tool']) assert(names.includes(name));
+    for (const name of ['Agent', 'Read', 'WebSearch', 'WebFetch']) assert(names.includes(name));
+    assert(!names.some(name => ['spawn_agent', 'file_read_tool', 'web_search_tool', 'web_fetch_tool'].includes(name)));
+    assert.equal(new Set(names.map(name => name.toLowerCase())).size, names.length);
     assert(!names.includes('ultra_prepare'));
     assert(!names.includes('collaboration_decision'));
     assert.equal(requests[0].tool_choice || 'auto', 'auto', 'Ultra keeps automatic tool selection');
     assert.equal(requests[0].parallel_tool_calls, undefined);
     assert(!system.includes('# Ultra collaboration decision (this request only)'));
-    const roles = requests[0].tools.find(tool=>tool.function.name==='spawn_agent').function.parameters.properties.subagent_type.anyOf.find(option=>option.enum).enum;
+    const roles = requests[0].tools.find(tool=>tool.function.name==='Agent').function.parameters.properties.subagent_type.anyOf.find(option=>option.enum).enum;
     for (const role of ["explore", "general-purpose", "plan", "verification", "software-engineer"]) assert(roles.includes(role));
     assert(!roles.includes("research"));
     assert.deepEqual(requests[0].thinking, { type: "disabled" });

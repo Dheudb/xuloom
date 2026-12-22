@@ -9,6 +9,10 @@ class ProcessTerminationDenied(PermissionError):
     code = "protected_process_target"
 
 
+class UnscopedTerminationDenied(PermissionError):
+    code = "unscoped_process_target"
+
+
 def _windows_parents():
     import ctypes
     from ctypes import wintypes as W
@@ -90,7 +94,7 @@ def reject_protected_termination(executable, arguments):
         for match in matches:
             values = match[1].strip().strip('"\'')
             if not re.fullmatch(r'[\d,\s]+', values):
-                raise ProcessTerminationDenied('Dynamic process targets cannot be checked against the host. Nothing was started; use command_tool action=cancel with its command_id.')
+                raise ProcessTerminationDenied('Dynamic process targets cannot be checked against the host. Nothing was started; only stop an owned command using its command_id.')
             targets.extend(int(value) for value in re.split(r'[,\s]+', values) if value)
     else:
         literal_targets = False
@@ -109,14 +113,14 @@ def reject_protected_termination(executable, arguments):
             if not literal_targets and value.startswith('-') and (index == 0 or not re.fullmatch(r'-\d+', value)):
                 continue
             if not re.fullmatch(r'-?\d+', value):
-                raise ProcessTerminationDenied('Dynamic process targets cannot be checked against the host. Nothing was started; use command_tool action=cancel with its command_id.')
+                raise ProcessTerminationDenied('Dynamic process targets cannot be checked against the host. Nothing was started; only stop an owned command using its command_id.')
             targets.append(int(value))
     if not targets:
-        raise ProcessTerminationDenied('No explicit process target could be verified. Nothing was started; use command_tool action=cancel with its command_id.')
+        raise ProcessTerminationDenied('No explicit process target could be verified. Nothing was started; only stop an owned command using its command_id.')
     try:
         protected = protected_process_ids()
         groups = _protected_groups(protected) if any(pid < -1 for pid in targets) else set()
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise ProcessTerminationDenied('Unable to verify the host process boundary. Nothing was started; use command_tool action=cancel with its command_id.') from error
+        raise ProcessTerminationDenied('Unable to verify the host process boundary. Nothing was started; only stop an owned command using its command_id.') from error
     if any(pid in protected or pid in {0, -1} or -pid in groups for pid in targets):
-        raise ProcessTerminationDenied('This termination targets the engine host, its launcher/ancestor, or their process group. Nothing was started. Stop an owned command with command_tool action=cancel and its command_id.')
+        raise ProcessTerminationDenied('This termination targets the engine host, its launcher/ancestor, or their process group. Nothing was started. Only stop an owned command using its command_id.')

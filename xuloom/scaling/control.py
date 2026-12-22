@@ -120,7 +120,7 @@ class Controller:
         for run in self.store.walk("run", statuses=["running", "paused", "cancelling"]):
             if (run.get("acceptance_state") or {}).get("status") == "running":
                 self.interrupt_acceptance(run["id"])
-        self.loop_task = asyncio.create_task(self.loop())
+        self.loop_task = asyncio.create_task(self.store.run_loop(self.loop))
 
     async def remote(self, node, method, params):
         if node["id"] == "primary":

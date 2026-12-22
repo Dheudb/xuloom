@@ -1,30 +1,60 @@
 import os
 import base64
-from typing import Union, List, Dict, Any, Literal
+from typing import Annotated, Union, List, Dict, Any, Literal
 from urllib.parse import urlsplit
 from io import BytesIO
 from collections import deque
 from pydantic import BaseModel, Field, field_validator
+from pydantic.json_schema import SkipJsonSchema
 from xuloom.tools.base import BaseAgenticTool
 from xuloom.context.tool_results import build_tool_result
 from xuloom.context.file_state_cache import TEXT_ENCODINGS
 
-try:
+
+def _decode_image(path: str, ext: str, cache, *, stopped=None):
     from PIL import Image
-except ImportError:
-    Image = None
+
+    def version():
+        stat = os.stat(path)
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+    before = version()
+    fmt = "JPEG" if ext in (".jpg", ".jpeg") else ext[1:].upper()
+    with Image.open(path) as source, BytesIO() as buffer:
+        image: Image.Image = source
+        if fmt == "JPEG" and image.mode != "RGB":
+            image = source.convert("RGB")
+        if max(image.size) > 1500:
+            image.thumbnail((1500, 1500), Image.Resampling.LANCZOS)
+        image.save(buffer, format=fmt)
+        data = buffer.getvalue()
+        dimensions = image.size
+    snapshot = cache.snapshot(path, stopped=stopped) if cache is not None else None
+    if before != version() or (cache is not None and not snapshot):
+        raise ValueError("File changed during image read. Read the current version again.")
+    return dimensions, len(data), base64.b64encode(data).decode("ascii"), "image/" + fmt.lower(), snapshot
+
 
 class FileReadToolInput(BaseModel):
     file_path: str = Field(..., description="The absolute path of the file to read.")
-    offset: int = Field(None, description="The line number to start reading from (1-indexed). Negative values count from end.")
-    limit: int = Field(None, ge=1, description="Number of lines; defaults to 2000. Continue at the returned next line.")
-    pages: str = Field(None, description="PDF page selection; text offset/limit is relative to this selection (e.g. '1-5'). Only used for PDF files.")
+    offset: int | SkipJsonSchema[None] = Field(None, description="The line number to start reading from (1-indexed). Negative values count from end.")
+    limit: Annotated[int, Field(ge=1)] | SkipJsonSchema[None] = Field(None, description="Number of lines; defaults to 2000. Continue at the returned next line.")
+    pages: str | SkipJsonSchema[None] = Field(None, description="PDF page selection; text offset/limit is relative to this selection (e.g. '1-5'). Only used for PDF files.")
     force: bool = Field(False, description="Return original content again even when this range was previously read.")
     pdf_mode: Literal["auto", "text", "image"] = Field("auto", description="PDF: auto uses compatible native document transport or extracted text; image renders selected pages for figures/scans.")
-    char_offset: int = Field(None, ge=0, description="Zero-based character offset for paging long text lines or archived tool output. Do not combine with line offset/limit.")
+    char_offset: Annotated[int, Field(ge=0)] | SkipJsonSchema[None] = Field(None, description="Zero-based character offset for paging long text lines or archived tool output. Do not combine with line offset/limit.")
     char_limit: int = Field(3000, ge=1, le=4000, description="Maximum characters for a char_offset page.")
     encoding: Literal['utf-8', 'utf-8-sig', 'ascii', 'gbk', 'cp936', 'gb18030', 'cp1252', 'latin-1'] = Field(
         'utf-8', description="Explicit text codec; defaults to UTF-8. Reading never transcodes the file.")
+
+    @field_validator("offset", "pages", "limit", "char_offset", mode="before")
+    @classmethod
+    def omitted_only(cls, value):
+        # Omitted options default to None internally. The wire protocol has
+        # never accepted explicit JSON null for these fields.
+        if value is None:
+            raise ValueError("Omit unused pagination fields instead of passing null.")
+        return value
 
     @field_validator("char_limit", mode="before")
     @classmethod
@@ -50,6 +80,19 @@ class FileReadTool(BaseAgenticTool):
 Text defaults to 2000 lines; negative offsets count from the end. Follow the next-line cursor, or use char_offset for long lines. force=true re-delivers evidence after compaction.
 PDF pages selects pages (2, 2-5, 2-); text offset/limit counts lines within that selection. Keep pages unchanged when following its cursor. pdf_mode=image renders at most 10 selected pages for figures/scans and requires image input. Extracted text is not proof that figures were read. Missing text and truncation are explicit.
 Images are delivered visually. Notebook JSON is read as text; discover notebook tools for cell operations."""
+
+    async def _scan_page(self, scan, *args):
+        # Threads only scan authorized input. Cache updates, observations and
+        # delivery stay on the engine loop, including when a read is cancelled.
+        if self.context.get("confined_sync_worker"):
+            return scan(*args)
+        from xuloom.tools.function import _run_sync
+        import threading
+        stopped = threading.Event()
+        try:
+            return await _run_sync(self.context, lambda: scan(*args, stopped=stopped), {})
+        finally:
+            stopped.set()
 
     def _cache(self):
         return self.context.get("file_state_cache")
@@ -147,7 +190,7 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
             cursor = f"[More PDF text: next offset={next_offset}]" if next_offset else "[End of PDF text]"
             return output + scope + "".join(selected) + cursor
 
-    async def execute(self, file_path: str, offset: int = None, limit: int = None, pages: str = None, char_offset: int = None, char_limit: int = 3000, force: bool = False, pdf_mode: str = "auto", encoding: str = 'utf-8', **kwargs) -> Union[str, List[Dict[str, Any]]]:
+    async def execute(self, file_path: str, offset: int | None = None, limit: int | None = None, pages: str | None = None, char_offset: int | None = None, char_limit: int = 3000, force: bool = False, pdf_mode: str = "auto", encoding: str = 'utf-8', **kwargs) -> Union[str, List[Dict[str, Any]], Dict[str, Any]]:
         abs_path = os.path.abspath(file_path)
         cache = self._cache()
         tracker = self._artifact_tracker()
@@ -172,47 +215,29 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
                 validate_media([{"type": "image"}], inputs)
             except UnsupportedInput as error:
                 return "Error: " + str(error)
-            if Image is None:
-                return "Error: Image reading requires the 'pillow' library to be installed."
-
             try:
-                img = Image.open(abs_path)
-                if ext in ['.jpg', '.jpeg'] and img.mode != 'RGB':
-                    img = img.convert('RGB')
-
-                max_dim = 1500
-                if img.width > max_dim or img.height > max_dim:
-                    img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
-
-                output_buf = BytesIO()
-                media_type = f"image/{'jpeg' if ext in ['.jpg', '.jpeg'] else ext[1:]}"
-
-                fmt = "JPEG" if ext in ['.jpg', '.jpeg'] else ext[1:].upper()
-                img.save(output_buf, format=fmt)
-                img_bytes = output_buf.getvalue()
-                b64_data = base64.b64encode(img_bytes).decode('utf-8')
-
+                (width, height), size, b64_data, media_type, snapshot = await self._scan_page(_decode_image, abs_path, ext, cache)
                 if cache is not None:
-                    cache.record_read(abs_path, kind="image", chars=len(img_bytes))
+                    cache.record_read(abs_path, kind="image", chars=size, _snapshot=snapshot)
                 self.context.setdefault("read_file_state", {})[abs_path] = True
                 if tracker is not None:
                     tracker.record_prefetch(
                         path=abs_path, kind="image", source="file_read_tool",
                         start_line=None, end_line=None,
-                        chars=len(img_bytes), agent_id=agent_id, session_id=session_id,
+                        chars=size, agent_id=agent_id, session_id=session_id,
                     )
                     tracker.record_attachment(
                         path=abs_path, kind="image", source="file_read_tool",
                         agent_id=agent_id, session_id=session_id,
-                        metadata={"bytes": len(img_bytes), "media_type": media_type},
+                        metadata={"bytes": size, "media_type": media_type},
                     )
 
                 return [
-                    {"type": "text", "text": f"Successfully read image '{abs_path}'. Size: {img.width}x{img.height}"},
+                    {"type": "text", "text": f"Successfully read image '{abs_path}'. Size: {width}x{height}"},
                     {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": b64_data}}
                 ]
             except Exception as e:
-                return f"Error opening image: {str(e)}"
+                return f"Error: Cannot open image. {str(e)}"
 
         # PDF output is always re-delivered: text extraction and page images are
         # different evidence, and an earlier delivery may have been compacted.
@@ -243,7 +268,7 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
                 if char_offset < 0 or not 1 <= char_limit <= 4000 or offset is not None or limit is not None:
                     return build_tool_result(ok=False, is_error=True, content="Use char_offset >= 0 and char_limit from 1 to 4000 without line offset/limit.")
                 from xuloom.context.file_state_cache import FileStateCache
-                snapshot, text, more = (cache or FileStateCache()).char_page(abs_path, char_offset, char_limit, encoding)
+                snapshot, text, more = await self._scan_page((cache or FileStateCache()).char_page, abs_path, char_offset, char_limit, encoding)
                 if cache is not None:
                     entry = cache.record_read(abs_path, kind="text", chars=len(text), _snapshot=snapshot, encoding=encoding)
                     # A partial character page must not suppress a full line read.
@@ -258,11 +283,13 @@ Images are delivered visually. Notebook JSON is read as text; discover notebook 
             maximum = limit if limit is not None else 2000
             start_line = offset if offset is not None else 1
             from xuloom.context.file_state_cache import FileStateCache
-            snapshot,_start,content_slice,more=(cache or FileStateCache()).text_page(abs_path,start_line,maximum,encoding=encoding)
+            snapshot,_start,content_slice,more=await self._scan_page((cache or FileStateCache()).text_page, abs_path, start_line, maximum, encoding)
             _end=_start+len(content_slice)-1
             entry=cache.get_entry(abs_path) if cache else None
             if not force and entry and entry.get('sha256')==snapshot['sha256'] and cache._range_key(_start,_end,encoding) in entry.get('ranges',{}):
-                return f"File '{abs_path}' is unchanged for this range. Skipping duplicate inline content; use force=true to read the original evidence again."
+                cursor = f" More content: next offset={_end+1}." if more else " End of file."
+                return (f"File '{abs_path}' is unchanged for this range. Skipping duplicate inline content; "
+                        f"use force=true to read the original evidence again.{cursor}")
             output = f"File: {abs_path}\nLines: {_start} to {_end}\n" if content_slice else f"File: {abs_path}\nFile is empty.\n"
             if encoding != 'utf-8':
                 output = f"Encoding: {encoding} (explicit; original bytes unchanged)\n" + output

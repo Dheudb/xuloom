@@ -14,7 +14,7 @@ def _section_system() -> str:
 
 
 def _section_doing_tasks() -> str:
-    return 'Answer simple questions directly. Inspect relevant material before changing it; preserve user work. Plan, delegate and verify only as the task warrants. Read selected Skill instructions. Report actual results, saved artifacts and blockers; execution completion is not domain acceptance. After interruption, check existing receipts before retrying uncertain effects.'
+    return 'Answer simple questions directly. Inspect relevant material before changing it; preserve user work. Plan, delegate and verify only as the task warrants. Before changing approach or finishing complex work, match current requirements to artifacts and checks. Close actionable gaps and report blockers with evidence. Read selected Skill instructions. Report actual results, saved artifacts and blockers; execution completion is not domain acceptance. After interruption, check existing receipts before retrying uncertain effects.'
 
 
 def _section_actions() -> str:
@@ -38,6 +38,7 @@ class ContextBuilder:
 
     def __init__(self, cwd: str = None):
         self.cwd = cwd or os.getcwd()
+        self.isolated = False
 
     def get_system_info(self) -> Dict[str, Any]:
         return {
@@ -51,7 +52,8 @@ class ContextBuilder:
 
     def _build_environment_section(self) -> str:
         info = self.get_system_info()
-        shell = 'cmd.exe' if os.name == 'nt' else '/bin/sh'
+        from xuloom.utils.shell import shell_label
+        shell = shell_label(isolated=self.isolated)
         return f"Workspace: {info['cwd']}\nPlatform: {info['platform']}; shell: {shell}.\nDate: {datetime.now():%Y-%m-%d}"
 
     def _build_session_guidance_section(self) -> str:

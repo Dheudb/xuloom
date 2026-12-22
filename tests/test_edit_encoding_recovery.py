@@ -102,7 +102,9 @@ class EditEncodingRecoveryTests(AdapterFixture):
             model_response(tool_calls=[ToolCall('read-invalid','file_read_tool',{'file_path':str(path)})]),
             model_response(tool_calls=[ToolCall('read-explicit','file_read_tool',{'file_path':str(path),'encoding':'gbk'})]),
             model_response(tool_calls=[ToolCall('rewrite','file_write_tool',{'file_path':str(path),'content':replacement})]),
-            model_response(text='Existing bytes inspected, then rewritten explicitly.')]
+            model_response(text='Existing bytes inspected, then rewritten explicitly.'),
+            model_response(tool_calls=[ToolCall('verify-rewrite','Read',{'file_path':str(path)})]),
+            model_response(text='Verified UTF-8 after recovery.')]
         async with self.engine() as engine:
             result=await engine.run('Recover the isolated encoding fixture.',sys_print_callback=lambda _:None)
             self.assertTrue(result.ok,result.to_dict())
@@ -113,6 +115,10 @@ class EditEncodingRecoveryTests(AdapterFixture):
             self.assertTrue(results['read-invalid']['is_error'])
             self.assertFalse(results['read-explicit'].get('is_error'))
             self.assertFalse(results['rewrite'].get('is_error'))
+            self.assertIn('Delivery check', str(self.adapter.requests[7].messages))
+            self.assertFalse(results['verify-rewrite'].get('is_error'))
+            self.assertIn('value=2',str(results['verify-rewrite']['content']))
+            self.assertEqual(sum(r['tool_use_id']=='rewrite' for r in engine.recent_tool_activity),1)
             originals=list((self.root/'data').rglob('before.bin'))
             self.assertTrue(any(p.read_bytes()==damaged for p in originals))
-        self.assertEqual(len(self.adapter.requests),7)
+        self.assertEqual(len(self.adapter.requests),9)

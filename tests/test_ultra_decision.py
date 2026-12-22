@@ -27,6 +27,7 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
         return await self.engine._run_loop('' if resume else prompt, sys_print_callback=lambda _:None, event_callback=emit, resume=resume)
 
     async def test_simple_reply_uses_one_native_assessment_request_without_workers(self):
+        self.engine.activate_tools(['ultra_answer'])
         self.fixture([('ultra_answer','{"answer":"4"}')])
         result = await self.run_task('2+2?')
         self.assertEqual(result.text, '4'); self.assertTrue(result.ok)
@@ -34,7 +35,7 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
         request = self.requests[0]
         self.assertEqual(request.get('tool_choice', 'auto'),'auto')
         names = {t['function']['name'] for t in request['tools']}
-        self.assertTrue({'spawn_agent', 'web_search_tool', 'file_read_tool'} <= names)
+        self.assertTrue({'Agent', 'WebSearch', 'Read'} <= names)
         self.assertNotIn('ultra_prepare', names)
         self.assertNotIn('collaboration_decision', names)
         self.assertNotIn('Ultra collaboration decision', json.dumps(request['messages']))
@@ -49,6 +50,7 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any(e.get('source')=='ultra_prepare' for e in self.events),'Explain the accepted approach before starting search')
             return 'Inspected evidence: https://example.invalid/fixture-paper'
         search = AsyncMock(side_effect=search_result)
+        self.engine.activate_tools(['ultra_prepare'])
         self.fixture([('ultra_prepare', json.dumps(dict(task_type='research',main_task='Compare evidence',evidence='search',
             search_queries=['compare independent approaches'],rationale='External evidence is needed'))), 'SOURCED_RESULT'])
         with patch.object(WebSearchTool, 'execute', search): result = await self.run_task('Research and compare alternatives')
@@ -69,6 +71,7 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
     async def test_cli_stream_preserves_public_approach_and_separate_final_result(self):
         from xuloom.cli import stream
         from xuloom.tools.web_tool import WebSearchTool
+        self.engine.activate_tools(['ultra_prepare'])
         self.fixture([('ultra_prepare',json.dumps(dict(task_type='research',main_task='Compare sources',evidence='search',
             search_queries=['supplied fixture query'],rationale='I will check independent sources before comparing the results.'))),'CLI_FINAL'])
         async def emit(event): self.events.append(event)
@@ -81,6 +84,7 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests),2,'No extra model request for public progress')
 
     async def test_sequential_work_is_not_forced_to_launch_workers(self):
+        self.engine.activate_tools(['ultra_prepare'])
         self.fixture([('ultra_prepare',json.dumps(dict(task_type='sequential',main_task='Record work',evidence='not_needed',rationale='One dependent operation'))),
             ('record_tool','{"value":"WORK"}'),'DONE'])
         result=await self.run_task()
@@ -97,6 +101,7 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
             if event['type']=='subagents_waiting' and event.get('count'):
                 self.assertEqual(set(started),{'Branch A','Branch B'})
                 self.assertEqual(self.tool.calls,['PARENT_WORK']);gate.set()
+        self.engine.activate_tools(['ultra_prepare'])
         self.fixture([('ultra_prepare',json.dumps(dict(task_type='multi_path',main_task='Do main work',evidence='provided',rationale='Independent branches',
             workers=[{'prompt':'Branch A','description':'A'},{'prompt':'Branch B','description':'B'}]))),
             ('record_tool','{"value":"PARENT_WORK"}'),'PROVISIONAL','SYNTHESIS'])
@@ -113,6 +118,7 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(e.get('channel')!='commentary' for e in events if e['type']=='text_delta' and e.get('text')=='SYNTHESIS'))
 
     async def test_one_worker_is_not_padded_to_a_quota(self):
+        self.engine.activate_tools(['ultra_prepare'])
         self.fixture([('ultra_prepare',json.dumps(dict(task_type='multi_path',main_task='Synthesize',evidence='provided',rationale='One useful check',
             workers=[{'prompt':'One independent check','description':'Check'}]))),'DONE','DONE'])
         async def child(*args,**kwargs):return RunResult('EVIDENCE','completed',True)
@@ -121,6 +127,7 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_denied_native_spawn_is_not_executed(self):
         self.engine.permission_manager.always_deny_tools.add('agent_tool')
+        self.engine.activate_tools(['ultra_prepare'])
         self.fixture([('ultra_prepare',json.dumps(dict(task_type='multi_path',main_task='Synthesize',evidence='provided',rationale='One check',
             workers=[{'prompt':'Independent check','description':'Check'}]))),'Delegation denied.'])
         result=await self.run_task();self.assertTrue(result.ok,result)
@@ -129,6 +136,7 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_plain_reply_is_final_without_assessment_repair(self):
         self.fixture(['VALID_SIMPLE_ANSWER'])
+        self.engine.activate_tools(['ultra_answer'])
         result=await self.run_task('Hello')
         self.assertTrue(result.ok,result)
         self.assertEqual(result.text,'VALID_SIMPLE_ANSWER')
@@ -164,6 +172,7 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
                 {'type':'message_stop'}]
             return httpx.Response(200,headers={'content-type':'text/event-stream'},text=''.join('event: '+e['type']+'\ndata: '+json.dumps(e)+'\n\n' for e in events))
         self.engine.client=AsyncAnthropic(api_key='owned-fixture',http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler),trust_env=False))
+        self.engine.activate_tools(['ultra_answer'])
         result=await self.run_task('Hello')
         self.assertTrue(result.ok,result)
         self.assertEqual(result.text,'ANTHROPIC_SIMPLE')
@@ -176,6 +185,7 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
         plan=dict(task_type='multi_path',main_task='Synthesize approaches',evidence='search',search_queries=['owned query','owned query'],
             workers=[{'prompt':'Independent evidence','description':'Check'},{'prompt':'Independent evidence','description':'Check'}],rationale='Independent evidence and main synthesis')
         invalid={**plan,'workers':[]}
+        self.engine.activate_tools(['ultra_prepare'])
         self.fixture([('ultra_prepare',json.dumps(invalid)),('ultra_prepare',json.dumps(plan)),'FINAL','FINAL'])
         search=AsyncMock(return_value='OWNED_SEARCH_EVIDENCE')
         async def child(*args,**kwargs):return RunResult('WORKER_EVIDENCE','completed',True)
@@ -193,6 +203,7 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
             workers=[{'prompt':'Check the supplied evidence','description':'Check','subagent_type':'general-purpose'},
                 {'prompt':'Check the supplied evidence','description':'Check','subagent_type':'explore'},
                 {'prompt':'Check the supplied evidence','description':'Explicit repeat 2','subagent_type':'general-purpose'}])
+        self.engine.activate_tools(['ultra_prepare'])
         self.fixture([('ultra_prepare',json.dumps(plan)),'FINAL','FINAL'])
         async def child(*args,**kwargs):return RunResult('INDEPENDENT_RESULT','completed',True)
         with patch.object(QueryEngine,'run',child):result=await self.run_task()
@@ -202,6 +213,7 @@ class UltraDecisionTests(unittest.IsolatedAsyncioTestCase):
     async def test_resuming_after_accepted_plan_does_not_repeat_search(self):
         from xuloom.tools.web_tool import WebSearchTool
         plan=dict(task_type='research',main_task='Synthesize',evidence='search',search_queries=['owned query'],rationale='Evidence needed')
+        self.engine.activate_tools(['ultra_prepare'])
         self.fixture([('ultra_prepare',json.dumps(plan))])
         search=AsyncMock(return_value='PERSISTED_EVIDENCE')
         original=self.engine.persist_session_state

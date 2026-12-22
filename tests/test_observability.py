@@ -39,7 +39,7 @@ async def drain(engine, text):
 class TracingTests(AdapterFixture):
     async def test_run_model_and_tool_spans_nest_with_usage_and_cost(self):
         self.adapter.script = [
-            model_response(tool_calls=[ToolCall("c1", "file_write_tool", {"file_path": "a.txt", "content": "hi\n"})],
+            model_response(tool_calls=[ToolCall("c1", "Write", {"file_path": "a.txt", "content": "hi\n"})],
                            input_tokens=1000, output_tokens=200),
             model_response(text="written", input_tokens=2000, output_tokens=100, cache_read_input_tokens=500),
         ]
@@ -88,7 +88,7 @@ class TracingTests(AdapterFixture):
             events = await drain(engine, "hi")
         self.assertFalse(events[-1]["result"]["ok"])
         model, = collect.by_kind("model")
-        self.assertEqual((model.status, model.error), ("error", "ValueError: broken replay"))
+        self.assertEqual((model.status, model.error), ("error", "ValueError"))
         run, = collect.by_kind("run")
         self.assertEqual(run.status, "error")
 
@@ -124,6 +124,7 @@ class TracingTests(AdapterFixture):
         collect = Collect()
         async with self.engine(trace_exporters=(collect,), model_prices={"m": {"input": 10, "output": 100}},
                                collaboration_mode="auto") as engine:
+            engine.activate_tools(["agent_tool"])
             events = await drain(engine, "delegate")
             self.assertTrue(events[-1]["result"]["ok"], events[-1])
             meter = engine.cost_meter
@@ -279,7 +280,7 @@ class OpenTelemetryTests(unittest.TestCase):
         self.assertIsNone(run.parent)
         self.assertEqual(model.attributes["gen_ai.request.model"], "m")
         self.assertEqual(model.attributes["gen_ai.response.finish_reasons"], ["end_turn"])
-        self.assertEqual(model.status, ("ERROR", "RuntimeError: boom"))
+        self.assertEqual(model.status, ("ERROR", "RuntimeError"))
         self.assertIsNone(run.status)
         self.assertGreaterEqual(run.end_time, model.end_time)
 

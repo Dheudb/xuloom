@@ -9,6 +9,7 @@ import httpx
 from openai import AsyncOpenAI
 
 from test_model_adapters import AdapterFixture
+from xuloom.core.command_contract import shell_name
 from xuloom.core.tool_catalog import compact_definition
 from xuloom.models import ToolCall, model_response
 from xuloom.tools.command_tool import CommandTool
@@ -34,13 +35,16 @@ class CommandWireFeedbackTests(AdapterFixture):
             async with self.engine(edition=edition) as engine:
                 await engine.run('Inspect this local fixture.', sys_print_callback=lambda _: None)
                 request = self.adapter.requests[-1]
-                definition = next(d for d in request.tools if d['name'] == 'command_tool')
+                definition = next(d for d in request.tools if d['name'] == shell_name(engine))
                 fields = definition['input_schema']['properties']
                 self.assertIn('cmd.exe' if os.name == 'nt' else '/bin/sh', definition['description'])
                 self.assertIn('multiline', str(fields).lower())
                 self.assertIn('stdin', fields['command']['description'])
                 self.assertIn('foreground', definition['description'])
-                self.assertIn('command_id', fields['action']['description'])
+                self.assertIn('command_id', definition['description'])
+                self.assertIn('run_in_background', fields)
+                self.assertIn('milliseconds', fields['timeout']['description'])
+                self.assertNotIn('action', fields)
                 self.assertIn('Platform:', request.system_prompt)
                 self.assertEqual(len(self.adapter.requests), 1)
 

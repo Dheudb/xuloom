@@ -38,6 +38,9 @@ def configure_role(engine, definition, *, allowed_tools, parent_tools=None, late
         activated.difference_update(allowed_tools)
         active.update({name: tool for name, tool in latent.items() if name in allowed_tools})
     blocked = set(definition.get("disallowed_tools", ()))
+    # Explicitly copied parent catalogs can contain disabled extensions,
+    # including late registrations that the parent would never declare.
+    blocked.update(getattr(getattr(engine, "config", None), "disabled_tools", ()))
     if definition.get("web_search") == "disabled":
         blocked.update({"web_search_tool", "web_fetch_tool", "browser_tool"})
     servers = definition.get("mcp_servers")
@@ -52,8 +55,17 @@ def configure_role(engine, definition, *, allowed_tools, parent_tools=None, late
     engine.activated_tools = {name for name in activated if name in engine.available_tools or name not in previous_catalog}
     engine.tool_context['role_declared_tools'] = frozenset(allowed_tools or ())
     scope_blocked = ALL_AGENT_DISALLOWED_TOOLS | blocked
-    engine.tool_context["activate_tool_filter"] = lambda name, tool: name not in scope_blocked and (
-        allowed_tools is None or "*" in allowed_tools or name in allowed_tools) and (tool is None or eligible(tool))
+    team_channel = engine.available_tools.get("send_message_tool")
+
+    def can_activate(name, tool):
+        # Discovery may describe the already authorized team channel, but
+        # neither a late registration nor a name alone can grant that exception.
+        if name == "send_message_tool":
+            return team_channel is not None and tool is team_channel
+        return name not in scope_blocked and (allowed_tools is None or "*" in allowed_tools or name in allowed_tools) and (
+            tool is None or eligible(tool))
+
+    engine.tool_context["activate_tool_filter"] = can_activate
     engine.tool_context.update(engine_available_tools=engine.available_tools, latent_tools_registry=engine.latent_tools)
     for tool in (*engine.available_tools.values(), *engine.latent_tools.values()):
         tool.context = engine.tool_context

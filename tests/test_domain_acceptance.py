@@ -121,6 +121,7 @@ class DomainAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             server.shutdown(); server.server_close(); thread.join(timeout=5)
 
     async def test_multiagent(self):
+        self.engine.activate_tools(["agent_tool"])
         original_run = QueryEngine.run
         entered, gate = [], asyncio.Event()
         async def run(engine, user_input, sys_print_callback=print, **kwargs):

@@ -176,12 +176,30 @@ class GrepTool(BaseAgenticTool):
             else:
                 import asyncio
                 async_proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                output_task = asyncio.create_task(async_proc.communicate())
                 try:
-                    stdout, stderr = await asyncio.wait_for(async_proc.communicate(), timeout=40)
-                except asyncio.TimeoutError:
-                    async_proc.kill()
-                    await async_proc.wait()
-                    raise TimeoutError("Grep timed out") from None
+                    stdout, stderr = await asyncio.wait_for(asyncio.shield(output_task), timeout=40)
+                except (asyncio.TimeoutError, asyncio.CancelledError) as error:
+                    if async_proc.returncode is None:
+                        try:
+                            async_proc.kill()
+                        except ProcessLookupError:
+                            pass
+                    # Drain the pipes too. Process.wait() alone can block with
+                    # a full stdout buffer if communicate() was cancelled.
+                    cancelled_again = False
+                    cleanup = asyncio.gather(output_task, async_proc.wait(), return_exceptions=True)
+                    while not cleanup.done():
+                        try:
+                            await asyncio.shield(cleanup)
+                        except asyncio.CancelledError:
+                            # A second abort must not orphan the pipe readers.
+                            cancelled_again = True
+                    if cancelled_again:
+                        raise asyncio.CancelledError
+                    if isinstance(error, asyncio.TimeoutError):
+                        raise TimeoutError("Grep timed out") from None
+                    raise
                 returncode = async_proc.returncode or 0
 
             if returncode == 0:
@@ -189,6 +207,9 @@ class GrepTool(BaseAgenticTool):
                 lines = output.splitlines()
 
                 if output_mode in ("files_with_matches", "count"):
+                    # ripgrep parallelizes file traversal, so un-ordered pages can
+                    # duplicate one file and entirely miss another on the next call.
+                    lines.sort()
                     effective_offset = offset or 0
                     effective_limit = head_limit or 500
                     if effective_offset > 0:
@@ -228,11 +249,11 @@ class GrepTool(BaseAgenticTool):
             elif returncode == 1:
                 return "No matches found."
             else:
-                return f"Ripgrep error (exit {returncode}): {stderr.decode('utf-8', errors='replace')}"
+                return f"Error: Ripgrep error (exit {returncode}): {stderr.decode('utf-8', errors='replace')}"
 
         except (TimeoutError, subprocess.TimeoutExpired):
             return "Error: Grep search timed out after 40 seconds. Try a more specific pattern or narrower path."
         except FileNotFoundError:
             return "Error: 'ripgrep' (rg) is not installed. Please install ripgrep for fast codebase search."
         except Exception as e:
-            return f"Search execution error: {str(e)}"
+            return f"Error: Search execution failed. {str(e)}"

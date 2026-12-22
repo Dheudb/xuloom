@@ -1,3 +1,4 @@
+import codecs
 import hashlib
 import os
 import io
@@ -5,6 +6,19 @@ import re
 from typing import Dict, Optional
 
 TEXT_ENCODINGS = ('utf-8', 'utf-8-sig', 'ascii', 'gbk', 'cp936', 'gb18030', 'cp1252', 'latin-1')
+
+
+# A line-count limit alone can materialize hundreds of MiB per concurrent read.
+MAX_PAGE_CHARS = 1024 * 1024
+
+
+def _signature(stat):
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _check_scan(stopped):
+    if stopped is not None and stopped.is_set():
+        raise InterruptedError("Read cancelled")
 
 
 class FileStateCache:
@@ -23,17 +37,18 @@ class FileStateCache:
         except Exception:
             return None
 
-    def _compute_sha256(self, abs_path: str) -> str:
+    def _compute_sha256(self, abs_path: str, stopped=None) -> str:
         digest = hashlib.sha256()
         with open(abs_path, "rb") as f:
             while True:
+                _check_scan(stopped)
                 chunk = f.read(1024 * 1024)
                 if not chunk:
                     break
                 digest.update(chunk)
         return digest.hexdigest()[:16]
 
-    def snapshot(self, path: str) -> Optional[dict]:
+    def snapshot(self, path: str, *, stopped=None) -> Optional[dict]:
         abs_path = self._normalize_path(path)
         if not os.path.exists(abs_path) or not os.path.isfile(abs_path):
             return None
@@ -43,7 +58,7 @@ class FileStateCache:
             return None
 
         try:
-            sha256 = self._compute_sha256(abs_path)
+            sha256 = self._compute_sha256(abs_path, stopped)
             after = os.stat(abs_path)
             if (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) != (
                     after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
@@ -63,36 +78,54 @@ class FileStateCache:
         entry = self.entries.get(abs_path, {})
         return bool(entry.get("has_been_read"))
 
-    def char_page(self, path, offset, maximum, encoding='utf-8'):
-        """Bind character evidence to a stable full-file digest without retaining it."""
+    def char_page(self, path, offset, maximum, encoding='utf-8', *, stopped=None):
+        """Digest the exact stream used to decode the page, with one character of lookahead."""
+        if encoding not in TEXT_ENCODINGS or offset < 0 or maximum <= 0:
+            raise ValueError("Invalid character page or encoding")
         path = self._normalize_path(path)
-        before = self.snapshot(path)
-        with open(path, 'r', encoding=encoding, newline='') as stream:
-            remaining = offset
-            while remaining:
-                skipped = stream.read(min(remaining, 65536))
-                if not skipped:
-                    raise ValueError('requested character offset is beyond end of file')
-                remaining -= len(skipped)
-            text = stream.read(maximum)
-            more = bool(stream.read(1))
-        after = self.snapshot(path)
-        if before is None or not before.get('sha256') or before != after:
-            raise ValueError('File changed during reading; no read receipt was recorded')
-        return after, text, more
+        initial_path = os.stat(path)
+        digest = hashlib.sha256()
+        decoder = codecs.getincrementaldecoder(encoding)()
+        skip, needed = offset, maximum + 1
+        parts = []
+        with open(path, "rb") as stream:
+            initial = os.fstat(stream.fileno())
+            if (initial.st_dev, initial.st_ino) != (initial_path.st_dev, initial_path.st_ino):
+                raise ValueError("File replaced before reading")
+            while True:
+                _check_scan(stopped)
+                chunk = stream.read(65536)
+                digest.update(chunk)
+                if needed:
+                    decoded = decoder.decode(chunk, final=not chunk)
+                    start = min(skip, len(decoded))
+                    skip -= start
+                    if start < len(decoded):
+                        piece = decoded[start:start + needed]
+                        parts.append(piece)
+                        needed -= len(piece)
+                if not chunk:
+                    break
+            if (_signature(initial) != _signature(os.fstat(stream.fileno()))
+                    or _signature(initial_path) != _signature(os.stat(path))):
+                raise ValueError("File changed during reading; no read receipt was recorded")
+        if skip:
+            raise ValueError("requested character offset is beyond end of file")
+        snapshot = self._snapshot_info(path, initial_path, digest.hexdigest()[:16])
+        return snapshot, "".join(parts)[:maximum], needed == 0
 
-    def text_page(self,path,start,maximum,encoding='utf-8'):
+    def text_page(self,path,start,maximum,encoding='utf-8', *, stopped=None):
         """One integrity scan and sparse seek; no whole-file text/list allocation."""
         if encoding not in TEXT_ENCODINGS:
             raise ValueError('Unsupported text encoding')
         path=self._normalize_path(path)
-        signature=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
         initial_path=os.stat(path)
         with open(path,'rb') as stream:
             initial=os.fstat(stream.fileno());digest=hashlib.sha256()
             if (initial.st_dev,initial.st_ino)!=(initial_path.st_dev,initial_path.st_ino):raise ValueError('File replaced before reading')
             anchors=[0];lines=position=0;pending=b'';last=b''
             for chunk in iter(lambda:stream.read(1024*1024),b''):
+                _check_scan(stopped)
                 digest.update(chunk);last=chunk[-1:]
                 block=pending+chunk;base=position-len(pending);position+=len(chunk)
                 pending=b'\r' if block.endswith(b'\r') else b''
@@ -113,15 +146,22 @@ class FileStateCache:
             try:
                 for _ in range((first-1)%512):
                     while True:
+                        _check_scan(stopped)
                         part=text.readline(131073)
                         if not part or part.endswith('\n'):break
+                remaining = MAX_PAGE_CHARS
                 for _ in range(min(maximum,total-first+1)):
+                    _check_scan(stopped)
                     line=text.readline(131073)
                     if len(line)>131072:raise ValueError('Line exceeds inline limit; use char_offset/char_limit instead; no full-line read was recorded')
+                    # Account for the line numbers and separators rendered by Read.
+                    remaining -= len(line) + len(str(first + len(selected))) + 3
+                    if remaining < 0 and selected:
+                        break
                     selected.append(line)
                 # Windows path-stat and fd-stat may expose different ctime semantics.
                 # Compare each against its own baseline, while binding the same inode.
-                if signature(initial)!=signature(os.fstat(stream.fileno())) or signature(initial_path)!=signature(os.stat(path)):
+                if _signature(initial)!=_signature(os.fstat(stream.fileno())) or _signature(initial_path)!=_signature(os.stat(path)):
                     raise ValueError('File changed during reading; no read receipt was recorded')
             finally:text.detach()
         snapshot=self._snapshot_info(path,initial_path,digest.hexdigest()[:16])

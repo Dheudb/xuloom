@@ -34,7 +34,12 @@ class ToolSearchTool(BaseAgenticTool):
 
     async def execute(self, query: str, activate: Optional[list[str]] = None) -> dict:
         activate = activate or []
-        query_lower = (query or "").strip().lower()
+        factory = self.context.get("discovery_view")
+        view = factory() if callable(factory) else None
+        if view:
+            activate = [view.lookup[name] for name in activate if name in view.lookup]
+        lookup = view.lookup.get(query, query) if view else query
+        query_lower = (lookup or "").strip().lower()
         active_tools = self.context.get("engine_available_tools", {}) or {}
         from xuloom.agents.ultra_execution import NAMES
         hidden = NAMES if (self.context.get('collaboration') or {}).get('mode') != 'ultra' else {'ultra_answer'}
@@ -50,6 +55,10 @@ class ToolSearchTool(BaseAgenticTool):
             active_tools = {name: tool for name, tool in active_tools.items() if name in permitted}
             latent_tools = {name: tool for name, tool in latent_tools.items() if name in permitted}
             activate = [name for name in activate if name in permitted]
+
+        if view:
+            active_tools = {name: tool for name, tool in active_tools.items() if name in view.tools}
+            latent_tools = {name: tool for name, tool in latent_tools.items() if name in view.tools}
 
         catalog = {}
         for name, tool in active_tools.items():
@@ -79,7 +88,7 @@ class ToolSearchTool(BaseAgenticTool):
                 terms.update(expanded)
         for item in catalog.values():
             haystack = " ".join([
-                item.get("name", ""),
+                item.get("name", ""), view.names[item["name"]] if view else "",
                 item.get("description", ""),
                 item.get("prompt", ""),
             ]).lower()
@@ -99,11 +108,20 @@ class ToolSearchTool(BaseAgenticTool):
             if item['name'] in activated:
                 item['active'] = True
 
+        def label(name):
+            return view.names[name] if view else name
+
+        def instructions(name, text):
+            if view and name in view.engine.builtin_tool_names:
+                return view.prose(text)
+            return text
+
         lines = [f"Matched tools for query '{query}':"]
         if matches:
             for item in matches[:12]:
                 state = "active" if item.get("active") else "latent"
-                lines.append(f"- {item['name']} [{state}] {item['description']}")
+                description = instructions(item["name"], item["description"])
+                lines.append(f"- {label(item['name'])} [{state}] {description}")
         else:
             lines.append("- No matching tools found.")
 
@@ -111,14 +129,15 @@ class ToolSearchTool(BaseAgenticTool):
             lines.append("")
             lines.append("Activated tools:")
             for name in activated:
-                lines.append(f"- {name}")
+                lines.append(f"- {label(name)}")
         # Return the existing contract on explicit activation or exact lookup.
         # Do not permanently inject every tool manual into every model request.
-        for name in dict.fromkeys(activated + ([query] if query in catalog else [])):
+        for name in dict.fromkeys(activated + ([lookup] if lookup in catalog else [])):
             if catalog[name]["prompt"]:
-                lines.append(f"\nUsage contract for {name}:\n{catalog[name]['prompt']}")
+                prompt = instructions(name, catalog[name]["prompt"])
+                lines.append(f"\nUsage contract for {label(name)}:\n{prompt}")
         if any(not item["active"] for item in matches):
-            lines.append("To activate a latent tool, call tool_search_tool again with activate=[the exact tool name].")
+            lines.append(f"To activate a latent tool, call {label(self.name)} again with activate=[the exact tool name].")
 
         return build_tool_result(
             ok=True,
@@ -126,7 +145,7 @@ class ToolSearchTool(BaseAgenticTool):
             metadata={
                 "query": query,
                 "match_count": len(matches),
-                "activated": activated,
+                "activated": [label(name) for name in activated],
                 "active_tool_count": len(active_tools),
                 "latent_tool_count": len(latent_tools),
             },

@@ -61,13 +61,53 @@ def calls_for(plan, owner):
     return calls
 
 
+def _saved_batch(messages, calls):
+    """Correlate legacy launch receipts with their owning assistant message."""
+    expected = {call["id"] for call in calls}
+    parent = None
+    resolved = set()
+    adjacent = False
+    for message in messages:
+        blocks = message.get("content")
+        if not isinstance(blocks, list):
+            adjacent = False
+            continue
+        if message.get("role") == "assistant":
+            matching = [block for block in blocks if isinstance(block, dict)
+                        and block.get("type") == "tool_use" and block.get("id") in expected]
+            if matching:
+                if parent is not None or len(matching) != len(expected) or any(
+                        any(block.get(key) != value for key, value in call.items())
+                        for block, call in zip(matching, calls)):
+                    raise PersistenceError("Saved Ultra launch receipt has an ambiguous assistant record")
+                parent = message
+            adjacent = message is parent
+            continue
+        owner = message.get("_source_assistant_uuid")
+        for block in blocks:
+            if not isinstance(block, dict) or block.get("type") != "tool_result":
+                continue
+            identity = block.get("tool_use_id")
+            if identity not in expected:
+                continue
+            if (parent is None or identity in resolved or message.get("role") != "user" or
+                    (owner != get_msg_uuid(parent) if owner else not adjacent)):
+                raise PersistenceError("Saved Ultra receipt has an ambiguous owner. Inspect the saved worker records.")
+            resolved.add(identity)
+        adjacent = adjacent and message.get("_is_tool_result")
+    if parent is None:
+        raise PersistenceError("Saved Ultra decision has no matching assistant execution record")
+    return parent, resolved
+
+
 def receipts_saved(engine, results):
     decision = engine.tool_context.get("collaboration_run", {}).get("decision") or {}
-    expected = {call["id"] for call in decision.get("calls", [])}
-    resolved = {result.get("tool_use_id") for result in results}
-    resolved.update(block.get("tool_use_id") for message in engine.messages for block in message.get("content", [])
-        if isinstance(block, dict) and block.get("type") == "tool_result")
-    if expected and expected <= resolved:
+    if not decision.get("calls") or decision.get("receipts_saved"):
+        return
+    if results and {row.get("tool_use_id") for row in results}.isdisjoint(call["id"] for call in decision["calls"]):
+        return
+    _, resolved = _saved_batch(engine.messages, decision["calls"])
+    if len(resolved) == len(decision["calls"]):
         decision["receipts_saved"] = True
 
 
@@ -85,18 +125,15 @@ async def recover(engine, user_message, *, event_callback=None, sys_print_callba
         raise ValueError("Saved Ultra calls do not match their original decision")
     if decision.get("receipts_saved"): return
     if not calls: return
-    originals = [message for message in engine.messages if message.get("role") == "assistant"
-        and any(block.get("id") == calls[0]["id"] for block in message.get("content", []) if isinstance(block, dict))]
-    if not originals: raise PersistenceError("Saved Ultra decision has no matching assistant execution record")
-    resolved = {block.get("tool_use_id") for message in engine.messages for block in message.get("content", [])
-        if isinstance(block, dict) and block.get("type") == "tool_result"}
+    parent, resolved = _saved_batch(engine.messages, calls)
     missing = [call for call in calls if call["id"] not in resolved]
     if not missing:
-        receipts_saved(engine, [])
+        decision["receipts_saved"] = True
         return
+    if not get_msg_uuid(parent):
+        raise PersistenceError("Saved Ultra receipt cannot be bound to an assistant message without an ID")
     results = await engine._execute_tool_batches(copy.deepcopy(missing), sys_print_callback, event_callback=event_callback)
     # Preserve original tool pairing order; no second execution registry.
-    parent = originals[0]
     paired = next((m for m in engine.messages if m.get("_source_assistant_uuid") == get_msg_uuid(parent)), None)
     if paired is None:
         engine.messages.insert(engine.messages.index(parent) + 1,

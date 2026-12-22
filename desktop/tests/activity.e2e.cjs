@@ -21,12 +21,12 @@ const server = http.createServer((req, res) => {
     const after = task ? body.messages.slice(body.messages.indexOf(task) + 1) : [];
     let tools;
     if (task && !after.some((message) => message.role === "tool")) {
-      if (child) tools = [{ id: "call_shell", name: "bash_tool", input: { command: "echo ACTIVITY_CHILD_OUTPUT", cwd: project } }];
+      if (child) tools = [{ id: "call_shell", name: "command_tool", input: { command: "echo ACTIVITY_CHILD_OUTPUT", cwd: project } }];
       else if (task.content === "ACTIVITY_SUCCESS") tools = [
         { id: "call_write", name: "file_write_tool", input: { file_path: path.join(project, "proof.txt"), content: "ACTIVITY_FILE_PROOF" } },
         { id: "call_missing", name: "file_read_tool", input: { file_path: path.join(project, "missing.txt") } },
-        { id: "call_shell", name: "bash_tool", input: { command: "echo ACTIVITY_PARENT_OUTPUT", cwd: project } },
-        { id: "call_agent", name: "agent_tool", input: { description: "独立检查", prompt: "ACTIVITY_CHILD", subagent_type: "general-purpose" } },
+        { id: "call_shell", name: "command_tool", input: { command: "echo ACTIVITY_PARENT_OUTPUT", cwd: project } },
+        { id: "call_agent", name: "Agent", input: { description: "独立检查", prompt: "ACTIVITY_CHILD", subagent_type: "general-purpose" } },
       ];
       else tools = [{ id: task.content, name: "file_write_tool", input: { file_path: path.join(project, task.content + ".txt"), content: "must need approval" } }];
     }

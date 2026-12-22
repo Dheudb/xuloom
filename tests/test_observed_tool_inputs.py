@@ -113,7 +113,7 @@ class ObservedToolInputsTests(AdapterFixture):
         receipt=results(self.adapter.requests[1])[0]
         self.assertTrue(result.ok)
         self.assertTrue(receipt['is_error'])
-        self.assertIn('grep_tool',receipt['content'])
+        self.assertIn('Grep(',receipt['content'])
         self.assertIn('executed: False',receipt['content'])
 
     async def test_invalid_role_and_untargeted_cancel_are_not_guessed(self):
@@ -132,7 +132,7 @@ class ObservedToolInputsTests(AdapterFixture):
             'query':'class KANLayer','path':'train.py','output_mode':'content'})]),model_response(text='Use an eligible tool.')]
         async with self.engine(disabled_tools={'grep_tool'}) as engine:
             await engine.run('Inspect local code.',sys_print_callback=lambda _:None)
-        self.assertNotIn('grep_tool',results(self.adapter.requests[1])[0]['content'])
+        self.assertNotIn('Grep(',results(self.adapter.requests[1])[0]['content'])
 
     async def test_large_wait_hint_does_not_change_process_deadline(self):
         async with self.engine() as engine:

@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from xuloom.core.storage import data_directory
@@ -52,6 +52,22 @@ class Store:
                     id TEXT NOT NULL UNIQUE, at REAL NOT NULL, data TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS event_parent ON events(parent,seq);
             """)
+
+    async def run_loop(self, loop):
+        """Keep WAL files open until the owning scheduler exits.
+
+        Closing the last connection after every query forces a checkpoint and
+        recreates SQLite side files. This idle handle starts no transaction.
+        Operations still use independent connections with their own commits.
+        """
+        with ExitStack() as lifetime:
+            try:
+                lifetime.enter_context(self.connection())
+            except Exception as error:
+                if not transient(error):
+                    raise
+                # The scheduler already retries contention on subsequent ticks.
+            await loop()
 
     @contextmanager
     def read_snapshot(self):

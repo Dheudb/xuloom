@@ -7,9 +7,10 @@ from xuloom.core.tool_catalog import visible
 from xuloom.models import model_response
 
 
-COMMON = {"command_tool", "file_read_tool", "file_write_tool", "file_edit_tool",
-          "ask_user_question_tool", "grep_tool", "glob_tool", "tool_search_tool"}
-WEB = {"web_search_tool", "web_fetch_tool"}
+from xuloom.core.command_contract import shell_name
+
+COMMON = {shell_name(), "Read", "Write", "Edit", "AskUserQuestion", "Grep", "Glob", "ToolSearch"}
+WEB = {"WebSearch", "WebFetch"}
 
 
 class DefaultToolVisibilityTests(AdapterFixture):
@@ -19,9 +20,9 @@ class DefaultToolVisibilityTests(AdapterFixture):
                 with self.subTest(edition=edition, mode=mode):
                     self.adapter.script = [model_response(text="hello")]
                     async with self.engine(edition=edition, collaboration_mode=mode) as engine:
-                        expected = COMMON | (WEB | {"skill_tool"} if edition == "full" else set())
+                        expected = COMMON | (WEB | {"Skill"} if edition == "full" else set())
                         if mode != "solo":
-                            expected |= {"spawn_agent"}
+                            expected |= {"Agent"}
                         before = len(self.adapter.requests)
                         result = await engine.run("hello", sys_print_callback=lambda _: None)
                         self.assertTrue(result.ok, result)

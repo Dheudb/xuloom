@@ -22,15 +22,23 @@ const server = http.createServer((req, res) => {
     try {
       const body = JSON.parse(raw);
       if (!body.stream) return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "memory" } }] }));
-      const task = [...body.messages].reverse().find(message => message.role === "user" && typeof message.content === "string" && /^NATIVE_(APP|DEFER|CLI)$/.test(message.content));
+      const task = [...body.messages].reverse().find(message => message.role === "user" && typeof message.content === "string" && /^NATIVE_(APP|DEFER|CLI|ACTIVATE)$/.test(message.content));
       assert(task, "Expected an owned sequence task");
       const name = task.content; counts[name] = (counts[name] || 0) + 1; counts.current = name + counts[name];
-      assert(body.tools.find(tool => tool.function?.name === "file_write_tool").function.parameters.properties.__xuloom_continuation);
-      const after = body.messages.slice(body.messages.indexOf(task) + 1);
-      if (!after.some(message => message.role === "tool")) {
+      const write = body.tools.find(tool => tool.function?.name === "Write").function.parameters;
+      const results = body.messages.slice(body.messages.indexOf(task) + 1).filter(message => message.role === "tool");
+      const discover = name === "NATIVE_ACTIVATE";
+      if (!results.length && (discover || name === "NATIVE_APP" || name === "NATIVE_CLI")) {
+        assert.equal(write.properties.__xuloom_continuation, undefined, "Simple requests omit continuation metadata");
+        if (discover) return reply(res, null, "ToolSearch", { query: "Write", activate: ["Write"] });
+      }
+      if (results.length === Number(discover)) {
+        if (discover) assert(write.properties.__xuloom_continuation, "Write exposes optional continuation after activation");
         const directory = name === "NATIVE_CLI" ? project : currentWorkspace;
-        return reply(res, null, "file_write_tool", {file_path: path.join(directory, name + "-first.txt"), content: "FIRST",
-          __xuloom_continuation: {nodes: [{id: "second", tool: "file_write_tool",
+        // Keep the old direct API under test alongside the model's newly advertised names.
+        const tool = discover ? "Write" : "file_write_tool";
+        return reply(res, null, tool, {file_path: path.join(directory, name + "-first.txt"), content: "FIRST",
+          __xuloom_continuation: {nodes: [{id: "second", tool,
             arguments: {file_path: path.join(directory, name + "-second.txt"), content: "SECOND"},
             when: [{step: "root", path: ["ok"], equals: name !== "NATIVE_DEFER"}]}]}});
       }
@@ -70,6 +78,9 @@ async function send(text) {
     assert.equal(await trace.locator('[data-tool-kind="edit"]').count(), 2);
     await send("NATIVE_DEFER"); assert.equal(counts.NATIVE_DEFER, 2);
     assert(!fs.existsSync(path.join(currentWorkspace, "NATIVE_DEFER-second.txt")));
+    await send("NATIVE_ACTIVATE");
+    assert.equal(counts.NATIVE_ACTIVATE, 3, "One discovery, a root action with continuation, and the final answer");
+    for (const file of ["first", "second"]) assert.equal(fs.readFileSync(path.join(currentWorkspace, `NATIVE_ACTIVATE-${file}.txt`), "utf8"), file === "first" ? "FIRST" : "SECOND");
     await app.close(); app = null; const before = { ...counts }; await launch();
     await page.getByText("NATIVE_APP_PASS", { exact: true }).waitFor(); assert.deepEqual(counts, before, "Restoring UI must not execute a saved sequence");
     await app.close(); app = null;
@@ -82,6 +93,6 @@ async function send(text) {
     });
     assert.equal(counts.NATIVE_CLI, 2); assert.equal(fs.readFileSync(path.join(project, "NATIVE_CLI-second.txt"), "utf8"), "SECOND");
     assert.deepEqual(failures, []);
-    console.log("PASS: native request boundary in hidden App and formal CLI, two real file writes, false branch skipped, two actor requests, certificates, visible explanation, restart without replay; loopback model only");
+    console.log("PASS: native request boundary in hidden App and formal CLI, legacy and discovered writes, false branch skipped, no extra actor requests, certificates, visible explanation, restart without replay; loopback model only");
   } finally { if (app) await app.close().catch(() => {}); server.closeAllConnections(); server.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

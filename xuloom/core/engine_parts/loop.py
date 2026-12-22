@@ -11,6 +11,8 @@ from xuloom.core.reasoning import configured_profile
 from xuloom.core.run_result import PersistenceError, RunResult, finish_run, finish_completed
 from xuloom.core.session_lock import SessionBusyError, SessionConflictError
 from xuloom.core.tool_execution import restore_tool_activity
+from xuloom.core import tool_feedback, tool_names
+from xuloom.observability.metrics import observe_event, measure_run
 from xuloom.core.engine_state import EngineState
 
 NOT_CONFIGURED_MESSAGE = (
@@ -118,6 +120,7 @@ class TurnLoopMixin(EngineState):
 
 
     async def _emit_stream_event(self, event_callback, payload: dict):
+        observe_event(self, payload)
         if not callable(event_callback):
             return
 
@@ -191,7 +194,7 @@ class TurnLoopMixin(EngineState):
             "xuloom.agent_role": self.agent_role, "xuloom.agent_depth": self.agent_depth,
             "xuloom.resume": bool(resume), "gen_ai.request.model": self.primary_model})
         try:
-            with self.tracer.activate(span):
+            with self.tracer.activate(span), measure_run(self) as metrics:
                 result = await self._run_task(
                     user_input, sys_print_callback=sys_print_callback, event_callback=event_callback,
                     input_blocks=input_blocks, attachments=attachments, display_text=display_text,
@@ -206,6 +209,7 @@ class TurnLoopMixin(EngineState):
         if reason not in {"completed", ""}:
             span.status, span.error = "error", reason
         self.tracer.end(span, **{"xuloom.result.reason": reason, **self._run_span_totals()})
+        await self._emit_stream_event(event_callback, {"type": "run_metrics", **metrics.snapshot()})
         return result
 
 
@@ -241,9 +245,9 @@ class TurnLoopMixin(EngineState):
             loop_state["turn_input_tokens"] = 0
             loop_state["turn_output_tokens"] = 0
 
-            # Recompute tools schema every turn so mode changes
-            # (enter_plan_mode / exit_plan_mode) take effect immediately.
-            tools_schema = self._get_anthropic_tools_schema()
+            # Recovery may run before a request exists. Bind the actual catalog
+            # only after any pending continuation has changed the current mode.
+            tools_schema: list = []
 
             try:
                 if self.abort_event.is_set():
@@ -276,8 +280,17 @@ class TurnLoopMixin(EngineState):
                 blocked = None if offline else self.cost_meter.blocked_reason(loop_state.get("active_model"), connection=self.tool_context.get("pricing_connection_id"))
                 if blocked:  # compaction may have spent the rest of the budget
                     return await self._stop_for_cost(blocked, turn_count, event_callback)
+                tools_schema = self._get_anthropic_tools_schema()
                 request = await self._build_turn_request(
                     loop_state, turn_count, tools_schema, remaining_output_budget, event_callback)
+
+                # Projection may await disk I/O or host callbacks. Rebuild the
+                # request with any instructions received before sampling.
+                if self.abort_event.is_set():
+                    raise AbortRequestedError("Abort requested before sampling.")
+                if self.user_inbox or mailbox and mailbox():
+                    loop_state["turn_count"] -= 1
+                    continue
 
                 model_span = self.tracer.start("xuloom.model", "model", **{
                     "gen_ai.operation.name": "chat", "gen_ai.system": self.model_provider,
@@ -367,7 +380,8 @@ class TurnLoopMixin(EngineState):
                 })
 
                 content_as_dicts = [self._block_to_dict(b) for b in response.content]
-                content_as_dicts = [b for b in content_as_dicts if b is not None]
+                content_as_dicts = [tool_names.normalize_call(self, b) if b.get("type") == "tool_use" else b
+                                    for b in content_as_dicts if b is not None]
                 assistant_message = create_assistant_message(
                     content_as_dicts,
                     model=loop_state.get("active_model", ""),
@@ -448,7 +462,7 @@ class TurnLoopMixin(EngineState):
             return finish_run(self, str(error), 'unsupported_input'), None, None
         if self.agent_depth == 0 and not resume:
             from xuloom.agents.collaboration import new_run, policy
-            profile = policy(self.collaboration_mode, self.tool_context["skill_registry"].settings())
+            profile = policy(self.collaboration_mode, self.tool_context["skill_registry"].settings(), edition=self.config.edition)
             self.tool_context["collaboration"] = profile
             self.tool_context["collaboration_run"] = new_run(profile)
         self.abort_event.clear()
@@ -472,7 +486,8 @@ class TurnLoopMixin(EngineState):
             instruction = (
                 "[Task redirected by user] The following user input takes priority. Stop the former task unless "
                 "the user explicitly asks to continue it. " if takeover else
-                "[Task resumed by user]\nContinue the original interrupted task using its existing instructions, "
+                "[Task resumed by user]\nContinue the original interrupted task only as revised by later user instructions. "
+                "A prior takeover replaces it. Never revive cancelled work. Use the applicable instructions, "
                 "attachments, partial response and saved tool results. Continue the unfinished response without "
                 "repeating its existing text or adding a restart announcement. ")
             self.messages.append(create_user_message(
@@ -500,6 +515,7 @@ class TurnLoopMixin(EngineState):
             self.activate_tools(["chat_read_tool"])
         if self.active_turn_trace is not None:
             self.active_turn_trace["userMessageId"] = get_msg_uuid(user_msg)
+        tool_feedback.begin(self, user_msg, resume=resume and not takeover)
         self._sync_message_context()
 
         if not hasattr(self, "session_started"):
@@ -595,11 +611,14 @@ class TurnLoopMixin(EngineState):
         self.tool_context["request_model"] = loop_state["active_model"]
         # Archive oversized results before request assembly.
         from xuloom.agents import ultra_decision
-        boundary_messages = copy.deepcopy(ultra_decision.request_messages(self, self._get_messages_after_compact_boundary()))
+        boundary_messages = ultra_decision.request_messages(self, self._get_messages_after_compact_boundary())
+        boundary_messages = tool_feedback.project(self, boundary_messages)
         if not self.native_context:
-            boundary_messages = self.content_replacement_manager.project_history(
-                boundary_messages, budget=self._tool_result_budget_chars)
-        self._apply_tool_result_budget(boundary_messages)
+            boundary_messages = await self.content_replacement_manager.project_history_async(
+                boundary_messages, budget=self._tool_result_budget_chars, context=self.tool_context, enforce_budget=True)
+        else:
+            boundary_messages = copy.deepcopy(boundary_messages)
+            self._apply_tool_result_budget(boundary_messages)
         if self.tool_context.get("side_chat"):
             from xuloom.core.side_context import with_reference
             boundary_messages = with_reference(self, boundary_messages)
@@ -608,16 +627,17 @@ class TurnLoopMixin(EngineState):
             api_messages = self._apply_message_cache_control(api_messages)
         loaded_memory_files = self.refresh_memory_files()
         effective_thinking_config = self._resolve_thinking_config()
+        view = tool_names.current(self)
         system_prompt = self.context_builder.generate_system_prompt(
             session_summary=self.plan_manager.render_prompt_summary(),
             todo_summary=self.todo_manager.render_prompt_summary(),
             memory_summary=self.get_memory_summary(),
             structured_output_summary=self.structured_output_manager.render_prompt_summary(),
             tool_prompt_summary=self._build_tool_prompt_summary(),
-            collaboration_summary=self._collaboration_instructions(),
+            collaboration_summary=view.prose(self._collaboration_instructions()),
             mcp_instructions=self._build_mcp_instructions(),
         )
-        system_prompt += self._get_coordinator_system_prompt_addon()
+        system_prompt += view.prose(self._get_coordinator_system_prompt_addon())
         await self._emit_stream_event(event_callback, {
             "type": "memory_files",
             "turn": turn_count,
@@ -676,6 +696,7 @@ class TurnLoopMixin(EngineState):
             source_assistant_uuid=get_msg_uuid(assistant_message),
         )
         self.messages.append(tool_result_msg)
+        await tool_feedback.observe(self, content_as_dicts, tool_result_msg, turn_count, event_callback)
         ultra_decision.receipts_saved(self, tool_results)
         self._flush_hook_context()
         self._sync_message_context()
@@ -777,17 +798,15 @@ class TurnLoopMixin(EngineState):
                     "message": message, "attempt": 2, "limit": 2})
                 return finish_run(self, message, "plan_incomplete")
             loop_state["plan_mode_guard_retries"] = loop_state.get("plan_mode_guard_retries", 0) + 1
+            from xuloom.core.messages import plan_actions
             pfp = self.plan_manager.plan_file_path
             guard_msg = (
                 "<system-reminder>\n"
                 "You are in PLAN MODE. You must NOT answer the user's question directly.\n\n"
-                "Your turn MUST end with one of these tool calls:\n"
-                "  1. exit_plan_mode — when your plan is ready for approval\n"
-                "  2. ask_user_question_tool — to clarify requirements\n\n"
+                f"{plan_actions(self)}\n\n"
                 "Do NOT output a plain-text answer. Instead:\n"
                 f"  - Inspect relevant materials with read-only tools\n"
                 f"  - Write your plan to the plan file at {pfp}\n"
-                "  - Then call exit_plan_mode\n"
                 "</system-reminder>"
             )
             self.messages.append(create_user_message(
@@ -853,6 +872,8 @@ class TurnLoopMixin(EngineState):
             self._queue_hook_context("Stop", stop_callbacks)
             if stop_callbacks.decision in {"block", "retry"}:
                 stop_hook_decision = StopHookDecision(stop_callbacks.decision, stop_callbacks.reason)
+        from xuloom.context.delivery import review_delivery
+        stop_hook_decision = await review_delivery(self, stop_hook_decision, loop_state, turn_count, event_callback)
         if stop_hook_decision.behavior in {"block", "retry"}:
             if loop_state["stop_hook_retries"] >= 2:
                 message = "结束检查仍未通过，已停止自动重试。已有结果保留，请检查 Hook 反馈后继续。"

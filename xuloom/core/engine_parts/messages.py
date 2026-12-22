@@ -47,7 +47,7 @@ class MessageNormalizationMixin(EngineState):
             },
         }
 
-    def _clean_roles_for_openai_api(self, messages, system_prompt: str):
+    def _clean_roles_for_openai_api(self, messages, system_prompt: str, *, prepared=False):
         def parts(blocks):
             result = []
             for block in blocks:
@@ -58,14 +58,14 @@ class MessageNormalizationMixin(EngineState):
                     if source.get("type") == "base64":
                         result.append({"type": "image_url", "image_url": {"url": "data:" + source["media_type"] + ";base64," + source["data"]}})
                 elif block.get("type") == "document":
-                    result.append({"type": "text", "text": "[PDF document: use file_read_tool with its attached local path to extract text.]"})
+                    result.append({"type": "text", "text": "[PDF document: use the declared file reader with its attached local path to extract text.]"})
             return result
 
         def user_message(blocks):
             values = parts(blocks)
             return {"role": "user", "content": values if any(item["type"] == "image_url" for item in values) else "".join(item.get("text", "") for item in values)}
 
-        normalized_messages = self._clean_roles_for_api(messages)
+        normalized_messages = messages if prepared else self._clean_roles_for_api(messages)
         rendered: List[Dict[str, Any]] = []
         if system_prompt:
             rendered.append({"role": "system", "content": system_prompt})
@@ -133,20 +133,33 @@ class MessageNormalizationMixin(EngineState):
 
     def _get_anthropic_tools_schema(self):
         """Converts registered Pydantic tool classes into provider-native schemas."""
-        from xuloom.core.tool_catalog import visible, compact_definition
-        effective_tools = visible(self)
+        from xuloom.core import command_contract, tool_names
+        from xuloom.core.tool_catalog import visible, model_definition
+        from xuloom.core.continuation import schema
+        view = tool_names.Vocabulary(self, visible(self))
         schemas = []
-        for tool in effective_tools.values():
-            from xuloom.core.continuation import schema
-            definition = compact_definition(tool.get_tool_definition(), edition=self.config.edition)
-            if not self.tool_context.get("review_scope"):
-                definition = schema(definition)
-            if tool.name == 'web_search_tool' and self.tool_context['native_search_options']()['profile']['backend'] == 'deepseek':
+        for key, tool in view.tools.items():
+            definition = model_definition(self, key, tool)
+            if key == 'web_search_tool' and self.tool_context['native_search_options']()['profile']['backend'] == 'deepseek':
                 definition['input_schema']['properties']['query']['maxLength'] = 128
-            if self.model_provider == "openai":
-                schemas.append(self._openai_tool_definition(definition))
+            if key == "command_tool" and key in self.builtin_tool_names and view.names[key] == view.preferred[key]:
+                definitions = command_contract.definitions(self, definition)
             else:
-                schemas.append(definition)
+                definition["name"] = view.names[key]
+                definitions = [definition]
+            for item in definitions:
+                label = item["name"]
+                if view.lookup.get(label) != key:
+                    continue
+                if key in self.activated_tools and not self.tool_context.get("review_scope"):
+                    item = schema(item)
+                if key in self.builtin_tool_names:
+                    item["description"] = view.prose(item["description"])
+                body = item["input_schema"]
+                fields = body.get("required") or [field for field in body.get("properties", {}) if field != "__xuloom_continuation"][:2]
+                view.signatures.append((label, f"{label}({', '.join(fields)})"))
+                schemas.append(self._openai_tool_definition(item) if self.model_provider == "openai" else item)
+        self.tool_context["_wire_tools"] = view
         return schemas
 
     def _block_to_dict(self, block):
@@ -229,11 +242,18 @@ class MessageNormalizationMixin(EngineState):
                     tool_name = block.get("name")
                     tool_use_id = block.get("id")
                     if tool_name and tool_use_id:
+                        from xuloom.core.tool_names import current
+                        arguments = block.get("input") or {}
+                        if block.get("_contract_error") and block.get("requested_name"):
+                            # Rejected input still has its original, untransformed shape.
+                            tool_name = block["requested_name"]
+                        elif hasattr(self, "tool_context"):
+                            tool_name, arguments = current(self).translate(tool_name, arguments, outbound=True)
                         normalized.append({
                             "type": "tool_use",
                             "id": tool_use_id,
                             "name": tool_name,
-                            "input": copy.deepcopy(block.get("input", {}) or {}),
+                            "input": arguments,
                         })
                     continue
 
@@ -325,19 +345,16 @@ class MessageNormalizationMixin(EngineState):
 
     def _clean_roles_for_api(self, messages):
         """Normalize message content and collapse adjacent roles for Anthropic API calls."""
+        from xuloom.core.messages import for_model
         normalized_messages = []
-        for msg in messages:
-            if not isinstance(msg, dict):
-                continue
+        for msg in for_model(self, messages):
 
             role = msg.get("role")
             if role not in {"user", "assistant"}:
                 continue
 
-            normalized_content = self._normalize_message_content_for_api(
-                role,
-                msg.get("content", ""),
-            )
+            content = msg.get("content", "")
+            normalized_content = self._normalize_message_content_for_api(role, content)
             if not normalized_content:
                 if msg.get("_stop_reason") == "empty_response" and transport_reasoning(self, msg.get("_openai_reasoning")):
                     # Wire-only host marker preserves plain provider state; the saved response stays empty.

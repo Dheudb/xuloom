@@ -1,3 +1,4 @@
+const { requestTool, actionReceipt } = require("./discovery-fixture.cjs");
 const { historyRoot } = require("../electron/history-storage.cjs");
 const { _electron: electron } = require("playwright");
 const fs = require("node:fs"), path = require("node:path"), os = require("node:os"), http = require("node:http"), assert = require("node:assert/strict");
@@ -40,14 +41,15 @@ const server = http.createServer((req, res) => {
     const task = [...body.messages].reverse().find((message) => message.role === "user" && /^MOVE_/.test(textOf(message)));
     const taskText = task ? textOf(task) : "";
     const after = task ? body.messages.slice(body.messages.indexOf(task) + 1) : [];
-    const results = after.filter((message) => message.role === "tool");
+    const results = after.filter(actionReceipt);
+    if (taskText.startsWith("MOVE_SHELL") && requestTool(body, res, "bash_tool")) return;
     const child = textOf(body.messages[0]).includes("SECOND_WORKER_DEFINITION");
     let tool;
     if (!results.length && taskText.startsWith("MOVE_WRITE")) tool = { name: "file_write_tool", arguments: { file_path: "move-proof.txt", content: "TARGET_DIRECTORY_WRITE" } };
     if (!results.length && taskText.startsWith("MOVE_SHELL")) tool = { name: "bash_tool", arguments: { command: "echo TARGET_DIRECTORY_SHELL > shell-proof.txt" } };
     if (!results.length && taskText.startsWith("MOVE_CHILD")) tool = child
       ? { name: "file_read_tool", arguments: { file_path: "marker.txt" } }
-      : { name: "agent_tool", arguments: { subagent_type: "location-worker", description: "检查目标项目", prompt: "MOVE_CHILD_READ_MARKER" } };
+      : { name: "Agent", arguments: { subagent_type: "location-worker", description: "检查目标项目", prompt: "MOVE_CHILD_READ_MARKER" } };
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     const chunk = (delta, finish_reason = null) => res.write("data: " + JSON.stringify({ id: "fixture", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] }) + "\n\n");
     if (taskText.startsWith("MOVE_SLOW")) { chunk({ role: "assistant", content: "正在运行迁移保护测试" }); return; }

@@ -67,7 +67,7 @@ FIELD_BRIEFS = {
     "skill_tool": {
         "action": "list, search, read, resource.", "skill_name": "Exact enabled Skill name.",
         "query": "Search names/descriptions.", "resource_path": "For resource: path relative to the Skill directory.",
-        "max_chars": "Inline threshold; larger text is archived for file_read_tool.",
+        "max_chars": "Inline threshold; larger text is archived for later reading.",
     },
 }
 
@@ -94,8 +94,26 @@ def visible(engine):
     if getattr(engine, 'plan_manager', None) and engine.plan_manager.get_mode() == 'plan':
         selected = selected | {'plan_tool', 'exit_plan_mode'}
     from xuloom.agents.ultra_execution import available
-    hidden = {'ultra_answer'} | (set() if available(engine) else {'ultra_prepare'})
+    hidden = set() if available(engine) else {'ultra_answer', 'ultra_prepare'}
     return {name: tool for name, tool in effective.items() if name not in hidden and (name in selected or name not in builtin)}
+
+
+# Only these built-ins have a static input model and no environment/role lookup.
+# Never cache a plugin, MCP server, command interpreter, worker role or visibility.
+_STATIC = frozenset({"file_read_tool", "file_write_tool", "file_edit_tool", "grep_tool",
+                     "glob_tool", "tool_search_tool", "ask_user_question_tool", "web_search_tool",
+                     "web_fetch_tool", "skill_tool"})
+
+
+def model_definition(engine, key, tool):
+    if key not in _STATIC or key not in engine.builtin_tool_names:
+        return compact_definition(tool.get_tool_definition(), edition=engine.config.edition)
+    cache = engine.tool_context.setdefault("_static_definitions", {})
+    identity = (type(tool), tool.input_schema, engine.config.edition)
+    if key not in cache or cache[key][0] != identity:
+        cache[key] = identity, compact_definition(tool.get_tool_definition(), edition=engine.config.edition)
+    # Adapters are allowed to adjust their copy of a request.
+    return copy.deepcopy(cache[key][1])
 
 
 def compact_definition(definition, *, edition=None):

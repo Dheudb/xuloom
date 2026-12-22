@@ -63,7 +63,7 @@ const add = () => page.getByRole("button", {name:"添加工具与模式",exact:t
   fs.mkdirSync(path.join(root,"test-results"),{recursive:true});fs.writeFileSync(path.join(root,"test-results/composer-goal-strip.png"),Buffer.from(goalPng,"base64"));
   assert.equal(await chip.count(),0);
   assert.equal(await page.getByRole("button",{name:"退出计划模式",exact:true}).count(),0);
-  assert(requests.some(r=>r.tools?.some(t=>t.function?.name==="file_write_tool")),"Goal starts in execution mode, not previous Plan mode");
+  assert(requests.some(r=>r.tools?.some(t=>t.function?.name==="Write")),"Goal starts in execution mode, not previous Plan mode");
   await page.getByRole("button",{name:"管理当前目标",exact:true}).click();
   const dialog=page.getByRole("dialog",{name:"调整目标",exact:true});
   assert.equal(await dialog.locator('..').evaluate(el=>getComputedStyle(el).position),'fixed');

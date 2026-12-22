@@ -15,6 +15,7 @@ run.
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
 import logging
 import os
@@ -109,6 +110,12 @@ class Tracer:
         span = Span(name=name, kind=kind, trace_id=parent.trace_id if parent else uuid.uuid4().hex,
                     span_id=uuid.uuid4().hex[:16], parent_id=parent.span_id if parent else None,
                     start_time=time.time())
+        # Provider-generated IDs are untrusted text. Preserve trace-local
+        # correlation without sending the raw ID to any exporter.
+        identity = attributes.get("gen_ai.tool.call.id")
+        if isinstance(identity, str):
+            attributes["gen_ai.tool.call.id"] = hashlib.sha256(
+                (span.trace_id + identity).encode("utf-8", errors="surrogatepass")).hexdigest()[:24]
         span.set(**attributes)
         for exporter in list(self.exporters):
             if callable(getattr(exporter, "on_start", None)):
@@ -121,8 +128,13 @@ class Tracer:
         span.set(**attributes)
         if error is not None:
             span.status = "error"
-            span.error = f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
+            # SDK errors often embed response bodies, paths and request headers.
+            # Local recovery retains diagnostics separately.
+            span.error = type(error).__name__
         span.end_time = time.time()
+        if span.kind == "model" and span.name == "xuloom.model":
+            from xuloom.observability.metrics import observe_model
+            observe_model(span)
         for exporter in list(self.exporters):
             self._call(exporter, "export", span)
 
@@ -159,7 +171,7 @@ class Tracer:
             key = (id(exporter), method)
             if key not in self._failed:
                 self._failed.add(key)
-                _logger.warning("Trace exporter %s.%s failed: %s", type(exporter).__name__, method, error)
+                _logger.warning("Trace exporter %s.%s failed: %s", type(exporter).__name__, method, type(error).__name__)
 
 
 class JsonlTraceExporter(TraceExporter):

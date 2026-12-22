@@ -172,6 +172,9 @@ class StatusMixin(EngineState):
                 else "Persist error: none"
             ),
         ]
+        metrics = getattr(self, "_last_run_metrics", {})
+        if metrics and getattr(self, "_last_run_metrics_session", None) == self.session_id:
+            lines.append("Last run metrics: " + " ".join(f"{key}={value}" for key, value in metrics.items()))
         if last_transition:
             lines.append(
                 f"Last loop transition: {last_transition.get('reason')} (turn {last_transition.get('turn')})"

@@ -1,0 +1,8 @@
+{
+  "messages": [
+    {"role":"user","content":"Inspect note.txt","_uuid":"prior"},
+    {"role":"assistant","content":[{"type":"tool_use","name":"file_read_tool","id":"old1","input":{"file_path":"note.txt"}}]},
+    {"role":"user","_is_tool_result":true,"content":[{"type":"tool_result","tool_use_id":"old1","content":"legacy evidence","is_error":false}]}
+  ],
+  "metadata":{"activated_tools":[]}
+}

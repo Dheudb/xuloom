@@ -1,13 +1,13 @@
 import asyncio
 import json
-import os
 import sys
-from xuloom.utils.shell import shell_guidance
+from xuloom.utils.shell import shell_executable, shell_guidance
 from typing import List, Literal, Optional
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from xuloom.tools.base import BaseAgenticTool
-from xuloom.utils.command_sessions import CommandStartError, CommandInputDeliveryError
+from xuloom.utils.process_guard import UnscopedTerminationDenied
+from xuloom.utils.command_sessions import CommandStartError, CommandInputDeliveryError, CommandReceiptStorageError
 
 MAX_WAIT_MS = 120000
 
@@ -18,7 +18,7 @@ class CommandInput(BaseModel):
     command: Optional[str] = Field(None, description="Preferred for ordinary shell commands, including pipes, redirects and globs")
     argv: Optional[List[str]] = Field(None, description="Literal executable/argument array; no shell interpolation")
     cwd: Optional[str] = Field(None, description="Defaults to this conversation's working directory")
-    command_id: Optional[str] = Field(None, description="ID returned by command_tool.start; not a subagent ID")
+    command_id: Optional[str] = Field(None, description="ID returned by the command launch, distinct from a subagent ID")
     stdin: Optional[str] = Field(None, max_length=1000000, description="Exact UTF-8 text; no shell quoting required")
     keep_stdin_open: bool = False
     eof: bool = False
@@ -62,10 +62,10 @@ class CommandInput(BaseModel):
     @model_validator(mode="after")
     def operation(self):
         if self.action == "start":
-            if (self.argv is not None or self.command is not None) and bool(self.argv) == bool(self.command):
+            if (self.argv is not None and self.command is not None) or self.argv == [] or self.command == "":
                 raise ValueError("Provide exactly one of argv (a JSON string array) or command (shell text).")
         elif self.action not in {"list", "capabilities"} and not self.command_id:
-            hint = ("write sends stdin to an existing command; use file_write_tool to write files."
+            hint = ("write sends stdin to an existing command. Use a declared file writer for files."
                     if self.action == "write" else "Use action=list to inspect owned commands; no command was selected.")
             raise ValueError(f"action={self.action} requires command_id returned by start. {hint}")
         return self
@@ -90,14 +90,25 @@ class CommandTool(BaseAgenticTool):
     def is_concurrency_safe_call(self, action="start", **kwargs):
         return self.is_read_only_call(action=action)
 
+    def _isolated(self):
+        return bool(getattr(self.context.get("execution_sandbox"), "enabled", False))
+
+    def build_permission_summary(self, **kwargs):
+        summary = super().build_permission_summary(**kwargs)
+        if kwargs.get("action", "start") == "start" and kwargs.get("command"):
+            return f"Shell: {shell_executable(isolated=self._isolated())}\n{summary}"
+        return summary
+
     def prompt(self):
-        return (shell_guidance() + "Use command for shell pipelines, redirects and globs; argv passes literal arguments. "
-                "stdin sends exact UTF-8 and closes by default; keep_stdin_open=true enables later write/eof. "
-                "Omit wait_ms to await foreground exit; 0 yields background, 1..120000 bounds waiting. Open stdin yields for interaction. Omit timeout_ms for no deadline. "
-                "If running, poll the same command_id; never restart a command just to wait. "
-                "Page output with next_offset while has_more=true; running with no more bytes means wait, not EOF. "
-                "Parse control JSON only after completed, exit_code=0 and the full output is read. "
-                "capabilities reports platform support; command IDs belong to their agent; no PTYs.")
+        return (shell_guidance(isolated=self._isolated()) +
+                "Activate this tool for argv, cwd, stdin, keep_stdin_open, wait_ms and paged output. "
+                "Use command for shell syntax or argv for literal arguments. "
+                "stdin sends exact UTF-8 and closes by default. keep_stdin_open=true enables later input/eof. "
+                "Wait for foreground exit by default. run_in_background=true returns immediately. "
+                "Alternatively wait_ms bounds this response only (0..120000 ms). timeout is a process deadline in ms. "
+                "If running, reuse id as command_id to poll. Never restart a command just to wait. "
+                "Page output with next_offset in bytes while has_more=true. Check completed and exit_code=0. "
+                "action=capabilities reports support. Command IDs are agent-owned. No PTYs.")
 
     async def execute(self, action="start", argv=None, command=None, cwd=None, command_id=None, stdin=None,
                       keep_stdin_open=False, eof=False, wait_ms=None, timeout_ms=None,
@@ -108,7 +119,7 @@ class CommandTool(BaseAgenticTool):
         if action == "capabilities":
             return json.dumps({"stdin": True, "interactive_pipes": True, "pty": False, "paged_output": True,
                                "max_wait_ms": MAX_WAIT_MS, "foreground_wait": True, "default_timeout_ms": None, "max_timeout_ms": None, "output_limit_bytes_per_stream": manager.OUTPUT_LIMIT,
-                               "platform": sys.platform, "shell": os.environ.get("COMSPEC", "cmd.exe") if os.name == "nt" else "/bin/sh",
+                               "platform": sys.platform, "shell": shell_executable(isolated=self._isolated()),
                                "python_executable": sys.executable})
         if action == "list":
             return json.dumps({"commands": [manager.snapshot(r) for r in manager.records.values() if r["owner"] == owner]}, ensure_ascii=False)
@@ -119,7 +130,7 @@ class CommandTool(BaseAgenticTool):
                 return json.dumps({"status": "error", "executed": False, "error": {
                     "code": "command_not_owned", "message": "Unknown command in this agent session. Use the command_id returned by this agent's start call; restored commands are not replayed."}})
         if action == "start":
-            if bool(argv) == bool(command):
+            if (argv is not None and command is not None) or not (argv or command):
                 return json.dumps({"status": "error", "executed": False, "error": {
                     "code": "invalid_command_input", "message": "Provide exactly one of argv or command. argv runs literal arguments; command runs shell text."}})
             directory = Path(cwd or self.context["session_cwd"]).resolve()
@@ -129,22 +140,33 @@ class CommandTool(BaseAgenticTool):
             try:
                 command_id = await manager.start(argv=argv, command=command, cwd=str(directory), owner=owner,
                     stdin=stdin, keep_stdin_open=keep_stdin_open, timeout_ms=timeout_ms)
-            except CommandInputDeliveryError as error:
+            except (CommandInputDeliveryError, CommandReceiptStorageError) as error:
+                self.context["_command_task_receipt"] = error.identity
                 snapshot = await manager.poll(error.identity, owner, 0)
-                snapshot = manager.feedback(error.identity, owner, snapshot, stream, offset, max_bytes)
+                if isinstance(error, CommandInputDeliveryError):
+                    code = "stdin_delivery_incomplete"
+                    manager.feedback(error.identity, owner, snapshot, stream, 0, max_bytes)
+                else:
+                    code = "receipt_storage_failed"
                 snapshot.update(status="error", process_status=snapshot["status"], executed=True,
-                    error={"code": "stdin_delivery_incomplete", "message": str(error)},
-                    hint="The process started, but stdin delivery was not confirmed. Inspect this command_id and existing results before any retry.")
+                    error={"code": code, "message": str(error)},
+                    hint="The process started. Inspect this command_id and existing results before any retry.")
                 return json.dumps(snapshot, ensure_ascii=False)
-            except CommandStartError as error:
-                hint = ("No process was started. Use command_tool action=cancel with the command_id returned for your own command; do not terminate the engine or its launchers."
-                        if error.code == "protected_process_target" else
-                        "No process was started. argv is a literal executable/argument array; shell builtins and operators require command. "
-                        "Check the working directory, executable path and active Python environment.")
+            except (CommandStartError, UnscopedTerminationDenied) as error:
+                if error.code in {"protected_process_target", "unscoped_process_target"}:
+                    tasks = getattr(self.context.get("_wire_tools"), "tasks", ())
+                    control = "Use TaskStop" if "TaskStop" in tasks else "Use the owned command stop control"
+                    hint = f"No process was started. {control} with the command_id returned for your own command."
+                else:
+                    hint = ("No process was started. argv is a literal executable/argument array; shell builtins and operators require command. "
+                            "Check the working directory, executable path and active Python environment.")
                 return json.dumps({"status": "error", "executed": False,
                     "error": {"code": error.code, "message": str(error)}, "platform": sys.platform,
                     "hint": hint}, ensure_ascii=False)
         elif action == "write":
+            if not manager._get(command_id, owner).get("stdin_open"):
+                return json.dumps({"id": command_id, "status": "error", "executed": False,
+                    "error": {"code": "stdin_closed", "message": "Command stdin is closed. Inspect its output."}})
             await manager.write(command_id, owner, stdin or "", eof=eof)
         elif action == "cancel":
             snapshot = await manager.cancel(command_id, owner)
@@ -152,12 +174,24 @@ class CommandTool(BaseAgenticTool):
         elif action not in {"poll", "read"}:
             raise ValueError("Unknown command action")
         snapshot = await self._wait(manager, command_id, owner, 0 if action == "read" else wait_ms)
+        try:
+            manager.feedback(command_id, owner, snapshot, stream, offset, max_bytes)
+        except (ValueError, OSError) as error:
+            # An invalid page is not evidence that a start/write failed.
+            self.context["_command_task_receipt"] = command_id
+            snapshot.update(status="error", process_status=snapshot["status"], executed=True,
+                error={"code": "output_page_unavailable", "message": str(error)},
+                hint="Inspect output with this command_id and a valid byte cursor. Do not repeat the original action.")
+            return json.dumps(snapshot, ensure_ascii=False)
         completion = self.context.get("workflow_completion")
         if completion and completion.enabled and snapshot.get("status") == "completed" and snapshot.get("exit_code") == 0:
             control = manager.read(command_id, owner, "stdout", 0, 1000000)
             if control.get("eof") and not control.get("has_more"):
                 completion.observe(command_id, control["text"])
-        manager.feedback(command_id, owner, snapshot, stream, offset, max_bytes)
+        if (snapshot.get("status") == "running" or wait_ms == 0 or snapshot.get("stderr_bytes")
+                or (snapshot.get("output") or {}).get("has_more") or stream != "stdout"):
+            # Keep the common foreground success path small. This ID carries no authority.
+            self.context["_command_task_receipt"] = command_id
         return json.dumps(snapshot, ensure_ascii=False)
 
     async def _wait(self, manager, command_id, owner, wait_ms):

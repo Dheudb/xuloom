@@ -5,6 +5,23 @@ from xuloom.core.engine_state import EngineState
 from xuloom.observability.cost import add_cost, cost_totals
 
 
+def openai_usage(engine, usage, *, chat=False):
+    """Chat/Responses totals include cache reads. Keep billable buckets disjoint."""
+    def read(source, name):
+        return source.get(name) if isinstance(source, dict) else getattr(source, name, None)
+
+    source = "prompt_tokens" if chat else "input_tokens"
+    block = engine._make_usage_block(input_tokens=read(usage, source) or 0,
+                                     output_tokens=read(usage, "completion_tokens" if chat else "output_tokens") or 0)
+    cached = read(read(usage, source + "_details"), "cached_tokens")
+    if chat and cached is None:
+        cached = read(usage, "prompt_cache_hit_tokens")
+    if type(cached) is int and 0 <= cached <= block.input_tokens:
+        block.input_tokens -= cached
+        block.cache_read_input_tokens = cached
+    return block
+
+
 class UsageAccountingMixin(EngineState):
     """Token usage, request cost, output budget and the task cost cap."""
 
@@ -30,7 +47,8 @@ class UsageAccountingMixin(EngineState):
             "cache_read_input_tokens": int(getattr(usage, "cache_read_input_tokens", 0) or 0) if usage is not None else 0,
         }
         source = "api_usage"
-        if turn_record["input_tokens"] <= 0 and turn_record["output_tokens"] <= 0:
+        if not any(turn_record[key] > 0 for key in (
+                "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")):
             turn_record["input_tokens"] = self.compactor.estimate_request_tokens(
                 api_messages or [],
                 system=system_prompt,
@@ -111,7 +129,9 @@ class UsageAccountingMixin(EngineState):
         return finish_run(self, reason, 'cost_limit')
 
     def _run_span_totals(self) -> dict:
-        return {"xuloom.task.costs": dict(self.cost_meter.task_amounts),
+        metrics = getattr(self, "_last_run_metrics", {})
+        return {**{f"xuloom.metrics.{name}": value for name, value in metrics.items()},
+                "xuloom.task.costs": dict(self.cost_meter.task_amounts),
                 "xuloom.session.costs": cost_totals(self.session_cost),
                 "xuloom.task.cost_usd": round(self.cost_meter.task_usd, 6),
                 "xuloom.task.unpriced_requests": self.cost_meter.task_unpriced,

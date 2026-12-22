@@ -170,7 +170,7 @@ class Node:
             for row in self.store.walk("execution", statuses=["running"]):
                 if row.get("kind") == "leader":
                     self.store.update("execution", row["id"], lambda value: value.update(status="interrupted", error="Node coordinator records are missing; inspect saved history before retry"))
-        self.loop_task = asyncio.create_task(self.loop())
+        self.loop_task = asyncio.create_task(self.store.run_loop(self.loop))
 
     def check(self, params):
         config = load_config()

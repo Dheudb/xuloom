@@ -100,8 +100,9 @@ class RepairAndPlanTests(AdapterFixture):
             self.assertEqual(len(self.adapter.requests), 1)
             names = {tool["name"] for tool in self.adapter.requests[0].tools}
             self.assertNotIn("exit_plan_mode", names)
-            self.assertNotIn("ask_user_question_tool", names)
-            self.assertNotIn("command_tool", names)
+            self.assertNotIn("AskUserQuestion", names)
+            from xuloom.core.command_contract import shell_name
+            self.assertNotIn(shell_name(engine), names)
             self.assertEqual(engine.get_mode(), "plan")
 
 
