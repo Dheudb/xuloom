@@ -593,7 +593,9 @@ class DesktopBridge:
             human = original_user_message(engine.messages)
             previous = next((trace for trace in reversed(engine.turn_traces)
                 if trace.get("userMessageId") == (human or {}).get("_uuid")), None)
-            if not human or not previous or previous.get("status") not in {"cancelled", "interrupted", "running"}:
+            from xuloom.desktop.turns import resumable_stream
+            if not human or not previous or (previous.get("status") not in {"cancelled", "interrupted", "running"}
+                                             and not resumable_stream(previous)):
                 raise ValueError("当前没有可继续的已停止任务")
             self.stop_requested = False
             self.turn_task = asyncio.create_task(self.turn("", [], engine.get_mode(), resume_trace=copy.deepcopy(previous)))

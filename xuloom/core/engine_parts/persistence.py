@@ -240,7 +240,8 @@ class SessionPersistenceMixin(EngineState):
             from xuloom.agents.tasks import SubagentTasks
             workers = self.tool_context["subagent_tasks"]
             self.tool_context["subagent_tasks"] = SubagentTasks(workers.limit, workers.queue_limit)
-            self._owned_session_manager.release_writer(previous_sid)
+            if self._owned_session_manager is not None:
+                self._owned_session_manager.release_writer(previous_sid)
         return True
 
     def _restore_session(self, sid: str, state: dict) -> bool:

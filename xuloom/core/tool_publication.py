@@ -45,6 +45,23 @@ async def settle(task):
         raise asyncio.CancelledError
 
 
+def results_settled(engine, results):
+    """Whether each current receipt has its own completed durability barrier."""
+    if not results:
+        return False
+    from xuloom.core.receipt_store import candidates
+    from xuloom.core.tool_execution import tool_identity
+    owner, _ = tool_identity(engine, "", {})
+    for receipt in results:
+        if receipt.get("_cached"):
+            return False
+        rows = [row for row in candidates(engine.recent_tool_activity, owner, receipt.get("tool_use_id"))
+                if row.get("user_turn_id") == owner]
+        if len(rows) != 1 or rows[0].get("tool_result") != receipt:
+            return False
+    return True
+
+
 async def checkpoint(engine, detail, receipt=None):
     try:
         if await engine._persist_checkpoint():

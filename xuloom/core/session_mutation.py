@@ -418,7 +418,7 @@ def _metadata(spec):
     """Presentation fields merge under the index lease, independently of the engine writer."""
     root, checkpoint, _ = _paths(spec["project"], spec["session_id"])
     patch = spec.get("patch", {})
-    if not isinstance(patch, dict) or patch.keys() - {"title", "pinned", "archived", "draft", "draftAttachments", "draftEditId", "permissionMode", "sideParent"}:
+    if not isinstance(patch, dict) or patch.keys() - {"title", "pinned", "archived", "draft", "draftAttachments", "draftEditId", "draftBeforeEdit", "draftAttachmentsBeforeEdit", "permissionMode", "sideParent"}:
         raise ValueError("Invalid session metadata fields")
     if "sideParent" in patch and (not isinstance(patch["sideParent"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", patch["sideParent"])):
         raise ValueError("Invalid side chat parent")
@@ -426,15 +426,16 @@ def _metadata(spec):
         raise ValueError("会话名称需为 1–200 个字符")
     if any(field in patch and not isinstance(patch[field], bool) for field in ("pinned", "archived")):
         raise ValueError("Invalid session metadata flag")
-    if "draft" in patch and not isinstance(patch["draft"], str):
+    if any(name in patch and not isinstance(patch[name], str) for name in ("draft", "draftBeforeEdit")):
         raise ValueError("Invalid session draft")
     if "permissionMode" in patch and patch["permissionMode"] not in {"ask", "full"}:
         raise ValueError("请选择请求批准或完全访问")
     if "draftEditId" in patch and (not isinstance(patch["draftEditId"], str) or patch["draftEditId"] and not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", patch["draftEditId"])):
         raise ValueError("编辑目标无效")
-    if "draftAttachments" in patch and (not isinstance(patch["draftAttachments"], list) or len(patch["draftAttachments"]) > 10 or
-            any(not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", identity) for identity in patch["draftAttachments"])):
-        raise ValueError("附件草稿无效")
+    for name in ("draftAttachments", "draftAttachmentsBeforeEdit"):
+        if name in patch and (not isinstance(patch[name], list) or len(patch[name]) > 10 or
+                any(not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", identity) for identity in patch[name])):
+            raise ValueError("附件草稿无效")
     identity = "index_" + root.name
     lock = SessionLock(data_directory() / "session-locks", identity)
     for attempt in range(51):

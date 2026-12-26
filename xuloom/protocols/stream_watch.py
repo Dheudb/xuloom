@@ -16,6 +16,8 @@ class StreamInterrupted(Exception):
         super().__init__(message)
         self.partial_text = ""
         self.tool_results = []
+        self.usage = None
+        self.retry_truncated = False
 
 
 def stream_limits():

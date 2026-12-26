@@ -2,6 +2,7 @@
 const crypto = require("node:crypto");
 const path = require("node:path");
 const { remoteKey: keyOf, remoteId } = require("./chat-links.cjs");
+const { noteDraftWrite, acknowledgedDraft } = require("./draft-state.cjs");
 const { createPluginMethods } = require("./plugin-methods.cjs");
 // Remote methods handled here or forwarded as built-ins; plugins can never shadow them.
 const REMOTE_BUILTINS = ["permissions.set", "config.get", "config.models"];
@@ -18,11 +19,12 @@ function validRow(id, row) {
       (row.binding.port === null || Number.isInteger(row.binding.port) && row.binding.port >= 1 && row.binding.port <= 65535) &&
       (row.binding.platform === "posix" ? path.posix.isAbsolute(row.binding.cwd) : row.binding.platform === "windows" && path.win32.isAbsolute(row.binding.cwd) && !!path.win32.parse(row.binding.cwd).root.replace(/^[\\/]+$/, "")) &&
       id === `ssh:${keyOf(row.binding)}:${row.sessionId}` && typeof row.project === "string" && !!row.project && flags(row) &&
-      ["title", "draft", "draftEditId"].every(key => !(key in row) || typeof row[key] === "string" && row[key].length <= (key === "draft" ? 1000000 : key === "title" ? 200 : 128)) &&
+      ["title", "draft", "draftBeforeEdit", "draftEditId"].every(key => !(key in row) || typeof row[key] === "string" && row[key].length <= (key.startsWith("draft") && key !== "draftEditId" ? 1000000 : key === "title" ? 200 : 128)) &&
       ["created", "updated"].every(key => !(key in row) || Number.isFinite(row[key]) && Math.abs(row[key]) <= 8640000000000000) &&
       (!("sideParent" in row) || typeof row.sideParent === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(row.sideParent)) &&
       (!row.machine || object(row.machine) && ["hostname", "platform", "cwd"].every(key => typeof row.machine[key] === "string" && row.machine[key])) &&
       (!("draftAttachments" in row) || attachmentIds(row.draftAttachments)) &&
+      (!("draftAttachmentsBeforeEdit" in row) || attachmentIds(row.draftAttachmentsBeforeEdit)) &&
       (!("permissionMode" in row) || ["ask", "full"].includes(row.permissionMode));
   } catch { return false; }
 }
@@ -59,20 +61,21 @@ function remoteWorkspaces(context) {
   }
   function update(id, patch) {
     const row = find(id), next = { ...row };
-    if (Object.keys(patch).some(key => !["title", "pinned", "archived", "draft", "draftEditId", "draftAttachments", "permissionMode", "updated"].includes(key))) throw new Error("不支持的远端导航设置");
-    for (const key of ["title", "draft", "draftEditId"]) if (key in patch) {
-      if (typeof patch[key] !== "string" || patch[key].length > (key === "draft" ? 1000000 : key === "title" ? 200 : 128)) throw new Error("无效的远端会话字段");
+    if (Object.keys(patch).some(key => !["title", "pinned", "archived", "draft", "draftBeforeEdit", "draftEditId", "draftAttachments", "draftAttachmentsBeforeEdit", "permissionMode", "updated"].includes(key))) throw new Error("不支持的远端导航设置");
+    for (const key of ["title", "draft", "draftBeforeEdit", "draftEditId"]) if (key in patch) {
+      if (typeof patch[key] !== "string" || patch[key].length > (key.startsWith("draft") && key !== "draftEditId" ? 1000000 : key === "title" ? 200 : 128)) throw new Error("无效的远端会话字段");
       next[key] = patch[key];
     }
     for (const key of ["pinned", "archived"]) if (key in patch) next[key] = !!patch[key];
     if ("permissionMode" in patch) {
       if (!["ask", "full"].includes(patch.permissionMode)) throw new Error("权限模式无效"); next.permissionMode = patch.permissionMode;
     }
-    if ("draftAttachments" in patch) {
-      if (!attachmentIds(patch.draftAttachments)) throw new Error("远端附件必须是会话附件 ID，不能保存本机路径");
-      next.draftAttachments = [...new Set(patch.draftAttachments)];
+    for (const key of ["draftAttachments", "draftAttachmentsBeforeEdit"]) if (key in patch) {
+      if (!attachmentIds(patch[key])) throw new Error("远端附件必须是会话附件 ID，不能保存本机路径");
+      next[key] = [...new Set(patch[key])];
     }
     if ("updated" in patch) next.updated = patch.updated;
+    noteDraftWrite(sessions.get(id), patch);
     return writeRow(next);
   }
   function group(path) { const row = rows().find(row => `ssh:${keyOf(row.binding)}` === path); if (!row) throw new Error("远端工作区不存在"); return row; }
@@ -130,9 +133,10 @@ function remoteWorkspaces(context) {
       updateProject(`ssh:${keyOf(row.binding)}`, { open: true, collapsed: false });
       if (!background) activate(id);
       saveWorkspace();
-      const ids = row.draftAttachments || [];
-      const savedAttachments = !ids.length ? [] : connection.machine.attachments === 1 ? (await pipe.request("attachments.list", { ids })).items : ids.map(id => ({ id, name: "待恢复附件 " + id.slice(0, 8), kind: "file", size: 0, path: "", available: false, state: "interrupted" }));
-      return { ...initial, id, title: titleOf(row), scope: "project", remote: sessions.get(id).remote, savedDraft: row.draft, savedDraftEditId: row.draftEditId, savedAttachments, activeId: id, catalog: broadcast() };
+      const restoreFiles = async (ids = []) => !ids.length ? [] : connection.machine.attachments === 1 ? (await pipe.request("attachments.list", { ids })).items : ids.map(id => ({ id, name: "待恢复附件 " + id.slice(0, 8), kind: "file", size: 0, path: "", available: false, state: "interrupted" }));
+      return { ...initial, id, title: titleOf(row), scope: "project", remote: sessions.get(id).remote, savedDraft: row.draft, savedDraftEditId: row.draftEditId,
+        savedAttachments: await restoreFiles(row.draftAttachments), savedDraftBeforeEdit: row.draftBeforeEdit,
+        savedAttachmentsBeforeEdit: row.draftEditId ? await restoreFiles(row.draftAttachmentsBeforeEdit) : [], activeId: id, catalog: broadcast() };
     } catch (error) { await pipe.close().catch(() => {}); throw error; }
   }
   // Plugin methods of an SSH conversation are whatever that remote host loaded,
@@ -299,11 +303,21 @@ function remoteWorkspaces(context) {
       if (source.busy || source.attachmentImport) throw new Error("远端会话已有运行中的任务或附件传输");
       if (params.attachments?.length && !source.remote.attachments) throw new Error("请先更新远端 Xuloom；未提交带附件的任务");
       source.busy = true;
+      const revision = source.draftRevision;
+      let value;
+      try { value = await source.transport.request(method, payload); }
+      catch (error) { source.busy = !!source.stopping; throw error; }
       try {
-        const value = await source.transport.request(method, payload), row = find(session);
-        if (method === "prompt") update(session, { draft: "", draftEditId: "", draftAttachments: [], updated: Date.now(), ...(!titleOf(row) && String(params.text || "").trim() ? { title: String(params.text).split("\n")[0].slice(0, 80) } : {}) });
-        broadcast(); return { handled: true, value };
-      } catch (error) { source.busy = !!source.stopping; throw error; }
+        if (method === "prompt") {
+          const row = find(session);
+          update(session, {
+            ...acknowledgedDraft(source, revision, row, params), updated: Date.now(),
+            ...(!titleOf(row) && String(params.text || "").trim() ? { title: String(params.text).split("\n")[0].slice(0, 80) } : {}),
+          });
+        }
+        broadcast();
+      } catch (error) { send(session, {type:"settings_error", message:"任务已提交，会话信息保存失败。" + error.message}); }
+      return { handled: true, value };
     }
     if (!context.methods.has(method) && !plugin && !REMOTE_BUILTINS.includes(method)) throw new Error("不支持的远端操作");
     return { handled: true, value: await source.transport.request(method, payload) };

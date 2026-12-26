@@ -1,0 +1,43 @@
+<!doctype html>
+<html>
+  <head>
+    <title>AnyDive Overlay</title>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self';style-src 'self' 'unsafe-inline'"
+    />
+    <link rel="stylesheet" href="label.css" />
+    <link rel="stylesheet" href="windows/pointer.css" />
+    <style>
+      body {
+        margin: 0;
+        overflow: hidden;
+      }
+      div {
+        position: absolute;
+        box-sizing: border-box;
+      }
+      .point::after {
+        content: "";
+        position: absolute;
+        right: -1px;
+        top: -6px;
+        border: 8px solid transparent;
+        border-left: 16px solid #267bff;
+        border-right: 0;
+      }
+      .box {
+        border: 3px solid #2379ff;
+        border-radius: 12px;
+        box-shadow: 0 0 0 2px #fff9;
+        background: #46a9ff18;
+      }
+    </style>
+  </head>
+  <body>
+    <script src="label.js"></script>
+    <script src="windows/pointer.js"></script>
+    <script src="overlay.js"></script>
+  </body>
+</html>

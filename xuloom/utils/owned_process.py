@@ -38,6 +38,9 @@ class WindowsJob:
             ('SetInformationJobObject', [W.HANDLE, C.c_int, C.c_void_p, W.DWORD], W.BOOL),
             ('QueryInformationJobObject', [W.HANDLE, C.c_int, C.c_void_p, W.DWORD, C.c_void_p], W.BOOL),
             ('AssignProcessToJobObject', [W.HANDLE, W.HANDLE], W.BOOL),
+            ('OpenProcess', [W.DWORD, W.BOOL, W.DWORD], W.HANDLE),
+            ('IsProcessInJob', [W.HANDLE, W.HANDLE, C.POINTER(W.BOOL)], W.BOOL),
+            ('QueryProcessCycleTime', [W.HANDLE, C.POINTER(C.c_ulonglong)], W.BOOL),
             ('GetCurrentProcess', [], W.HANDLE),
             ('TerminateJobObject', [W.HANDLE, W.UINT], W.BOOL),
             ('CloseHandle', [W.HANDLE], W.BOOL),
@@ -68,6 +71,36 @@ class WindowsJob:
             raise self.C.WinError(self.C.get_last_error())
         return int.from_bytes(data.raw[40:44], 'little') > 0
 
+    def live_cycles(self, count):
+        # Job CPU updates can be coarse when a worker only gets short time
+        # slices. Count changes in live cycles as progress, never as elapsed
+        # milliseconds. Bound handle work and recheck membership after open.
+        if not 0 < count <= 64:
+            return None
+        size = self.C.sizeof(self.C.c_size_t)
+        data = self.C.create_string_buffer(8 + size * count)
+        if not self.api.QueryInformationJobObject(self.handle, 3, data, len(data), None):
+            return None
+        if int.from_bytes(data.raw[4:8], "little") != count:
+            return None
+        total = 0
+        for offset in range(8, len(data), size):
+            pid = int.from_bytes(data.raw[offset:offset + size], "little")
+            handle = self.api.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return None
+            try:
+                member = self.W.BOOL()
+                cycles = self.C.c_ulonglong()
+                if not self.api.IsProcessInJob(handle, self.handle, self.C.byref(member)) or not member.value:
+                    return None
+                if not self.api.QueryProcessCycleTime(handle, self.C.byref(cycles)):
+                    return None
+                total += cycles.value
+            finally:
+                self.api.CloseHandle(handle)
+        return total
+
     def activity(self):
         # JobObjectBasicAndIoAccountingInformation: basic accounting followed
         # by six 64-bit IO counters. Job writes include pipes, not only files.
@@ -76,8 +109,13 @@ class WindowsJob:
             raise self.C.WinError(self.C.get_last_error())
         raw = data.raw
         cpu = int.from_bytes(raw[:8], "little") + int.from_bytes(raw[8:16], "little")
-        return {"cpu_ms": cpu // 10000, "io_write_bytes": int.from_bytes(raw[80:88], "little"),
-                "live_processes": int.from_bytes(raw[40:44], "little")}
+        count = int.from_bytes(raw[40:44], "little")
+        sample = {"cpu_ms": cpu // 10000, "io_write_bytes": int.from_bytes(raw[80:88], "little"),
+                  "live_processes": count}
+        cycles = self.live_cycles(count)
+        if cycles is not None:
+            sample["live_cpu_cycles"] = cycles
+        return sample
 
     def terminate(self):
         if self.handle and not self.api.TerminateJobObject(self.handle, 1):

@@ -51,6 +51,10 @@ def main():
         return count*(8 if any(key in file.stem for key in ('scaling_ssh','scaling_hierarchy','noninteractive_cli','native_ssh','external_ssh')) else 1)
     for file in sorted(files,key=weight,reverse=True):
         index=min(range(args.jobs),key=weights.__getitem__);groups[index].append(file.stem);weights[index]+=weight(file)
+    # Subsecond CPU and quiet-window assertions require an uncontended
+    # process tree. Run these tests independently before the parallel workers.
+    timing = [name for group in groups for name in group if name == 'test_process_supervision']
+    groups = [[name for name in group if name not in timing] for group in groups]
     output=args.output.resolve();output.parent.mkdir(parents=True,exist_ok=True)
     start=time.monotonic();reports=[]
     with tempfile.TemporaryDirectory(prefix='xuloom-local-checks-') as folder:
@@ -67,6 +71,11 @@ def main():
             value=json.loads(report.read_text(encoding='utf-8')) if report.exists() else {'run':0,'skipped':[],'failures':[],'errors':[{'test':'worker','traceback':'Worker did not write a report'}],'passed':False}
             value.update(exitCode=process.returncode,log=log.name,modules=sorted(modules))
             return value
+        if timing:
+            value=run(len(groups), timing)
+            reports.append(value)
+            print(json.dumps({'part':len(groups),'run':value['run'],'passed':value['passed'],
+                              'seconds':round(time.monotonic()-start,2)}),flush=True)
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures={pool.submit(run,i,g):i for i,g in enumerate(groups)}
             for future in as_completed(futures):

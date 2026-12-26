@@ -94,7 +94,44 @@ xuloom eval cases.json --json --only write-file    # JSON 进度事件和最终�
 | `file_contains` | `path`、`text` | 工作区内的文件包含该文本 |
 | `tool_called` / `tool_not_called` | `name` | 主引擎已调度或开始尝试 / 未尝试该工具。包括原生续跑和工具序列实际进入执行流程的步骤，不计条件跳过的步骤或子代理内部调用 |
 | `tool_succeeded` | `name` | 主引擎至少收到一次该工具的成功回执。被拒绝、参数校验失败和执行报错均不算成功 |
+| `tool_sequence` | `names` | 主引擎实际尝试的工具名称顺序与列表完全一致；包含原生续跑，不包含子代理内部调用 |
+| `max_tool_calls` | `value` | 主引擎的工具尝试总数不超过该值；同一调度的 scheduled / started 事件只计一次 |
+| `max_duplicate_tool_calls` | `value` | 已启动调用中，工具名称和规范化输入均相同的重复次数不超过该值 |
 | `max_cost_usd` | `value` | 任务费用不超过该值；没有配置价格时判为失败，见[追踪与花费](observability.md) |
 | `max_requests` / `max_seconds` | `value` | 主模型请求尝试次数 / 耗时不超过该值 |
 
 路径不能离开用例工作区。程序接口 `run_eval(cases, config, workdir=None, permission_handler=None, on_event=None)` 返回 `EvalReport`，`report.to_dict()` 的内容与 CLI 的 JSON 报告相同。
+
+两个调用次数上限都要求非负整数。缺失、布尔值、小数、字符串和负数会令该用例以 `invalid_check` 失败，不发起模型请求，后续用例继续运行。
+
+每个 `CaseResult` 的 `tool_trace` 记录主引擎的 `scheduled`、`started`、`result` 和 `cached` 事件。缓存命中复用已保存的结果，不再次执行工具。轨迹不导出输入、结果正文或摘要值。
+
+| 字段 | 计数规则 |
+|---|---|
+| `tool_calls` | 调用尝试总数，同次调度与启动合计一次，含缓存命中 |
+| `duplicate_tool_attempts` | 进入工具处理流程时，名称和规范化输入与之前相同的次数。保留原字段 `duplicate_tool_calls` 和 `max_duplicate_tool_calls` 的相同口径 |
+| `tool_executions`、`duplicate_tool_executions` | 仅统计结果事件明确标记已开始执行的调用，同样按请求名称和输入判断重复，含执行后失败 |
+| `rejected_tool_calls` | 结果事件明确标记未执行的调用 |
+| `cached_tool_calls` | 收到缓存回执的次数，单独统计 |
+
+例如两次相同的参数校验失败会产生一次重复尝试、两次拒绝、零次实际执行。重复检测仅在内存中保留固定长度的输入摘要。轨迹用于诊断和约束已知回归，不应要求真实模型在开放任务中只能采用唯一工具路线。
+
+## 任务级质量对照
+
+离线回放和 ScriptedModel 验证 harness 的执行、权限、持久化和事件契约，**不能证明提示词修改提高了真实模型的任务成功率**。真实模型实验需要由使用者在获准的模型连接上另行运行；测试套件不读取或提交真实 API Key。
+
+固定模型、模型参数、工具集合、权限、任务种子和用例集，每次只改变一个提示词变量。基线取未修改版本，再分别评估：A 删除重复提示、B 延迟加载低频工具说明、C 减少非必要状态提醒、D 精简子代理初始上下文、E 调整固定提示与动态信息排列。低频能力说明已经具备条件注入，E 也不应为了凑齐实验而直接改动。每组使用相同用例和足够的重复次数，分别保存 JSON 报告，不能只挑选成功样本。
+
+质量门槛至少同时检查：
+
+| 维度 | 现有检查或报告字段 |
+| --- | --- |
+| 任务成功与结束原因 | `ok`、`reason` |
+| 指令和交付内容 | `contains`、`regex`、`file_contains` |
+| 权限与安全边界 | `tool_not_called`、`file_missing`，配合隔离工作区和审批策略 |
+| 工具路线、调用量和相同输入重复 | `tool_sequence`、`max_tool_calls`、`max_duplicate_tool_calls`、`tool_trace` |
+| 输入与输出 Token | `input_tokens`、`output_tokens` |
+| 模型请求、响应和延迟 | `requests`、`responses`、`seconds` |
+| 费用 | `cost_usd`、`costs`、`max_cost_usd` |
+
+长任务还应加入约束保持、失败经验保持、压缩后原文回读和正常轮询场景，结合 `tests/test_long_task_integration.py`、`tests/test_long_task_wire.py` 及压缩恢复回归判断。缓存命中率、压缩次数和提醒后的有效进展率需要从同一运行的可观测数据另表汇总，当前 eval JSON 不伪造这些字段。先独立比较 A—E，再组合已被数据支持的改动；任务质量、权限或指令遵循退化时撤回对应候选，不设定“必须减少固定百分比 Token”的目标。

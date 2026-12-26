@@ -157,7 +157,7 @@ class PlanManager:
             "content": self.get_plan(),
         }
 
-    def render_prompt_summary(self) -> str:
+    def render_prompt_summary(self, *, actions: str | None = None) -> str:
         lines = [
             "--- SESSION MODE ---",
             f"Current mode: {self.mode}",
@@ -170,25 +170,23 @@ class PlanManager:
                 "## PLAN MODE IS ACTIVE — MANDATORY CONSTRAINTS",
                 "",
                 "The user indicated that they do NOT want you to execute yet. "
-                "You MUST NOT make any edits (with the sole exception of the plan file listed below), "
-                "run any non-readonly tools (no bash, no file writes outside the plan file, no commits), "
-                "or otherwise mutate the system. This supersedes any other instructions.",
+                "Do not edit anything except the plan file, run non-readonly tools, change configuration, "
+                "commit changes, or otherwise mutate the system. This supersedes any other instructions.",
                 "",
                 f"Plan file (the ONLY file you may write/edit): {pfp}",
                 "",
                 "### Plan Workflow",
-                "Phase 1 – Initial Understanding: Read code and ask clarifying questions. "
-                "Use read-only tools (file_read_tool, grep_tool, glob_tool, agent_tool with Explore type).",
-                "Phase 2 – Design: Synthesize findings into an implementation approach.",
-                "Phase 3 – Review: Verify alignment with the user's request; use ask_user_question_tool for remaining questions.",
-                f"Phase 4 – Final Plan: Write the plan to {pfp} using file_write_tool (new) or file_edit_tool (update). "
-                "Include a Context section, recommended approach, file paths, reuse opportunities, and a verification section.",
-                "Phase 5 – Call exit_plan_mode: When your plan is ready, call exit_plan_mode. "
-                "Your turn MUST end with either ask_user_question_tool (for clarifications) or exit_plan_mode (for plan approval). "
-                "Do NOT end your turn with plain text — always use one of these two tools.",
+                "Phase 1 – Understand: Inspect relevant supplied materials and sources; do not assume a repository "
+                "or workspace search is needed. Delegate only useful independent investigations, never a minimum agent count.",
+                "Phase 2 – Design: Develop an approach grounded in the user's goal, actual constraints and evidence.",
+                "Phase 3 – Clarify: Identify missing requirements or choices that affect the approach.",
+                f"Phase 4 – Final Plan: Use available tools to prepare the plan at {pfp}. "
+                "Include the goal, constraints, relevant evidence, proposed steps and checks appropriate to the domain. "
+                "Distinguish confirmed facts, assumptions and unresolved dependencies; keep the plan proportionate.",
+                "Phase 5 – Finish: " + (actions if actions is not None else
+                    "Call exit_plan_mode to request plan approval. Never ask for approval in plain text."),
                 "",
-                "IMPORTANT: Do NOT answer the user's question directly. Do NOT write code files. "
-                "Your sole job right now is to PLAN.",
+                "Do NOT implement the plan or answer the original task directly while planning.",
             ])
 
         plan_content = self.get_plan()

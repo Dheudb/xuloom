@@ -85,7 +85,10 @@ class ContinuationStorageTests(AdapterFixture):
                     save = engine.session_manager.save_session_state
                     def persist(sid, messages, **kwargs):
                         last = messages[-1]
-                        if last.get('_origin') == origin or (origin == 'tool_result' and last.get('_is_tool_result')):
+                        receipt_pending = origin == 'tool_result' and any(
+                            row.get('tool_result', {}).get('tool_use_id') == 'write'
+                            for row in engine.recent_tool_activity)
+                        if last.get('_origin') == origin or receipt_pending:
                             return False
                         return save(sid, messages, **kwargs)
                     with patch.object(engine.session_manager, 'save_session_state', persist), patch.object(

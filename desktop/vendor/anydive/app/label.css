@@ -1,0 +1,43 @@
+.label {
+  filter: drop-shadow(0 1px 1px #fff);
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.label::before {
+  content: "";
+  position: absolute;
+  left: -9px;
+  bottom: 0;
+  width: 18px;
+  height: 33px;
+  background: #1765e8;
+  clip-path: polygon(0 70%, 40% 70%, 40% 0, 60% 0, 60% 70%, 100% 70%, 50% 100%);
+}
+.label.below::before {
+  bottom: auto;
+  top: 0;
+  transform: rotate(180deg);
+}
+.label span,
+.box span,
+.line span {
+  position: absolute;
+  top: 0;
+  left: 0;
+  font: 600 17px/1.4 system-ui;
+  color: white;
+  border-radius: 14px;
+  padding: 8px 14px;
+  box-shadow: 0 3px 16px #182b5650;
+  background: #1765e8;
+  width: max-content;
+  max-width: 36vw;
+  max-height: calc(100vh - 16px);
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+}
+.box span {
+  transform: translateY(-110%);
+}

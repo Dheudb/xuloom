@@ -264,6 +264,10 @@ async def deliver_tool_result(raw_result, *, tool_name, inputs, artifact_dir, me
                raw_result.get("content") if isinstance(raw_result, dict) else raw_result)
     if isinstance(content, str) and len(content) <= spill_threshold_chars:
         return _render(raw_result, **options)
+    # Resolve engine-owned names on the owner loop, never in the archive worker.
+    # Short plain results never need the reader name and skip catalog construction.
+    if callable(reader):
+        options["reader"] = reader()
 
     # The offline Windows file worker imports this module without Winsock.
     import asyncio

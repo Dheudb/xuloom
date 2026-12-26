@@ -45,13 +45,37 @@ class RequestBoundaryAuditTests(AdapterFixture):
                 self.assertIn(path, text)
                 self.assertNotIn("ask_user_question_tool", text)
                 self.assertNotIn("AskUserQuestion", text)
-                self.assertIn("Write", text)
-                self.assertIn("exit_plan_mode", text)
+                self.assertIn("Entered Plan Mode", text)
+                self.assertNotIn("Plan Workflow", text)
             self.assertEqual(reminder, original)
             self.adapter.script = [model_response(text="partial") for _ in range(3)]
             result = await engine.run("Prepare a plan", sys_print_callback=lambda _: None)
             self.assertEqual(result.reason, "plan_incomplete")
             self.assertNotIn("AskUserQuestion", json.dumps(self.adapter.requests[-1].messages))
+
+    async def test_plan_system_uses_only_available_actions_on_both_editions(self):
+        from xuloom.context.compaction import _request_view
+        for edition in ("full", "core"):
+            async with self.engine(edition=edition, disabled_tools={"ask_user_question_tool"}) as engine:
+                engine.set_mode("plan")
+                self.adapter.script = [model_response(text="partial") for _ in range(3)]
+                first = len(self.adapter.requests)
+                result = await engine.run("Prepare a plan", sys_print_callback=lambda *_: None)
+                with _request_view(engine) as (estimate, _, _, _):
+                    for prompt in (estimate, self.adapter.requests[first].system_prompt):
+                        self.assertNotIn("ask_user_question_tool", prompt)
+                        self.assertNotIn("AskUserQuestion", prompt)
+                        if edition == "core":
+                            self.assertNotIn("exit_plan_mode", prompt)
+                            self.assertIn("Plan approval is unavailable", prompt)
+                        else:
+                            self.assertIn("request plan approval", prompt)
+                if edition == "core":
+                    self.assertEqual(result.reason, "plan_incomplete")
+                    self.assertIn("计划草稿已保留", result.text)
+                    self.assertEqual(len(self.adapter.requests), first + 1)
+                else:
+                    self.assertEqual(len(self.adapter.requests), first + 3)
 
     async def test_todo_hint_requires_a_visible_or_discoverable_action(self):
         async with self.engine(disabled_tools={"todo_write_tool", "tool_search_tool"}) as engine:

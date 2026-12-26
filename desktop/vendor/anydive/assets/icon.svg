@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 92 92" width="1024" height="1024">
+  <title>AnyDive</title>
+  <rect width="92" height="92" rx="22" fill="#3454F5"/>
+  <g fill="#fff">
+    <ellipse cx="43.4" cy="29.9" rx="32.8" ry="5.2" transform="rotate(-30 43.4 29.9)"/>
+    <ellipse cx="52.1" cy="44.9" rx="20.4" ry="7.2" transform="rotate(-30 52.1 44.9)"/>
+    <circle cx="64.9" cy="66.9" r="12.55"/>
+  </g>
+</svg>

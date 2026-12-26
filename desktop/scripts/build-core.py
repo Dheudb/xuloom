@@ -19,8 +19,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP = ROOT / "desktop"
-OMITTED = ("media", "scaling", "computer_use", "maintenance", "skills/builtin")
+OMITTED = ("media", "scaling", "computer_use", "voice_input", "maintenance", "skills/builtin")
 EXCLUDED_PAGES = frozenset({
+    "AnyDiveControl.tsx", "VoiceControl.tsx",
     "ScalingWorkbench.tsx",
     "MediaSettings.tsx",
     "RemoteSettings.tsx",
@@ -55,6 +56,8 @@ def extract_public_archive(archive, destination):
                 raise ValueError("Duplicate archive member")
             names.add(key)
             if item.is_dir() or not relative.parts:
+                continue
+            if relative.parts[:3] == ("resources", "app", "vendor"):
                 continue
             if relative.as_posix() == "RELEASE.json" or relative.parts[:3] == ("resources", "app", "dist"):
                 continue
@@ -129,7 +132,7 @@ def main():
     app.mkdir()
     shutil.copytree(renderer, app / "dist")
     shutil.copytree(DESKTOP / "electron", app / "electron")
-    for name in ("remote-workspace.cjs", "maintenance.cjs", "browser-capture.cjs"):
+    for name in ("remote-workspace.cjs", "maintenance.cjs", "browser-capture.cjs", "anydive.cjs"):
         (app / "electron" / name).unlink(missing_ok=True)
     version = json.loads((DESKTOP / "package.json").read_text(encoding="utf-8"))["version"]
     build = datetime.now().strftime("%Y%m%d-%H%M%S")

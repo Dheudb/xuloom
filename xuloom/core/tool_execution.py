@@ -227,6 +227,33 @@ def compacted_receipts(engine, history):
     return ReceiptList({**row, "compacted": True} if id(row) in linked else row for row in engine.recent_tool_activity)
 
 
+def _restore_edited_intents(engine):
+    """Recognize edits made by legacy desktops only with a matching revision backup."""
+    present = {m.get("_uuid") for m in engine.messages if _human_turn(m)}
+    missing = {r["user_turn_id"] for r in engine.in_progress_tools.values()
+               if r.get("recovery_uncertain") and not r.get("edited_turn")
+               and r.get("user_turn_id") and r["user_turn_id"] not in present}
+    if not missing:
+        return
+    from xuloom.core.storage import history_root
+    directory = history_root(engine.session_cwd) / "tool-results" / engine.session_id / "revisions"
+    for path in directory.glob("*.json"):
+        try:
+            if path.stat().st_size > 32 * 1024 * 1024:
+                continue
+            prior = json.loads(path.read_text(encoding="utf-8"))["messages"]
+            owner = next(m.get("_uuid") for m in reversed(prior) if _human_turn(m))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, StopIteration):
+            continue
+        if owner in missing:
+            for row in engine.in_progress_tools.values():
+                if row.get("user_turn_id") == owner:
+                    row["edited_turn"] = True
+            missing.remove(owner)
+            if not missing:
+                break
+
+
 def restore_tool_activity(engine, metadata):
     from xuloom.core.messages import create_user_message
     activity = metadata.get("tool_activity", {})
@@ -247,6 +274,7 @@ def restore_tool_activity(engine, metadata):
                    "tool_result": {**fields, "tool_use_id": identity, "type": "tool_result",
                                    "is_error": True, "_not_executed": True, "content": detail}}
         rows.append(row)
+    _restore_edited_intents(engine)
     engine.recent_tool_activity = ReceiptList(rows)
     missing = reconcile_tool_results(engine)
     if missing and metadata.get("last_compaction") and not activity.get("compaction_tracked"):
@@ -445,7 +473,8 @@ async def _deliver(engine, raw, name, arguments, recorder, read_only):
             media_name=os.path.basename(str(arguments.get("file_path") or arguments.get("path") or "")),
             spill_threshold_chars=(arguments.get("max_chars", 100000) if name == "skill_tool"
                                    else policy_for(engine).spill_threshold_chars),
-            spill_recorder=recorder, reader=current(engine).names.get("file_read_tool", "an authorized file reader"))
+            spill_recorder=recorder,
+            reader=lambda: current(engine).names.get("file_read_tool", "an authorized file reader"))
         if read_only:
             return await delivery, False
         task = asyncio.create_task(delivery)
@@ -573,7 +602,10 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
             if (row.get("input_digest") == digest and row.get("declaration_digest") == declaration_digest
                     and row.get("receipt_scope") == receipt_scope and tool_name in self._get_effective_tools()
                     and _request_handlers_current(self, view, tool_name, tool_inputs, declaration)):
-                return {**copy.deepcopy(row["tool_result"]), "_cached": True}
+                saved = row["tool_result"]
+                self._emit_tool_activity("tool_cached", tool_name, tool_id, is_error=bool(saved.get("is_error")),
+                                         execution_started=False, delivery_status=saved.get("delivery_status"))
+                return {**copy.deepcopy(saved), "_cached": True}
             return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True, "_not_executed": True,
                 "execution_status": "not_executed", "execution_started": False, "delivery_status": "delivered",
                 "error_code": "duplicate_call", "content": "Tool call ID already has a durable result for different arguments or scope; it was not executed again."}
@@ -678,7 +710,13 @@ async def _execute_tool(self, tool_block, sys_print_callback, *, turn, event_cal
                         "tool_use_id": tool_id,
                         "agent_id": self.agent_id,
                         "agent_role": self.agent_role,
-                        "recovery_uncertain": bool(uncertain_operations),
+                        # A replaced prompt no longer gates unrelated full-access actions.
+                        # Keep the reservation for a replay, incomplete identity or concurrent failure.
+                        "recovery_uncertain": any(
+                            self.permission_manager.approval_policy.mode != "full" or not row.get("edited_turn")
+                            or not row.get("input_digest") or row["input_digest"] == digest
+                            or row.get("execution_digest") in {digest, _input_digest(tool_name, tool_inputs)}
+                            for row in uncertain_operations.values()),
                         **({"side_chat": True} if self.tool_context.get("side_chat") else {}),
                         "delegated_authority_required": bool(self.tool_context.get("delegation", {}).get("authority_required")),
                     },

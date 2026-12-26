@@ -1,0 +1,134 @@
+{
+  "name": "anydive",
+  "productName": "AnyDive",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Voice and text desktop assistant with previews and reviewed actions",
+  "author": "AnyDive, Opensky and Freefall contributors",
+  "main": "app/main.js",
+  "scripts": {
+    "start": "node scripts/start.js",
+    "test": "node --test",
+    "pack:mac": "node scripts/pack-mac.js",
+    "dmg:mac": "node scripts/pack-mac.js --dmg",
+    "pack": "electron-builder --dir",
+    "pack:win:preview": "electron-builder --win nsis zip --x64 --publish never --config.extraMetadata.version=0.1.0-preview.7 --config.directories.output=dist/windows-preview.7",
+    "dist": "electron-builder --publish never",
+    "smoke": "node scripts/start.js scripts/smoke.js",
+    "smoke:win32": "node scripts/start.js scripts/smoke-win32.js",
+    "smoke:windows": "node scripts/start.js scripts/smoke-windows.js",
+    "check": "prettier --check app scripts test package.json && node --test",
+    "assets": "node scripts/assets.js",
+    "demo": "node scripts/demo.js"
+  },
+  "build": {
+    "appId": "app.anydive.desktop",
+    "npmRebuild": false,
+    "mac": {
+      "target": [
+        "zip",
+        "dmg"
+      ],
+      "hardenedRuntime": true,
+      "entitlements": "packaging/entitlements.mac.plist",
+      "entitlementsInherit": "packaging/entitlements.mac.plist",
+      "signIgnore": [
+        "\\.(pak|bin|dat|car|asar|icns)$"
+      ],
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "AnyDive listens while voice control is active.",
+        "NSSpeechRecognitionUsageDescription": "AnyDive uses Apple Speech for live captions and spoken commands while voice control is active."
+      },
+      "files": [
+        "app/**",
+        "assets/**",
+        "!node_modules/@tesseract.js-data/eng/4.0.0/**",
+        "!node_modules/@koromix/koffi-win32-*/**",
+        "!node_modules/@koromix/koffi-linux-*/**"
+      ]
+    },
+    "win": {
+      "requestedExecutionLevel": "asInvoker",
+      "target": [
+        "zip",
+        "nsis"
+      ],
+      "files": [
+        "app/**",
+        "!app/windows/launch.js",
+        "!app/voice-prefix.js",
+        "!app/controls/windows.js",
+        "assets/**",
+        "!node_modules/@tesseract.js-data/eng/4.0.0/**",
+        "!node_modules/@koromix/koffi-darwin-*/**",
+        "!node_modules/@koromix/koffi-linux-*/**"
+      ]
+    },
+    "icon": "assets/icon.png",
+    "beforePack": "./scripts/prepare-windows.js",
+    "afterPack": "./scripts/verify-package.js",
+    "linux": {
+      "target": [
+        "AppImage",
+        "tar.gz"
+      ],
+      "category": "Utility",
+      "executableName": "anydive",
+      "files": [
+        "app/**",
+        "assets/**",
+        "!node_modules/@tesseract.js-data/eng/4.0.0/**",
+        "!node_modules/koffi/**",
+        "!node_modules/@koromix/**"
+      ],
+      "extraResources": [
+        "packaging/omarchy/anydive.lua",
+        "assets/icon.png"
+      ]
+    },
+    "artifactName": "AnyDive-${version}-${os}-${arch}.${ext}",
+    "extraResources": [
+      "LICENSE",
+      "NOTICE.md",
+      "NOTICE_zh.md",
+      "docs",
+      "SECURITY.md",
+      "SECURITY_zh.md",
+      "README.md",
+      "README_zh.md"
+    ],
+    "compression": "normal",
+    "toolsets": {
+      "nsis": "1.2.1"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "packElevateHelper": false,
+      "artifactName": "AnyDive-${version}-win-${arch}-Setup.exe"
+    }
+  },
+  "devDependencies": {
+    "@electron/asar": "4.3.4",
+    "@resvg/resvg-js": "^2.6.2",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "prettier": "^3.10.3"
+  },
+  "dependencies": {
+    "@tesseract.js-data/eng": "1.0.0",
+    "koffi": "^3.5.0",
+    "onnxruntime-web": "1.22.0",
+    "tesseract-wasm": "0.11.0",
+    "ws": "^8.23.2"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "overrides": {
+    "@electron/asar": "$@electron/asar",
+    "tar": "8.1.8",
+    "minimatch@>=7": "11.0.13"
+  }
+}

@@ -1,0 +1,757 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; media-src 'self' blob:; style-src 'self' 'unsafe-inline'"
+    />
+    <title>AnyDive</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="windows/bar.css" />
+  </head>
+  <body>
+    <main>
+      <form id="command">
+        <img
+          src="../assets/icon.svg"
+          width="26"
+          alt="AnyDive"
+          title="Drag to move AnyDive"
+        />
+        <div id="entry">
+          <input
+            id="prompt"
+            dir="auto"
+            placeholder="Ask AnyDive…"
+            autocomplete="off"
+            aria-label="Command"
+          />
+          <div id="identity" hidden>
+            <span id="dot"></span><span id="activeModel"></span
+            ><span id="state" role="status"></span>
+          </div>
+        </div>
+        <button type="button" id="vision" hidden aria-pressed="false">
+          Vision
+        </button>
+        <button type="button" id="modeBadge" title="Action mode">
+          Preview
+        </button>
+        <button
+          type="button"
+          id="replyAudio"
+          hidden
+          aria-pressed="false"
+          aria-label="Spoken replies"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 9h4l5-4v14l-5-4H3z" />
+            <path
+              class="soundOn"
+              d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"
+            />
+            <path class="soundOff" d="m16 10 5 5m0-5-5 5" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          id="taskStatus"
+          hidden
+          aria-pressed="false"
+          aria-label="Show task status in menu bar"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M2 12h5l3-9 4 18 3-9h5" />
+          </svg>
+        </button>
+        <button type="button" id="gear" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24">
+            <path d="M4 7h7m4 0h5M4 17h3m4 0h9" />
+            <circle cx="13" cy="7" r="2.5" />
+            <circle cx="9" cy="17" r="2.5" />
+          </svg>
+        </button>
+        <button id="stop" type="button" hidden title="Stop" aria-label="Stop">
+          <svg viewBox="0 0 24 24">
+            <rect
+              x="6"
+              y="6"
+              width="12"
+              height="12"
+              rx="2"
+              fill="currentColor"
+            />
+          </svg>
+        </button>
+        <button id="go" title="Start voice" aria-label="Start voice">
+          <svg class="mic" viewBox="0 0 24 24">
+            <rect x="9" y="3" width="6" height="12" rx="3" />
+            <path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg
+          ><svg class="arrow" viewBox="0 0 24 24">
+            <path d="M12 20V4m-7 7 7-7 7 7" /></svg
+          ><span class="waves"><i></i><i></i><i></i><i></i><i></i></span>
+        </button>
+        <button
+          id="expand"
+          type="button"
+          hidden
+          aria-expanded="false"
+          title="Workspace"
+          aria-label="Workspace"
+        >
+          <svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7" /></svg>
+        </button>
+        <div id="activity" hidden>
+          <span id="verb"></span><span id="progress" role="status"></span>
+        </div>
+        <div id="targetRow" hidden>
+          <button type="button" id="scope" aria-expanded="false">
+            <span>Entire desktop</span
+            ><svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7" /></svg>
+          </button>
+          <button type="button" id="endTask" hidden>End task</button>
+        </div>
+        <button type="button" id="runTask" hidden>Run</button>
+      </form>
+      <div id="traceLive" hidden></div>
+      <section id="windowsList" hidden>
+        <input
+          type="search"
+          id="findWindow"
+          autocomplete="off"
+          placeholder="Search"
+          aria-label="Search"
+        />
+        <div id="windowsChoices"></div>
+      </section>
+      <section id="captions" hidden dir="auto" aria-live="polite">
+        <span id="spoken"></span><span id="draft"></span>
+      </section>
+      <section id="clarify" aria-live="polite" hidden>
+        <strong id="clarifyTitle"></strong>
+        <div id="clarifyText" dir="auto"></div>
+        <div id="clarifyOptions"></div>
+        <small id="clarifyHint"></small>
+      </section>
+      <div id="speechError" role="alert" hidden></div>
+      <section id="response" hidden>
+        <div role="status" id="answer" dir="auto"></div>
+        <button id="dismiss" title="Dismiss">×</button>
+      </section>
+      <details id="trace" hidden>
+        <summary>Trace <span id="traceSummary"></span></summary>
+        <div id="traceRows" tabindex="0"></div>
+      </details>
+      <form id="settings" hidden>
+        <header>
+          <img src="../assets/icon.svg" width="36" alt="" />
+          <div>
+            <strong id="title">Welcome to AnyDive</strong
+            ><small id="subtitle">Set up your desktop assistant</small>
+          </div>
+          <button type="button" id="back" aria-label="Close settings">×</button>
+        </header>
+        <nav id="settingsTabs">
+          <button type="button" id="tabConnection">Connection</button
+          ><button type="button" id="tabPermissions">Permissions</button
+          ><button type="button" id="tabOptions">Preferences</button>
+          <button type="button" id="tabHistory" hidden>History</button>
+        </nav>
+        <section id="historyPage" hidden>
+          <div class="row">
+            <strong id="historyTitle"></strong>
+            <button type="button" id="recordToggle"></button>
+            <button type="button" id="clearHistory"></button>
+          </div>
+          <p id="historyNote"></p>
+          <details id="memoryPanel" hidden>
+            <summary>
+              <span id="memoryLabel"></span><span id="memoryCount"></span>
+            </summary>
+            <label for="memoryMinutes"
+              ><span id="minutesLabel"></span>
+              <select id="memoryMinutes">
+                <option value="30">30 min</option>
+                <option value="60">60 min</option>
+              </select>
+            </label>
+            <label
+              ><span id="summaryLabel"></span
+              ><input type="checkbox" id="memorySummary"
+            /></label>
+            <label
+              ><span id="restoreLabel"></span
+              ><input type="checkbox" id="memoryRestore"
+            /></label>
+            <p id="memoryInfo"></p>
+          </details>
+          <div id="cachePanel" hidden>
+            <strong id="cacheTitle"></strong>
+            <p id="cacheInfo"></p>
+            <label id="deleteRecordsRow"
+              ><input type="checkbox" id="deleteRecords" /><span
+                id="deleteLabel"
+              ></span
+            ></label>
+            <div class="row">
+              <button id="cancelClear" type="button"></button
+              ><button id="confirmClear" type="button"></button>
+            </div>
+          </div>
+          <div role="status" id="cacheNotice" hidden></div>
+          <div id="historyRows"></div>
+        </section>
+        <section id="guidePage" hidden aria-labelledby="guideTitle">
+          <button type="button" id="guideBack">‹ Back</button>
+          <h2 id="guideTitle" tabindex="-1">What would you like to use?</h2>
+          <div id="guideChoices">
+            <button type="button" data-route="live">
+              <strong>Live screen sharing</strong>
+              <span>Gemini Live with a Google or OpenRouter key</span>
+            </button>
+            <button type="button" data-route="chat">
+              <strong>Quick commands with my ChatGPT plan</strong>
+              <span>Local Whisper for speech, ChatGPT for visual tasks</span>
+            </button>
+            <button type="button" data-route="local">
+              <strong>Keep speech and screenshots on this computer</strong>
+              <span>Ollama or MonstarX Studio with local Whisper</span>
+            </button>
+            <p>You can review everything before saving.</p>
+          </div>
+          <div id="guideResult" hidden>
+            <label for="guideProvider">Connection</label>
+            <select id="guideProvider"></select>
+            <div id="guideSummary" role="status">
+              <strong id="guideModel"></strong>
+              <p id="guideStatus"></p>
+              <p id="guideInstall" hidden>
+                <code>ollama pull qwen3-vl:2b-instruct</code>
+              </p>
+            </div>
+            <p id="guidePrivacy"></p>
+            <p id="guideSpeed"></p>
+            <div class="row">
+              <button type="button" id="guideDocs">Local setup guide ↗</button>
+              <button type="button" id="guideRefresh">Refresh</button>
+            </div>
+            <button type="button" class="primary" id="useSetup">
+              Review setup
+            </button>
+          </div>
+        </section>
+        <section id="connectionPage">
+          <div class="row providerHeading">
+            <label for="provider">Provider</label>
+            <button type="button" id="chooseSetup">Help me choose</button>
+          </div>
+          <select id="provider">
+            <option value="chatgpt">ChatGPT subscription · Codex</option>
+            <option value="gemini">Gemini Live · Google AI Studio</option>
+            <option value="routerlive">Gemini Live · OpenRouter</option>
+            <option value="deepseek">DeepSeek V4.1 Flash</option>
+            <option value="api">OpenAI API · Realtime</option>
+            <option value="openrouter">OpenRouter API</option>
+            <option value="vercel">Vercel AI Gateway</option>
+            <option value="custom">OpenAI-compatible API</option>
+            <optgroup label="On this computer">
+              <option value="studio">MonstarX Studio</option>
+              <option value="ollama">Ollama</option>
+              <option value="minicpm">MiniCPM Live · Experimental</option>
+            </optgroup>
+          </select>
+          <div id="plan" class="row">
+            <span id="account" role="status"></span
+            ><button id="login" type="button" hidden>Sign in ↗</button>
+          </div>
+          <div id="chatVoice" hidden>
+            <label class="row"
+              >Use local Whisper for voice<input
+                type="checkbox"
+                id="localVoice"
+                aria-describedby="chatVoiceDetail"
+            /></label>
+            <p id="chatVoiceDetail">
+              Run simple commands like “scroll down” on this computer. Other
+              requests send text and a screenshot to ChatGPT. Requires a local
+              Whisper server.
+            </p>
+          </div>
+          <div id="pilotModels" hidden>
+            <section class="modelCard" aria-labelledby="visionTitle">
+              <div class="modelHeading">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M2 12Q12 -4 22 12Q12 28 2 12Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+                <strong id="visionTitle">Vision &amp; actions</strong
+                ><small id="visionInfo"></small>
+              </div>
+              <div class="modelPair">
+                <label
+                  ><span class="hostLabel">Provider</span
+                  ><select id="visionHost">
+                    <option value="direct">DeepSeek</option>
+                    <option value="gateway">OhMyGPT</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="gemini">Google Gemini</option>
+                    <option value="qwen">Qwen</option>
+                    <option value="ollama">Ollama</option>
+                    <option value="compatible">Custom URL</option>
+                  </select></label
+                >
+                <label
+                  ><span class="choiceLabel">Model</span
+                  ><select id="visionChoice"></select
+                ></label>
+              </div>
+              <select class="savedEndpoint" id="visionSaved" hidden></select>
+              <label class="pilotKey" id="visionBaseRow"
+                ><span id="visionBaseLabel">Base URL · Chat Completions</span
+                ><input
+                  id="visionBase"
+                  placeholder="https://example.com/v1"
+                  spellcheck="false"
+                  autocomplete="off"
+              /></label>
+              <label class="pilotKey" id="visionManualRow"
+                ><span>Model ID</span
+                ><input id="visionManual" spellcheck="false" autocomplete="off"
+              /></label>
+              <div id="thinkingControls" hidden>
+                <label for="thinkMode" id="thinkTitle">Thinking</label>
+                <select id="thinkMode" aria-labelledby="thinkTitle"></select>
+                <label for="thinkLevel" id="thinkLevelTitle">Think level</label>
+                <select
+                  id="thinkLevel"
+                  aria-labelledby="thinkLevelTitle"
+                ></select>
+              </div>
+              <p id="thinkNote" hidden></p>
+              <div id="visionCredential"></div>
+              <label class="pilotKey" id="pilotKeyRow"
+                ><span>API key</span
+                ><input type="password" autocomplete="off" id="pilotKey"
+              /></label>
+              <div class="keyOptions" id="visionKeyOptions" hidden>
+                <label
+                  ><input type="checkbox" id="visionRemember" checked /><span
+                    id="visionRememberText"
+                  ></span
+                ></label>
+                <button type="button" id="visionForget" hidden></button>
+              </div>
+              <p class="keyNotice" id="visionNotice" hidden></p>
+              <div class="pilotCheck">
+                <span id="visionURL"></span
+                ><button id="getPilotModels" type="button">Load models</button>
+              </div>
+              <p role="status" id="catalogResult"></p>
+            </section>
+            <section class="modelCard voiceCard" aria-labelledby="voiceTitle">
+              <div class="modelHeading">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="9" y="2" width="6" height="13" rx="3" />
+                  <path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-3 0h6" />
+                </svg>
+                <strong id="voiceTitle">Voice input</strong
+                ><small id="voiceInfo"></small>
+              </div>
+              <div class="modelPair">
+                <label
+                  ><span class="hostLabel">Provider</span
+                  ><select id="voiceHost">
+                    <option value="off">Off</option>
+                    <option value="official">OpenAI</option>
+                    <option value="apple">Apple Speech</option>
+                    <option value="compatible">Custom URL</option>
+                    <option value="gateway">OhMyGPT</option>
+                  </select></label
+                >
+                <label
+                  ><span class="choiceLabel" id="voiceModelLabel">Model</span
+                  ><select id="voiceChoice"></select
+                ></label>
+              </div>
+              <select class="savedEndpoint" id="voiceSaved" hidden></select>
+              <div id="customVoiceFields">
+                <label class="pilotKey"
+                  ><span>Base URL · Realtime</span
+                  ><input
+                    id="voiceBase"
+                    placeholder="wss://example.com/v1"
+                    spellcheck="false"
+                    autocomplete="off"
+                /></label>
+                <label class="pilotKey"
+                  ><span>Model ID</span
+                  ><input
+                    id="voiceManual"
+                    placeholder="gpt-realtime"
+                    autocomplete="off"
+                    spellcheck="false"
+                /></label>
+                <label class="pilotKey"
+                  ><span>API key</span
+                  ><input
+                    type="password"
+                    autocomplete="off"
+                    id="customPilotKey"
+                /></label>
+              </div>
+              <label class="pilotKey" id="officialVoiceField"
+                ><span>OpenAI API key</span
+                ><input
+                  type="password"
+                  id="deepseekSpeechKey"
+                  autocomplete="off"
+                  spellcheck="false"
+              /></label>
+              <label id="gatewayVoiceKeyRow" class="pilotKey"
+                ><span id="gatewayKeyLabel">OhMyGPT API key</span
+                ><input
+                  type="password"
+                  id="gatewaySpeechKey"
+                  autocomplete="off"
+                  spellcheck="false"
+              /></label>
+              <div class="keyOptions" id="voiceKeyOptions" hidden>
+                <label
+                  ><input type="checkbox" id="voiceRemember" checked /><span
+                    id="voiceRememberText"
+                  ></span
+                ></label>
+                <button type="button" id="voiceForget" hidden></button>
+              </div>
+              <p class="keyNotice" id="voiceNotice" hidden></p>
+              <div class="pilotCheck" id="voiceCheckRow">
+                <span id="voiceURL"></span
+                ><button id="checkPilotVoice" type="button">Test voice</button>
+              </div>
+              <p role="status" id="voiceResult"></p>
+            </section>
+            <div id="gatewayVoiceField">
+              <div class="gatewayHeading">
+                <label for="gatewayLine" id="gatewayInfo">OhMyGPT</label>
+                <select id="gatewayLine">
+                  <option value="direct">Direct · api.ohmygpt.com</option>
+                  <option value="cdn">CDN · apic1.ohmycdn.com</option>
+                </select>
+              </div>
+            </div>
+            <details id="pilotExtras">
+              <summary id="pilotExtrasLabel">Language & playback</summary>
+              <label class="row" id="earlyRow"
+                ><span id="earlyLabel"></span>
+                <input type="checkbox" id="earlyVoice"
+              /></label>
+              <label class="row" id="pilotRead"
+                ><span>Read replies aloud on this device</span
+                ><input type="checkbox" id="pilotSpeak"
+              /></label>
+              <label class="row" id="rateRow"
+                ><span id="rateLabel">Reading speed</span>
+                <select id="speechRate">
+                  <option value="0.75">0.75×</option>
+                  <option value="1">1×</option>
+                  <option value="1.25">1.25×</option>
+                  <option value="1.5">1.5×</option>
+                  <option value="1.75">1.75×</option>
+                  <option value="2">2×</option>
+                </select></label
+              >
+            </details>
+          </div>
+          <div id="cloudVoice" hidden>
+            <label class="row"
+              ><span id="cloudLabel">OpenAI realtime voice</span
+              ><input
+                type="checkbox"
+                id="realtimeSpeech"
+                aria-describedby="cloudDetail"
+            /></label>
+            <p id="cloudDetail"></p>
+            <div id="speechModelRow" hidden>
+              <label for="speechModel">Speech input model</label>
+              <select
+                id="speechModel"
+                aria-describedby="speechModelDetail"
+              ></select>
+              <p id="speechModelDetail"></p>
+              <label class="row"
+                ><span>Read replies aloud on this device</span
+                ><input type="checkbox" id="speakReplies"
+              /></label>
+              <p>Speak to interrupt. Headphones help prevent feedback.</p>
+            </div>
+          </div>
+          <div id="localPanel" hidden>
+            <div class="row">
+              <span id="localState" role="status"></span>
+              <button id="rescan" type="button">Refresh</button>
+            </div>
+            <button type="button" id="localGuide">Local setup guide ↗</button>
+          </div>
+          <div id="customBase" hidden>
+            <label for="baseUrl">Base URL</label>
+            <input
+              id="baseUrl"
+              aria-describedby="baseHint"
+              inputmode="url"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="https://gateway.example.com/v1"
+            />
+            <p id="baseHint" role="status"></p>
+          </div>
+          <div id="defaultCredential">
+            <div id="api" hidden>
+              <div class="row">
+                <label for="key" id="keyLabel">OpenAI API key</label>
+                <button type="button" id="getKey" hidden>Get a key ↗</button>
+              </div>
+              <div class="row">
+                <input
+                  id="key"
+                  type="password"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="sk-…"
+                /><button type="button" id="remove">Remove</button>
+              </div>
+            </div>
+          </div>
+          <div class="row modelLabel">
+            <label id="modelLabel" for="modelList">Model</label
+            ><span id="capability"></span>
+          </div>
+          <select id="modelList" aria-label="Model"></select>
+          <input
+            id="model"
+            hidden
+            aria-label="Custom model ID"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <div id="languageHome">
+            <div id="commandLanguage">
+              <div class="languagePicker">
+                <label for="language">Command language</label>
+                <select id="language" aria-describedby="languageHint"></select>
+              </div>
+              <p id="languageHint" aria-live="polite"></p>
+              <p id="languageExamples" hidden></p>
+            </div>
+          </div>
+          <div id="speedOptions" hidden>
+            <label for="speed">Processing speed</label>
+            <select id="speed"></select>
+            <p>
+              Faster tiers use more of your ChatGPT allowance. They also shorten
+              the pause for direct voice input to ChatGPT.
+            </p>
+          </div>
+          <p id="notice"></p>
+          <p id="fallback" hidden></p>
+          <div id="localKeys" hidden>
+            <div class="row">
+              <strong id="localKeysTitle"></strong>
+              <button
+                type="button"
+                id="forgetAllKeys"
+                aria-describedby="localKeysNote"
+              ></button>
+            </div>
+            <p id="localKeysNote" role="status"></p>
+            <div class="row" id="confirmKeyRemoval" hidden>
+              <button type="button" id="keepKeys"></button>
+              <button type="button" id="removeAllKeys"></button>
+            </div>
+          </div>
+        </section>
+        <section id="permissionPage" hidden>
+          <p id="intro">
+            Check access on this device. These tests keep the screen and
+            microphone samples on your computer.
+          </p>
+          <div class="permission">
+            <div>
+              <b id="inputName">Desktop control</b>
+              <p id="inputDetail"></p>
+            </div>
+            <button type="button" id="inputPerm"></button>
+          </div>
+          <div class="permission">
+            <div>
+              <b>Screen capture</b>
+              <p id="screenDetail">Read the active screen to find controls.</p>
+            </div>
+            <button type="button" id="screenPerm"></button>
+          </div>
+          <div class="permission" id="micRow">
+            <div>
+              <b>Microphone</b>
+              <p id="micDetail">Listen for spoken commands.</p>
+            </div>
+            <button type="button" id="micPerm"></button>
+          </div>
+          <div id="macAccess" hidden>
+            <button type="button" id="desktopPerm">
+              Request desktop permissions
+            </button>
+            <button type="button" id="refreshAccess">Recheck</button>
+          </div>
+          <button type="button" id="checkAll">Check all permissions</button>
+          <div id="voiceOptions">
+            <label class="row"
+              >Listen automatically on launch<input
+                type="checkbox"
+                id="autoListen"
+            /></label>
+            <p id="voiceNote"></p>
+          </div>
+        </section>
+        <section id="optionsPage" hidden>
+          <label class="row" for="interfaceLanguage"
+            >Interface language<select id="interfaceLanguage">
+              <option value="en" lang="en">English</option>
+              <option value="zh-Hans" lang="zh-Hans">简体中文</option>
+            </select></label
+          >
+          <label class="row" for="dryRun"
+            >Preview actions<input
+              type="checkbox"
+              checked
+              id="dryRun"
+              aria-describedby="dryHint"
+          /></label>
+          <p id="dryHint">
+            Show the next steps without controlling apps. Models can still
+            receive screen images and audio. Switching modes ends the session.
+          </p>
+          <div class="row">
+            <label>Show AnyDive</label><kbd id="shortcut"></kbd>
+          </div>
+          <label class="row" for="pointerMode">
+            Execution mode
+            <select id="pointerMode" aria-describedby="pointerHint">
+              <option value="autonomous">Autonomous · Default</option>
+              <option value="smart">Smart takeover</option>
+              <option value="sensitive">Sensitive · 5 px</option>
+              <option value="standard">Standard · 10 px</option>
+              <option value="controller">Controller · 16 px</option>
+            </select>
+          </label>
+          <p id="pointerHint">
+            Autonomous and Smart ignore brief pointer bumps. Large or sustained
+            movements, clicks and typing pause the task.
+          </p>
+          <p id="appVersion"></p>
+          <div id="controlOptions">
+            <label class="row" for="shareControls"
+              >Share control names with the model<input
+                type="checkbox"
+                id="shareControls"
+                aria-describedby="controlHint"
+            /></label>
+            <p id="controlHint">
+              AnyDive checks targets locally. This also sends active window
+              labels and positions with screen requests. Labels may include
+              private text you can’t see.
+            </p>
+          </div>
+          <details id="pilotPanel">
+            <summary>
+              <span>OpenAI · Visual control and performance</span
+              ><span hidden>Visual control and performance</span>
+            </summary>
+            <p id="pilotInputNotice">
+              Screen capture runs during tasks. Keyboard and mouse actions run
+              automatically. Deletions require confirmation. Press Esc to pause
+              or open the command bar to add instructions.
+            </p>
+            <label class="row"
+              >Reasoning effort<select id="pilotEffort">
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+              </select></label
+            >
+            <label class="row"
+              >Service tier<select id="pilotTier">
+                <option value="default">Standard</option>
+                <option value="priority">Priority · may cost more</option>
+              </select></label
+            >
+            <label class="row"
+              >Pointer speed<select id="pilotSpeed">
+                <option value="fast">Fast</option>
+                <option value="balanced">Balanced</option>
+                <option value="deliberate">Deliberate</option>
+              </select></label
+            >
+            <label class="row"
+              >Time limit (minutes)<input
+                type="number"
+                id="pilotMinutes"
+                min="1"
+                max="180"
+            /></label>
+            <label class="row"
+              >Task token budget<input
+                type="number"
+                id="pilotTokens"
+                min="1"
+                max="5000000"
+            /></label>
+            <p>
+              Budgets are checked after each turn. Statistics cover the last 200
+              turns in this session.
+            </p>
+            <div id="pilotStats"></div>
+          </details>
+          <label for="preferences">Custom instructions</label>
+          <textarea
+            id="preferences"
+            dir="auto"
+            maxlength="3000"
+            placeholder="How should AnyDive work with you?"
+            rows="3"
+          ></textarea>
+          <label class="row"
+            >Slower mouse movement <input type="checkbox" id="slow"
+          /></label>
+          <p>
+            While working, AnyDive moves to the tray. Use the shortcut to bring
+            it back, or choose Stop from the tray.
+          </p>
+          <details id="localShortcuts">
+            <summary>Local commands & shortcuts</summary>
+            <p>
+              Try “open calculator”, “scroll down”, “press primary+a”, “type
+              Hello”, “label Look here”, “screenshot” or “record 3”. Drag the
+              logo to move the bar. Press Esc twice to stop and hide.
+            </p>
+          </details>
+        </section>
+        <p role="alert" hidden id="setupError"></p>
+        <footer id="settingsActions">
+          <button type="button" id="secondary">Skip for now</button
+          ><button class="primary" id="save">Continue</button>
+        </footer>
+      </form>
+    </main>
+    <script src="i18n.js"></script>
+    <script src="voice-playback.js"></script>
+    <script src="bar.js"></script>
+    <script src="gateway-url.js"></script>
+    <script src="windows/trace-view.js"></script>
+    <script src="windows/bar.js"></script>
+    <script src="pilot/reasoning.js"></script>
+    <script src="history-view.js"></script>
+    <script src="pilot/account-ui.js"></script>
+    <script src="setup.js"></script>
+    <script src="setup-guide.js"></script>
+  </body>
+</html>

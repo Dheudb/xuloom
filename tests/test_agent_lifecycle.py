@@ -32,6 +32,34 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.engines.append(engine)
         return engine
 
+    async def test_child_construction_shares_resources_without_constructing_replacements(self):
+        self.engine.set_collaboration_mode("auto")
+        self.engine.permission_manager.always_allow_tools.add("parent-only-approval")
+        children = []
+
+        async def run(child, user_input, sys_print_callback):
+            children.append(child)
+            for field in self.tool.SHARED_MANAGER_FIELDS:
+                if field == "lsp_manager" and field not in self.engine.tool_context:
+                    continue
+                self.assertIs(getattr(child, field), self.engine.tool_context[field], field)
+            self.assertIsNot(child.messages, self.engine.messages)
+            self.assertIsNot(child.in_progress_tools, self.engine.in_progress_tools)
+            self.assertIsNot(child.todo_manager, self.engine.todo_manager)
+            self.assertIsNot(child.permission_manager, self.engine.permission_manager)
+            self.assertEqual(child.permission_manager.always_allow_tools, set())
+            self.assertIsNone(child._owned_session_manager)
+            return RunResult("done", "completed", True)
+
+        with patch.object(QueryEngine, "run", run), patch(
+                "xuloom.core.engine.BrowserSessionManager", side_effect=AssertionError("duplicate browser manager")), patch(
+                "xuloom.core.engine.SandboxManager", side_effect=AssertionError("duplicate sandbox manager")):
+            result = await self.tool.execute(prompt="independent work", run_in_background=False)
+        self.assertIn("completed", result)
+        self.assertEqual(len(children), 1)
+        await children[0].aclose()
+        self.assertTrue(self.engine.session_manager.owns_writer(self.engine.session_id))
+
     async def test_saved_queue_resumes_only_never_started_ids(self):
         self.engine.tool_context["skill_registry"].update(agent_concurrency=3)
         self.engine.set_collaboration_mode("auto")

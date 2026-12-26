@@ -91,6 +91,14 @@ async function main() {
     await page.getByRole("textbox", { name: "任务输入" }).fill("未发送草稿");
     await setMode("ask"); await setMode("full");
     assert.equal(await page.getByRole("textbox", { name: "任务输入" }).inputValue(), "未发送草稿");
+    await page.getByLabel("编辑上一条提示词", { exact: true }).click();
+    await page.getByRole("textbox", { name: "任务输入" }).fill("still editing");
+    await app.close(); await launch();
+    await page.getByRole("button", {name:"取消编辑提示词"}).waitFor();
+    assert.equal(await page.getByRole("textbox", { name: "任务输入" }).inputValue(), "still editing");
+    await verifyWrite("edited.txt");
+    assert.equal(await page.getByRole("textbox", { name: "任务输入" }).inputValue(), "未发送草稿", "Editing a previous prompt preserves a different draft");
+    assert.equal(await mode().inputValue(), "full");
     await verifyWrite("outside.txt", "WRITE", true);
     await verifyWrite("shell.txt", "SHELL");
     await verifyWrite("child.txt", "CHILD");

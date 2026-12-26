@@ -309,3 +309,38 @@ test("engine exit remains disconnected after another failed request and records 
   assert.equal(session.disconnected, true);
   assert.equal(session.errorAction, "reconnect");
 });
+
+test("editing a sent turn restores the unrelated draft and its own attachments", async () => {
+  const { createSession, applyEvent } = await state;
+  const original = { ...createSession(initial), editingId: "old", draftBeforeEdit: "next step", attachmentsBeforeEdit: [{id:"mine"}] };
+  const restarted = applyEvent(original, { session: "one", type: "turn_restarted", text: "edit", attachments: [{id:"edited"}], history: [] });
+  assert.equal(restarted.draft, "next step");
+  assert.deepEqual(restarted.attachments, [{id:"mine"}]);
+  assert.deepEqual(restarted.messages[0].attachments, [{id:"edited"}]);
+  assert.equal(restarted.draftBeforeEdit, undefined);
+  assert.equal(restarted.attachmentsBeforeEdit, undefined);
+});
+
+test("a rejected submission removes only its placeholder and keeps both drafts and attachments", async () => {
+  const { createSession, beginTurn, rejectedPrompt } = await state;
+  const before = { ...createSession(initial), draft: "  original ", attachments: [{id:"a"}] };
+  const next = { ...beginTurn(before, "original"), draft: "next", attachments: [{id:"b"}] };
+  const result = rejectedPrompt(next, before, "original", Error("refused"));
+  assert.equal(result.draft, "  original \nnext");
+  assert.deepEqual(result.attachments, [{id:"a"},{id:"b"}]);
+  assert.deepEqual(result.messages, []);
+  assert.equal(result.busy, false);
+  const other = {...next,id:"other"};
+  assert.equal(rejectedPrompt(other, before, "original", Error("refused")),other);
+  const accepted = { ...next, streamIndex:null, busy:false };
+  assert.equal(rejectedPrompt(accepted, before, "original", Error("late")),accepted);
+});
+
+test("reopening the composer while editing restores the draft to return to", async () => {
+  const { createSession, draftPatch } = await state;
+  const session = createSession({...initial, savedDraft: "edit", savedDraftEditId:"msg",
+    savedDraftBeforeEdit:"return", savedAttachmentsBeforeEdit:[{id:"attached"}]});
+  assert.equal(session.draftBeforeEdit,"return");
+  assert.deepEqual(draftPatch(session),{draft:"edit",draftEditId:"msg",draftAttachments:[],
+    draftBeforeEdit:"return",draftAttachmentsBeforeEdit:["attached"]});
+});

@@ -17,7 +17,10 @@ test("attachments own immutable copies, survive drafts/moves/forks and clean up 
   const [item] = await store.import(row, [{ path: original }]);
   assert.notEqual(item.path, original); assert.equal(item.name, "中文 文件.pdf");
   fs.writeFileSync(original, "changed original"); assert.equal(fs.readFileSync(item.path, "utf8"), "PDF_CONTENT");
-  catalog.update(row, { draftAttachments: [item.id] });
+  catalog.update(row, { draftAttachments: [item.id], draftEditId:"edit", draftBeforeEdit:"original", draftAttachmentsBeforeEdit:[item.id] });
+  assert.equal(catalog.find(row.id).draftBeforeEdit,"original");
+  assert.deepEqual(catalog.find(row.id).draftAttachmentsBeforeEdit,[item.id]);
+  assert.throws(() => catalog.update(row,{draftAttachmentsBeforeEdit:["../file"]}));
   assert.deepEqual(catalog.find(row.id).draftAttachments, [item.id]);
   atomicJSON(catalog.file(row.project, row.sessionId), { messages: [{ role: "user", content: JSON.stringify({ path: item.path.replaceAll("\\", "/") }), _attachments: [item] }], metadata: {} });
   const moved = moveSession(catalog, row, project);

@@ -127,6 +127,11 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.bridge.dispatch("prompt.resume", {}), {"started": True})
         await self.bridge.turn_task
         self.bridge.turn.assert_awaited_once_with("", [], "plan", resume_trace=trace)
+        trace.update(status="error", modelStreams=[{"status": "error", "finishReason": "length"}])
+        self.assertEqual(await self.bridge.dispatch("prompt.resume", {}), {"started": True})
+        await self.bridge.turn_task
+        trace["modelStreams"][0]["finishReason"] = "content_filter"
+        with self.assertRaises(ValueError): await self.bridge.dispatch("prompt.resume", {})
         trace["status"] = "completed"
         with self.assertRaises(ValueError): await self.bridge.dispatch("prompt.resume", {})
         trace["status"] = "cancelled"

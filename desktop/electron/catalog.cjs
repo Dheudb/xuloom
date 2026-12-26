@@ -81,7 +81,8 @@ class SessionCatalog {
             // interface language; a stored title is always the user's (or derived) and shown as written.
             title: item.title || journal?.title || text.split("\n")[0].slice(0, 80) || "",
             updated: stat.mtimeMs, created: item.created || stat.birthtimeMs || stat.mtimeMs,
-            pinned: !!item.pinned, archived: !!item.archived, draft: item.draft || "", draftEditId: item.draftEditId || "", draftAttachments: item.draftAttachments || [], permissionMode: item.permissionMode === "full" ? "full" : "ask" }];
+            pinned: !!item.pinned, archived: !!item.archived, draft: item.draft || "", draftEditId: item.draftEditId || "", draftAttachments: item.draftAttachments || [],
+            draftBeforeEdit: item.draftBeforeEdit || "", draftAttachmentsBeforeEdit: item.draftAttachmentsBeforeEdit || [], permissionMode: item.permissionMode === "full" ? "full" : "ask" }];
         } catch (error) {
           // Keep an unreadable record visible and deletable instead of hiding it.
           return [{ id: sessionKey(project, sessionId), sessionId, project,

@@ -88,16 +88,34 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             completion = completions[len(self.requests) - 1]
             async def stream():
                 if isinstance(completion, tuple):
-                    name, arguments = completion
+                    name, arguments = completion[:2]
                     delta = NS(content=None, tool_calls=[NS(index=0, id="call-" + str(len(self.requests)),
                         function=NS(name=name, arguments=arguments))])
-                    finish = "tool_calls"
+                    finish = completion[2] if len(completion) > 2 else "tool_calls"
                 else:
                     delta = NS(content=completion, tool_calls=[])
                     finish = "stop"
                 yield NS(choices=[NS(delta=delta, finish_reason=finish)], usage=NS(prompt_tokens=10, completion_tokens=5))
             return stream()
         self.engine.client.chat.completions.create = create
+
+    async def test_truncated_call_recovers_with_small_steps_without_partial_execution(self):
+        self.fixture([("record_tool", '{"value":"partial', "length"),
+                      ("record_tool", '{"value":"ok"}'), "done"])
+        self.assertEqual(await self.run_task(), "done")
+        self.assertEqual(self.tool.calls, ["ok"])
+        self.assertIn("one small", str(self.requests[1]["messages"]))
+        self.assertNotIn("partial", str(self.requests[1]["messages"]))
+        self.assertEqual(self.engine.session_token_usage["output_tokens"], 15)
+
+    async def test_repeated_truncation_is_bounded_and_filter_is_terminal(self):
+        for reason, attempts in [("length", 3), ("content_filter", 1)]:
+            self.requests.clear()
+            self.fixture([("record_tool", '{}', reason)] * 5)
+            result = await self.run_task()
+            self.assertNotIn("[bold", result)
+            self.assertEqual(len(self.requests), attempts)
+            self.assertEqual(self.tool.calls, [])
 
     async def run_task(self):
         async def emit(event):

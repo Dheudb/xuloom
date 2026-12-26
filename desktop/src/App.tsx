@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import type { SessionView, ModelConfig, SessionCatalog, PermissionMode, FileChange, Attachment } from "./types";
-import { applyEvent, beginTurn, createSession } from "./state";
+import { applyEvent, beginTurn, createSession, draftPatch, rejectedPrompt } from "./state";
 import CapabilityPanel, { PanelTabs } from "./CapabilityPanel";
 import { Mobile } from "./Mobile";
 import { InteractionCard } from "./Dialogs";
@@ -131,7 +131,9 @@ export default function App() {
     }).catch(onError);
   };
   const lastUser = active?.messages.slice().reverse().find((message) => message.role === "user");
-  const paused = !active?.busy && ["cancelled", "interrupted"].includes(active?.messages.at(-1)?.trace?.status || "");
+  const lastTrace = active?.messages.at(-1)?.trace;
+  const paused = !active?.busy && (["cancelled", "interrupted"].includes(lastTrace?.status || "") ||
+    (lastTrace?.status === "error" && lastTrace.canResume === true));
   const resumeAvailable = paused && !active?.draft.trim() && !active?.attachments.length && !active?.editingId && !active?.goalMode &&
     (!active?.goal || ["completed", "cancelled", "budget_exhausted"].includes(active.goal.status));
   function receiveCatalog(value: SessionCatalog) {
@@ -140,7 +142,7 @@ export default function App() {
 
   useEffect(() => {
     const flush = (event: Event) => {
-      if (window.xuloom?.flushDrafts(draftSessions.current.map((session) => ({ id: session.id, draft: session.draft, draftEditId: session.editingId || "", draftAttachments: session.attachments.map((item) => item.id) }))) === false) {
+      if (window.xuloom?.flushDrafts(draftSessions.current.map((session) => ({ id: session.id, ...draftPatch(session) }))) === false) {
         event.preventDefault();
         if (event.type === "beforeunload") (event as BeforeUnloadEvent).returnValue = "";
         setNotice(t("草稿保存失败，窗口已保留。请检查存储空间、权限或会话占用，恢复后重试退出。"));
@@ -187,7 +189,8 @@ export default function App() {
         setSessions(previous => previous.some(session => session.id === event.initial.id)
           ? previous.map(session => session.id === event.initial.id && session.disconnected
             ? { ...createSession(event.initial), draft: session.draft, editingId: session.editingId,
-                attachments: session.attachments, logs: session.logs, disconnected: false } : session)
+                attachments: session.attachments, draftBeforeEdit: session.draftBeforeEdit,
+                attachmentsBeforeEdit: session.attachmentsBeforeEdit, logs: session.logs, disconnected: false } : session)
           : [...previous, createSession(event.initial)]);
         return;
       }
@@ -215,8 +218,8 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (!active || opening || importing) return;
-    const id = active.id, draft = active.draft, draftEditId = active.editingId || "", draftAttachments = active.attachments.map((item) => item.id);
-    const timer = setTimeout(() => window.xuloom.invoke("session.update", { id, patch: { draft, draftEditId, draftAttachments } }).catch(onError), 500);
+    const id = active.id, patch = draftPatch(active);
+    const timer = setTimeout(() => window.xuloom.invoke("session.update", { id, patch }).catch(onError), 500);
     return () => clearTimeout(timer);
   }, [activeId, active?.draft, active?.editingId, active?.attachments, opening, importing]);
   useEffect(() => {
@@ -306,7 +309,7 @@ export default function App() {
     try {
       if (active && ["remote.open", "chat.open", "project.open", "project.create", "session.new", "session.open", "session.select", "session.move", "session.fork"].includes(method)) {
         await saveSideDraft();
-        await window.xuloom.invoke("session.update", { id: active.id, patch: { draft: active.draft, draftEditId: active.editingId || "", draftAttachments: active.attachments.map((item) => item.id) } });
+        await window.xuloom.invoke("session.update", { id: active.id, patch: draftPatch(active) });
       }
       const result = await window.xuloom.invoke(method, params);
       if (!result) return;
@@ -358,7 +361,7 @@ export default function App() {
     if (active) update({ capabilities: await invoke("capabilities.list") });
   }
   function editLastPrompt() {
-    if (!active || active.busy || !lastUser?.id) return;
+    if (!active || active.busy || active.editingId || !lastUser?.id) return;
     update({ editingId: lastUser.id, draftBeforeEdit: active.draft, draft: lastUser.text, attachmentsBeforeEdit: active.attachments, attachments: lastUser.attachments || [] });
     requestAnimationFrame(() => input.current?.focus());
   }
@@ -409,10 +412,10 @@ export default function App() {
       update({ busy: false, error: String(error) }, id);
     }
   }
-  async function appendInput(takeover = false, queued?: {id:string;text:string}, owner = active) {
-    if (!owner?.busy || !owner.steering || owner.stopping || owner.controlledExecution || steeringSending) return;
+  async function appendInput(takeover = false, queued?: {id:string;text:string}, owner = active): Promise<boolean> {
+    if (!owner?.busy || !owner.steering || owner.stopping || owner.controlledExecution || steeringSending) return false;
     const id = owner.id, text = queued?.text || owner.draft.trim();
-    if (!text) return;
+    if (!text) return false;
     if (steeringRequest.current?.session !== id || steeringRequest.current?.text !== text)
       steeringRequest.current={session:id,text,id:crypto.randomUUID()};
     setSteeringSending(true);
@@ -422,8 +425,49 @@ export default function App() {
       setSessions(previous=>previous.map(s=>s.id===id?{...s,error:'',draft:!queued && s.draft.trim()===text?'':s.draft,
         ...(receipt.status==='queued' && !s.messages.some(m=>m.id===receipt.id)?{pendingInputs:[...(s.pendingInputs||[]).filter(item=>item.id!==receipt.id),receipt]}:{})}:s));
       steeringRequest.current=undefined;
-    } catch(error) { update({error:String(error),errorAction:undefined},id); }
+      return true;
+    } catch(error) { update({error:String(error),errorAction:undefined},id); return false; }
     finally { setSteeringSending(false); }
+  }
+  async function submitVoice(text: string, requestId: string): Promise<boolean> {
+    const owner = active;
+    if (!owner) return false;
+    const preserve = () => setSessions(previous => previous.map(session => session.id === owner.id
+      ? { ...session, draft: session.draft.trim() ? session.draft + "\n" + text : text }
+      : session));
+    if (owner.remote || owner.controlledExecution || owner.contextCompacting || owner.disconnected || owner.goalMode || owner.editingId) {
+      preserve();
+      return false;
+    }
+    if (owner.busy) {
+      const takeover = !!(owner.steering && !owner.stopping && !owner.controlledExecution && !owner.disconnected && !owner.contextCompacting && owner.goal?.status !== "active");
+      const delivered = await appendInput(takeover, { id: requestId, text }, owner);
+      if (!delivered) preserve();
+      return delivered;
+    }
+    if (opening || importing || modelChanging || permissionChanging || collaborationChanging || owner.attachments.some(item => item.available === false)) {
+      preserve();
+      return false;
+    }
+    if (owner.pendingInputs?.length) {
+      preserve();
+      onError(t("还有未送达的补充要求，请继续原任务，或先取消这些消息再开始新任务。"));
+      return false;
+    }
+    const id = owner.id, selected = owner.selected, mode = owner.mode;
+    conversationScroll.followLatest();
+    setSessions(previous => previous.map(session => {
+      if (session.id !== id) return session;
+      const started = beginTurn({ ...session, attachments: [] }, text);
+      return { ...started, draft: session.draft, attachments: session.attachments };
+    }));
+    try {
+      await window.xuloom.invoke("prompt", { session: id, text, skills: selected, mode, attachments: [], preserveDraft: true });
+      return true;
+    } catch (error) {
+      setSessions(previous => previous.map(session => rejectedPrompt(session, owner, text, error, true)));
+      return false;
+    }
   }
   async function send() {
     if (active?.controlledExecution || active?.contextCompacting || active?.disconnected) return;
@@ -470,15 +514,7 @@ export default function App() {
         attachments: attached.map((item) => item.id),
       });
     } catch (error) {
-      setSessions((previous) =>
-        previous.map((session) =>
-          applyEvent(session.id === id ? { ...session, draft: text, editingId: replaceMessageId, attachments: attached } : session, {
-            session: id,
-            type: "turn_error",
-            message: String(error),
-          }),
-        ),
-      );
+      setSessions(previous => previous.map(session => rejectedPrompt(session, active, text, error)));
     }
   }
   function addQuote(quote: QuotedSelection) {
@@ -563,8 +599,7 @@ export default function App() {
     setSessions(previous => previous.map(item => item.id === id ? beginTurn(item, text) : item));
     try { await window.xuloom.invoke("prompt", { session: id, text, skills: [], mode: "normal", attachments: session.attachments.map(item => item.id) }); }
     catch (error) {
-      setSessions(previous => previous.map(item => applyEvent(item, { session: id, type: "turn_error", message: String(error) })));
-      update({ draft: text }, id);
+      setSessions(previous => previous.map(item => rejectedPrompt(item, session, text, error)));
     } finally { sideSending.current.delete(id); }
   }
   async function importFiles(files: File[]) {
@@ -915,6 +950,7 @@ export default function App() {
           selectModel={selectModel}
           selectReasoning={selectReasoning}
           appendInput={appendInput}
+          submitVoice={submitVoice}
           send={send}
           editLastPrompt={editLastPrompt}
         />

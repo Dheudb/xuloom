@@ -136,9 +136,6 @@ class ModesMixin(EngineState):
             "3. Track progress with todo_write_tool and plan_tool.\n"
             "4. You should NOT directly modify code/files — delegate that to workers.\n"
             "5. Synthesize worker results into a coherent final answer.\n"
-            "Available worker-facing tools: agent_tool, send_message_tool\n"
-            "Available planning tools: plan_tool, todo_write_tool\n"
-            "Available read-only tools: file_read_tool, grep_tool, glob_tool\n"
         )
 
     def get_team_summary(self) -> str:

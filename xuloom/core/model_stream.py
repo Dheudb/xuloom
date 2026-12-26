@@ -216,6 +216,15 @@ class ModelStream(EngineState):
                     except (StreamAborted, StreamInterrupted):
                         raise
                     except Exception as exc:
+                        # Only the optional usage trailer remains after a finish marker.
+                        # Validate the terminal batch below, exactly as on clean EOF.
+                        import httpx
+                        from openai import APIConnectionError
+                        if openai_watch.terminal_at is not None and isinstance(
+                            exc, (ConnectionError, TimeoutError, APIConnectionError, httpx.NetworkError,
+                                  httpx.TimeoutException, httpx.RemoteProtocolError)
+                        ):
+                            break
                         raise StreamInterrupted("模型流传输中断，已收到的内容保留。请检查后继续，不会自动重放工具操作。") from exc
                     terminal_seen = openai_watch.terminal_at is not None
                     await openai_watch.chunk(chunk)
@@ -294,7 +303,13 @@ class ModelStream(EngineState):
                 from xuloom.protocols.dsml import marker_position
                 if (openai_watch.metrics.get("finishReason") in {"length", "content_filter"}
                         and (tool_calls or marker_position(full_text) is not None)):
-                    raise StreamInterrupted("Incomplete or filtered tool batch. Inspect prior operations before resuming.")
+                    truncated = openai_watch.metrics.get("finishReason") == "length" and empty_response_retryable
+                    error = StreamInterrupted(
+                        "工具参数达到模型输出上限，未执行截断的调用。请核对已有结果后分步继续。"
+                        if truncated else "模型服务过滤了本次工具输出，未执行未完成的调用。请核对已有结果。")
+                    error.usage = usage_payload
+                    error.retry_truncated = truncated and not tool_entries and not dispatched
+                    raise error
                 if not tool_calls:
                     try:
                         def compatibility_schema(name, declared):

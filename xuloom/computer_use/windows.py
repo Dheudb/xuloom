@@ -5,6 +5,8 @@ from ctypes import wintypes as w
 from io import BytesIO
 import json
 import sys
+import threading
+import time
 
 
 class MouseInput(c.Structure):
@@ -65,6 +67,7 @@ if sys.platform == "win32":
     to_screen = bind(user32, "ClientToScreen", w.BOOL, w.HWND, c.POINTER(w.POINT))
     window_attribute = bind(dwmapi, "DwmGetWindowAttribute", w.LONG, w.HWND, w.DWORD, w.LPVOID, w.DWORD)
     foreground = bind(user32, "GetForegroundWindow", w.HWND)
+    set_foreground = bind(user32, "SetForegroundWindow", w.BOOL, w.HWND)
     display_affinity = bind(user32, "GetWindowDisplayAffinity", w.BOOL, w.HWND, c.POINTER(w.DWORD))
     point_window = bind(user32, "WindowFromPoint", w.HWND, w.POINT)
     ancestor = bind(user32, "GetAncestor", w.HWND, w.HWND, w.UINT)
@@ -205,6 +208,8 @@ def screenshot(target):
     image.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
     png = BytesIO()
     image.save(png, format="PNG")
+    if len(png.getvalue()) > 9 * 1024 * 1024:
+        raise ValueError("The encoded screenshot is too large. Resize the selected window and observe it again.")
     if focus != window_focus(target):
         raise ValueError("Keyboard focus changed during capture. Observe the window again.")
     return {"bounds": bounds, "size": list(image.size), "focus": focus,
@@ -216,18 +221,31 @@ def window_focus(target):
     return info.focus if gui_info(target["thread"], c.byref(info)) else None
 
 
-def verify_input_target(target, bounds):
+def activate(target):
+    hwnd = target["hwnd"]
+    target_bounds(target)
+    set_foreground(hwnd)
+    if foreground() != hwnd:
+        raise ValueError("Windows did not foreground the selected window. Focus it yourself, then observe it again.")
+    return {}
+
+
+def verify_input_target(target, bounds, *, allow_left=False, require_focus=True):
     hwnd = target["hwnd"]
     if foreground() != hwnd:
         raise ValueError("Bring the selected window to the foreground, then observe it again.")
     if bounds != target_bounds(target):
         raise ValueError("The selected window moved or resized. Observe it again.")
     info = GuiThreadInfo(size=c.sizeof(GuiThreadInfo))
-    if not gui_info(target["thread"], c.byref(info)) or not info.focus or ancestor(info.focus, 2) != hwnd:
+    if not gui_info(target["thread"], c.byref(info)):
+        raise ValueError("Windows could not verify the selected window state. Observe it again.")
+    if require_focus and (not info.focus or ancestor(info.focus, 2) != hwnd):
         raise ValueError("The selected window does not own keyboard focus. Observe it again.")
     if info.flags & 0x1E or info.capture and ancestor(info.capture, 2) != hwnd:
         raise ValueError("Close the active menu or finish moving the window, then observe again.")
-    if any(key_state(key) & 0x8000 for key in (1, 2, 4, 0x10, 0x11, 0x12, 0x5B, 0x5C)):
+    held = (2, 4, 0x10, 0x11, 0x12, 0x5B, 0x5C) if allow_left else (
+        1, 2, 4, 0x10, 0x11, 0x12, 0x5B, 0x5C)
+    if any(key_state(key) & 0x8000 for key in held):
         raise ValueError("Release held mouse buttons or modifier keys, then observe again.")
     return info.focus
 
@@ -243,7 +261,13 @@ KEYS = {"enter": 13, "tab": 9, "escape": 27, "backspace": 8, "delete": 46,
         "left": 37, "up": 38, "right": 39, "down": 40, "home": 36, "end": 35}
 
 
-def deliver(events):
+def require_running(stopped):
+    if stopped is not None and stopped.is_set():
+        raise ValueError("Desktop input stopped. Observe the window before continuing.")
+
+
+def deliver(events, stopped=None):
+    require_running(stopped)
     sent = send_input(len(events), (Input * len(events))(*events), c.sizeof(Input))
     if sent != len(events):
         # Events are down/up pairs. Release the last key/button if only its down event was accepted.
@@ -252,44 +276,85 @@ def deliver(events):
         raise OSError("Windows blocked or only partially delivered input. Observe the result before continuing.")
 
 
-def act(request):
+def image_point(request, bounds, size, x="x", y="y"):
+    horizontal, vertical = request[x], request[y]
+    if not (0 <= horizontal < size[0] and 0 <= vertical < size[1]):
+        raise ValueError("Coordinates are outside the latest screenshot.")
+    return w.POINT(bounds[0] + (2*horizontal + 1)*bounds[2] // (2*size[0]),
+                   bounds[1] + (2*vertical + 1)*bounds[3] // (2*size[1]))
+
+
+def drag(target, bounds, size, request, start, stopped):
+    hwnd = target["hwnd"]
+    end = image_point(request, bounds, size, "end_x", "end_y")
+    if ancestor(point_window(end), 2) != hwnd:
+        raise ValueError("The drag destination is covered or outside the selected window.")
+    down = False
+    try:
+        deliver([Input(0, InputData(mouse=MouseInput(flags=2)))], stopped)
+        down = True
+        for step in range(1, 25):
+            require_running(stopped)
+            verify_input_target(target, bounds, allow_left=True, require_focus=False)
+            point = w.POINT(start.x + (end.x - start.x)*step // 24,
+                            start.y + (end.y - start.y)*step // 24)
+            if ancestor(point_window(point), 2) != hwnd or not move_pointer(point.x, point.y):
+                raise ValueError("The drag path was covered or left the selected window. Observe the result.")
+            actual = w.POINT()
+            if not cursor_position(c.byref(actual)) or (actual.x, actual.y) != (point.x, point.y):
+                raise ValueError("The pointer changed during drag. Observe the result before continuing.")
+            if stopped is None:
+                time.sleep(0.012)
+            elif stopped.wait(0.012):
+                require_running(stopped)
+    finally:
+        if down:
+            # Always release our own button, including cancellation and target/focus failures.
+            deliver([Input(0, InputData(mouse=MouseInput(flags=4)))])
+
+
+def act(request, stopped=None):
+    require_running(stopped)
     target, bounds, size = request["target"], request["bounds"], request["size"]
     hwnd, action = target["hwnd"], request["action"]
-    focus = verify_input_target(target, bounds)
-    if action in {"move", "click", "scroll"}:
-        x, y = request["x"], request["y"]
-        if not (0 <= x < size[0] and 0 <= y < size[1]):
-            raise ValueError("Coordinates are outside the latest screenshot.")
-        point = w.POINT(bounds[0] + (2*x + 1)*bounds[2] // (2*size[0]),
-                        bounds[1] + (2*y + 1)*bounds[3] // (2*size[1]))
+    pointer = action in {"move", "click", "double_click", "right_click", "middle_click", "drag", "scroll"}
+    focus = verify_input_target(target, bounds, require_focus=not pointer)
+    if pointer:
+        point = image_point(request, bounds, size)
         if ancestor(point_window(point), 2) != hwnd or not move_pointer(point.x, point.y):
             raise ValueError("The point is covered or outside the selected window.")
         if action != "move":
             actual = w.POINT()
-            verify_input_target(target, bounds)
+            verify_input_target(target, bounds, require_focus=False)
             if (not cursor_position(c.byref(actual)) or (actual.x, actual.y) != (point.x, point.y)
                     or ancestor(point_window(actual), 2) != hwnd):
                 raise ValueError("The pointer or window changed. Observe again before sending input.")
-            flags = (2, 4) if action == "click" else (0x800,)
+            if action == "drag":
+                drag(target, bounds, size, request, point, stopped)
+                return {}
+            buttons = {"click": ((2, 4), 1), "double_click": ((2, 4), 2),
+                       "right_click": ((8, 16), 1), "middle_click": ((32, 64), 1)}
+            flags, count = buttons.get(action, ((0x800,), 1))
             deliver([Input(0, InputData(mouse=MouseInput(data=120 * (request.get("steps") or 0), flags=flag)))
-                     for flag in flags])
+                     for _ in range(count) for flag in flags], stopped)
     else:
         if focus != request["focus"]:
             raise ValueError("Keyboard focus changed since the screenshot. Observe again before sending input.")
         if action == "key":
-            deliver(list(keyboard_events(KEYS[request["key"]])))
+            deliver(list(keyboard_events(KEYS[request["key"]])), stopped)
             return {}
         text = request["text"]
         for start in range(0, len(text), 32):
+            require_running(stopped)
             if verify_input_target(target, bounds) != focus:
                 raise ValueError("Keyboard focus changed during input. Some text may already have been entered.")
             units = text[start:start+32].encode("utf-16-le")
             deliver([event for i in range(0, len(units), 2)
-                     for event in keyboard_events(int.from_bytes(units[i:i+2], "little"), unicode=True)])
+                     for event in keyboard_events(int.from_bytes(units[i:i+2], "little"), unicode=True)], stopped)
     return {}
 
 
-def run(request):
+def run(request, stopped=None):
     require_active_desktop()
     if not dpi(w.HANDLE(-4)):  # Per-monitor V2: all geometry is in physical pixels.
         raise OSError("Windows could not establish physical-pixel coordinates.")
@@ -302,7 +367,11 @@ def run(request):
         if wait_mutex(mutex, 0) not in {0, 0x80}:
             raise ValueError("Another Xuloom window operation is active. Try again after it finishes.")
         try:
-            return screenshot(request["target"]) if request["action"] == "observe" else act(request)
+            if request["action"] == "observe":
+                return screenshot(request["target"])
+            if request["action"] == "activate":
+                return activate(request["target"])
+            return act(request, stopped)
         finally:
             release_mutex(mutex)
     finally:
@@ -313,7 +382,21 @@ if __name__ == "__main__":
     try:
         if sys.platform != "win32":
             raise ValueError("Computer Use requires Windows.")
-        result = run(json.loads(sys.stdin.buffer.readline(65536)))
+        request = json.loads(sys.stdin.buffer.readline(65536))
+        stopped = threading.Event()
+
+        def watch_cancellation():
+            try:
+                sys.stdin.buffer.readline(65536)
+            except OSError:
+                pass
+            stopped.set()
+
+        # The parent closes stdin after reading our response. Let this thread
+        # finish its buffered read before interpreter shutdown; a daemon reader
+        # can otherwise crash Python while the runtime is finalizing.
+        threading.Thread(target=watch_cancellation).start()
+        result = run(request, stopped)
     except (OSError, ValueError, KeyError) as error:
         result = {"error": str(error)}
     print(json.dumps(result, ensure_ascii=True), flush=True)

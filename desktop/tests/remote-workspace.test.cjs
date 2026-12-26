@@ -201,3 +201,42 @@ test('SSH side chats can be created and independently reopened only under their 
  assert.equal(f.calls.filter(c=>c.method==='sessions.side').length,2);
  assert.equal(f.active(),parent.id);
 });
+
+test("SSH pending edit keeps the previous draft; metadata errors after acceptance do not release the task",async()=>{
+ const f=fixture({attachments:true}), {value}=await f.work.handle('remote.open',{id:'lab'});
+ const session=value.id, id='12345678-1234-1234-1234-123456789abc';
+ f.work.update(session,{draft:'edit',draftEditId:'abc',draftBeforeEdit:'original',draftAttachmentsBeforeEdit:[id]});
+ assert.throws(()=>f.work.update(session,{draftAttachmentsBeforeEdit:['not-a-file-id']}));
+ await f.context.dispose(session);
+ const reopened=(await f.work.handle('session.select',{id:session})).value;
+ assert.equal(reopened.savedDraftBeforeEdit,'original');
+ assert.equal(reopened.savedAttachmentsBeforeEdit[0].id,id);
+ await f.work.handle('prompt',{session,text:'edit',replaceMessageId:'abc'});
+ assert.equal(f.work.find(session).draft,'original');
+ assert.deepEqual(f.work.find(session).draftAttachments,[id]);
+});
+test("SSH accepted work survives a local metadata write failure",async()=>{
+ const f=fixture(), {value}=await f.work.handle('remote.open',{id:'lab'});
+ const session=value.id;
+ const work=remoteWorkspaces({...f.context,saveSettings(){throw Error("metadata");}});
+ const result=await work.handle("prompt",{session,text:"task"});
+ assert(result.value.started);
+ assert(f.sessions.get(session).busy);
+});
+
+test("a slow remote acknowledgement never overwrites a newer saved draft",async()=>{
+ const f=fixture(), {value}=await f.work.handle("remote.open",{id:"lab"});
+ const session=value.id;
+ const pipe=f.sessions.get(session).transport;
+ const original=pipe.request.bind(pipe);
+ let release;
+ const started=new Promise(ready=>{
+  pipe.request=(method,params)=>method==="prompt"?new Promise(resolve=>{release=resolve;ready();}):original(method,params);
+ });
+ const pending=f.work.handle("prompt",{session,text:"first"});
+ await started;
+ f.work.update(session,{draft:"second"});
+ release({started:true});
+ await pending;
+ assert.equal(f.work.find(session).draft,"second");
+});

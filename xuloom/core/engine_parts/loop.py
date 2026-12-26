@@ -5,7 +5,7 @@ import inspect
 import os
 import re
 from typing import Any, List, Optional
-from xuloom.core.messages import create_assistant_message, create_tool_result_message, create_user_message, get_msg_uuid
+from xuloom.core.messages import create_assistant_message, create_tool_result_message, create_user_message, get_msg_uuid, plan_summary
 from xuloom.core.model_stream import AbortRequestedError
 from xuloom.core.reasoning import configured_profile
 from xuloom.core.runtime_policy import policy_for
@@ -352,6 +352,7 @@ class TurnLoopMixin(EngineState):
                     raise
                 self.tracer.end(model_span, **self._model_span_attributes(response, loop_state, replayed))
                 counters["protocol_failures"] = 0
+                counters["truncated_batches"] = 0
                 # Successful model response ends this overflow incident. Later
                 # context growth must have its own bounded recovery stages.
                 loop_state["reactive_compact_retries"] = 0
@@ -629,7 +630,7 @@ class TurnLoopMixin(EngineState):
         effective_thinking_config = self._resolve_thinking_config()
         view = tool_names.current(self)
         system_prompt = self.context_builder.generate_system_prompt(
-            session_summary=self.plan_manager.render_prompt_summary(),
+            session_summary=plan_summary(self),
             todo_summary=self.todo_manager.render_prompt_summary(),
             memory_summary=self.get_memory_summary(),
             structured_output_summary=self.structured_output_manager.render_prompt_summary(),
@@ -691,11 +692,14 @@ class TurnLoopMixin(EngineState):
             )
             tool_results.extend(results)
 
+        feedback_before = copy.deepcopy(self.tool_context.get("tool_feedback"))
+        collaboration_before = copy.deepcopy(self.tool_context.get("collaboration_run"))
         tool_result_msg = create_tool_result_message(
             tool_results,
             source_assistant_uuid=get_msg_uuid(assistant_message),
         )
         self.messages.append(tool_result_msg)
+        projected_messages = len(self.messages)
         await tool_feedback.observe(self, content_as_dicts, tool_result_msg, turn_count, event_callback)
         ultra_decision.receipts_saved(self, tool_results)
         self._flush_hook_context()
@@ -745,8 +749,23 @@ class TurnLoopMixin(EngineState):
                 self._sync_message_context()
                 sys_print_callback("[bold red]⚠ Active Compiler Diagnostics intercepted and fed to agent loop![/bold red]")
 
-        # A completed tool may already have changed the workspace.
-        await self._confirm_checkpoint()
+        # The receipt barrier already persists enough state to rebuild a plain
+        # tool-result projection. Any additional durable state retains this barrier.
+        from xuloom.core import tool_publication
+        mailbox = self.tool_context.get("delegated_mailbox")
+        projection_only = (
+            len(self.messages) == projected_messages
+            and feedback_before == self.tool_context.get("tool_feedback")
+            and collaboration_before == self.tool_context.get("collaboration_run")
+            and not self.hook_manager.has_callbacks("AfterToolUse")
+            and not self.hook_manager.has_configured("AfterToolUse")
+            and not self.user_inbox
+            and not self.abort_event.is_set()
+            and not (mailbox and mailbox())
+            and tool_publication.results_settled(self, tool_results)
+        )
+        if not projection_only:
+            await self._confirm_checkpoint()
         loop_state["continue_reason"] = "next_turn"
         await self._record_loop_transition(
             "next_turn",
@@ -791,6 +810,12 @@ class TurnLoopMixin(EngineState):
             and not self.tool_context.get("review_scope")
             and not self.tool_context.get("delegation")
         ):
+            from xuloom.core.messages import plan_action_availability, plan_actions
+            can_clarify, can_request_approval = plan_action_availability(self)
+            if not can_clarify and not can_request_approval:
+                message = "计划草稿已保留。当前没有可用的澄清或审批工具，无法提交计划审批；请查看计划文件后继续。"
+                await self._record_loop_transition("plan_mode_actions_unavailable", turn=turn_count, event_callback=event_callback)
+                return await finish_run_async(self, message, "plan_incomplete")
             if loop_state.get("plan_mode_guard_retries", 0) >= 2:
                 message = "计划尚未完成，已停止自动重试。请查看已有内容后继续规划。"
                 await self._record_loop_transition("plan_mode_guard_exhausted", turn=turn_count, event_callback=event_callback)
@@ -798,7 +823,6 @@ class TurnLoopMixin(EngineState):
                     "message": message, "attempt": 2, "limit": 2})
                 return await finish_run_async(self, message, "plan_incomplete")
             loop_state["plan_mode_guard_retries"] = loop_state.get("plan_mode_guard_retries", 0) + 1
-            from xuloom.core.messages import plan_actions
             pfp = self.plan_manager.plan_file_path
             guard_msg = (
                 "<system-reminder>\n"

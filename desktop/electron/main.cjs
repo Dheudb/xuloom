@@ -1,6 +1,17 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, protocol, nativeImage, clipboard, Notification } = require("electron");
+const { noteDraftWrite, acknowledgedDraft } = require("./draft-state.cjs");
 const { initializeEdition, requireMethod } = require("./edition.cjs");
 const product = initializeEdition(app), CORE = product.id === "core";
+if (process.argv.includes("--xuloom-anydive")) {
+  if (CORE || process.platform !== "win32" || !process.send) throw Error("Invalid AnyDive launch");
+  const profile = require("node:path").join(process.env.XULOOM_USER_DATA || app.getPath("userData"), "desktop-pilot");
+  require("node:fs").mkdirSync(profile, { recursive: true });
+  app.setPath("userData", profile);
+  app.setPath("sessionData", profile);
+  app.setName("AnyDive");
+  require("../vendor/anydive/app/main.js");
+  return;
+}
 const fs = require("node:fs");
 const path = require("node:path");
 const { SessionCatalog, projectKey, sessionKey } = require("./catalog.cjs");
@@ -12,6 +23,7 @@ const { parseLink, chatLink, startupLinks } = require("./chat-links.cjs");
 const { prepareMove, moveSpec } = require("./session-move.cjs");
 const { HtmlPreviews, SCHEME: PREVIEW_SCHEME } = require("./html-preview.cjs");
 const { MediaPreviews, SCHEME: MEDIA_SCHEME } = require("./media-preview.cjs");
+const { allowMicrophone } = require("./permission-policy.cjs");
 protocol.registerSchemesAsPrivileged([{ scheme: PREVIEW_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
   { scheme: MEDIA_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 const htmlPreviews = new HtmlPreviews();
@@ -28,6 +40,8 @@ const requestedDataRoot = process.env.XULOOM_DATA_DIR || process.env.XULOOM_USER
 const dataRoot = requestedDataRoot && path.isAbsolute(requestedDataRoot) ? path.resolve(requestedDataRoot) : dataDirectory({ home: app.getPath("home") });
 process.env.XULOOM_DATA_DIR = dataRoot;
 const sessions = new Map();
+const dive = !CORE && process.platform === "win32" ? require("./anydive.cjs").controller(app) : null;
+app.on("will-quit", () => dive?.close());
 let window;
 let uiReady = false;
 const mobile = require("./mobile/desktop.cjs").createMobile({
@@ -252,7 +266,7 @@ function send(id, payload) {
   }
   if (window && !window.isDestroyed())
     window.webContents.send("workbench:event", { session: id, ...payload });
-  if (payload.type === "engine_exit" && !source?.remote) sessions.delete(id);
+  if (payload.type === "engine_exit" && !source?.remote) { dive?.close(id); sessions.delete(id); }
   if (["session_started", "sessions_changed"].includes(payload.type)) {
     try { broadcastCatalog(); }
     catch (error) { settingsFailure(error); }
@@ -410,7 +424,8 @@ async function createSession(project, resumeId, mobileRow) {
     });
     localSource.permissionMode = initial.permissionMode;
     if (initial.permissionMode !== row.permissionMode) await updateRow(row, { permissionMode: initial.permissionMode });
-    const value = { id, ...initial, scope: row.scope, title: row.title, savedDraft: row.draft || "", savedDraftEditId: row.draftEditId || "", savedAttachments: attachments.list(row, row.draftAttachments || []) };
+    const value = { id, ...initial, scope: row.scope, title: row.title, savedDraft: row.draft || "", savedDraftEditId: row.draftEditId || "", savedAttachments: attachments.list(row, row.draftAttachments || []),
+      savedDraftBeforeEdit: row.draftBeforeEdit, savedAttachmentsBeforeEdit: row.draftEditId ? attachments.list(row, row.draftAttachmentsBeforeEdit || []) : [] };
     // Background schedule/navigation paths can load a transport before the
     // renderer knows the chat. Announce it before any subsequent turn events.
     if (uiReady && window && !window.isDestroyed()) window.webContents.send("workbench:event", { type: "session_loaded", initial: value });
@@ -434,6 +449,7 @@ async function mutateSessions(spec) {
   return globalConfig().request("storage.mutate", spec);
 }
 async function updateRow(row, patch) {
+  noteDraftWrite(sessions.get(row.id), patch);
   return mutateSessions(catalog.updateSpec(row, patch));
 }
 function running(source) {
@@ -448,6 +464,7 @@ async function disposeSession(id) {
   await source.transport.close();
   htmlPreviews.revokeSession(id);
   mediaPreviews.revokeSession(id);
+  dive?.close(id);
   sessions.delete(id);
   if (window && !window.isDestroyed()) window.webContents.send("workbench:event", { type: "session_unloaded", session: id });
 }
@@ -757,6 +774,7 @@ async function invoke(method, params) {
       await source.transport.close();
       htmlPreviews.revokeSession(row.id);
       mediaPreviews.revokeSession(row.id);
+      dive?.close(row.id);
       sessions.delete(row.id);
     }
     let moved;
@@ -937,6 +955,7 @@ async function invoke(method, params) {
   }
   if (!engineMethods.has(method) && !plugin) throw new Error("不支持的操作");
   const { session: _session, ...payload } = params;
+  if (method === "prompt") delete payload.preserveDraft;
   if (method === "context.compact") {
     if (running(source) || source.attachmentImport) throw new Error("请等待当前任务结束后压缩上下文");
     source.busy = true;
@@ -945,16 +964,23 @@ async function invoke(method, params) {
   }
   if (method === "prompt" || method === "prompt.resume" || plugin?.operation) {
     if (source.busy || source.attachmentImport) throw new Error("此会话已有运行中的任务或附件正在添加");
-    source.busy = true;
     const row = catalog.find(params.session);
+    if (method === "prompt") attachments.list(row, params.attachments || []);
+    source.busy = true;
+    const revision = source.draftRevision;
+    let result;
     try {
-      if (method === "prompt") attachments.list(row, params.attachments || []);
-      const result = await source.transport.request(method, payload);
-      if (method === "prompt") await updateRow(row, { draft: "", draftEditId: "", draftAttachments: [], ...(!row.title && String(params.text || "").trim() ? { title: String(params.text).split("\n")[0].slice(0, 80) } : {}) });
+      result = await source.transport.request(method, payload);
+    } catch (error) { source.busy = !!source.stopping; throw error; }
+    // The engine already accepted this task. Metadata failures must not
+    // release its busy flag or cause the renderer to offer a duplicate send.
+    try {
+      if (method === "prompt") await updateRow(row, {
+        ...acknowledgedDraft(source, revision, row, params),
+        ...(!row.title && String(params.text || "").trim() ? { title: String(params.text).split("\n")[0].slice(0, 80) } : {}) });
       broadcastCatalog();
-      return result;
-    }
-    catch (error) { source.busy = !!source.stopping; throw error; }
+    } catch (error) { settingsFailure(error, "任务已提交，会话信息保存失败。"); }
+    return result;
   }
   return source.transport.request(method, payload);
 }
@@ -994,7 +1020,11 @@ app.whenReady().then(() => {
     if (!event.isMainFrame && !event.url.startsWith(PREVIEW_SCHEME + "://")) event.preventDefault();
   });
   window.webContents.session.setPermissionRequestHandler(
-    (_webContents, _permission, callback) => callback(false),
+    (webContents, permission, callback, details) => callback(allowMicrophone({
+      owner: webContents === window.webContents, permission, details,
+      development: !app.isPackaged && process.env.XULOOM_DEV_URL === "http://127.0.0.1:5178",
+      indexFile: path.join(__dirname, "../dist/index.html"),
+    })),
   );
   window.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
     if (mainFrame && !inPlace) mobile.stop();
@@ -1009,6 +1039,14 @@ app.whenReady().then(() => {
     if (typeof method !== "string" || !params || typeof params !== "object")
       throw new Error("Invalid request");
     if (quitting) throw new Error("正在保存并退出，请稍候");
+    if (method.startsWith("anydive.")) {
+      const source = sessions.get(params.session);
+      if (!dive || !source || source.remote || source.disconnected || source.moving || source.transport.closed ||
+          params.session !== activeSessionId || catalog.find(params.session)?.sideParent)
+        throw Error("AnyDive 仅支持 Windows 完整版的本地主会话");
+      if (method === "anydive.open" && params.draft && source.busy) throw Error("请等待当前任务结束");
+      return dive.invoke(method, params);
+    }
     if (method.startsWith("mobile.")) return mobile.invoke(method, params);
     if (/^(remote\.(open|forget)|app\.initialize|chat\.(open|copy)|layout\.save|attachments\.import|execution\.set|collaboration\.set|permissions\.set|config\.(save|select|delete|reasoning)|workspace\.save|archive\.restore|project\.(open|create|update|close|remove|delete)|session\.(open|new|select|update|fork|move|delete|close|activate|side$)|catalog\.)/.test(method)) {
       const operation = workspaceQueue.then(() => invoke(method, params));
@@ -1027,12 +1065,17 @@ app.whenReady().then(() => {
     let saved = false;
     try {
       for (const draft of drafts) {
+        const patch = {
+          draft: String(draft.draft || ""), draftEditId: draft.draftEditId || "", draftAttachments: draft.draftAttachments || [],
+          draftBeforeEdit: draft.draftBeforeEdit || "", draftAttachmentsBeforeEdit: draft.draftAttachmentsBeforeEdit || [],
+        };
         if (remote.remoteId(draft.id)) {
-          remote.update(draft.id, { draft: String(draft.draft || ""), draftEditId: draft.draftEditId || "", draftAttachments: draft.draftAttachments || [] });
+          remote.update(draft.id, patch);
           continue;
         }
         let row; try { row = catalog.find(draft.id); } catch { continue; }
-        catalog.update(row, { draft: String(draft.draft || ""), draftEditId: draft.draftEditId || "", draftAttachments: draft.draftAttachments || [] });
+        noteDraftWrite(sessions.get(draft.id), patch);
+        catalog.update(row, patch);
       }
       saved = true;
     } catch {}

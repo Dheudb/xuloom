@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src 'self' data:; style-src 'self'"
+    />
+    <link rel="stylesheet" href="review.css" />
+    <title>AnyDive</title>
+  </head>
+  <body>
+    <header>
+      <img class="icon" alt="" src="../../assets/icon.png" />AnyDive
+      <span id="title"></span>
+    </header>
+    <main>
+      <b id="action"></b>
+      <div id="details" dir="auto"></div>
+      <img id="preview" hidden alt="" />
+    </main>
+    <p id="note"></p>
+    <footer>
+      <button id="cancel"></button>
+      <kbd id="shortcut"></kbd>
+      <button id="allow"></button>
+    </footer>
+  </body>
+</html>

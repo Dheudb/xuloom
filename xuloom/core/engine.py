@@ -19,7 +19,7 @@ from xuloom.context.context import ContextBuilder
 from xuloom.context.file_state_cache import FileStateCache
 from xuloom.context.memory_files import MemoryFileManager
 from xuloom.core import tool_catalog
-from xuloom.core.runtime_state import ToolContext
+from xuloom.core.runtime_state import SHARED_MANAGER_FIELDS, ToolContext
 from xuloom.core.receipt_store import ReceiptList, ToolIntent, ToolReceipt
 from xuloom.core.hooks import HookManager
 from xuloom.core.model_stream import AbortRequestedError, ModelStream
@@ -102,8 +102,20 @@ class QueryEngine(
     # Set by xuloom.features.goals while a goal drives this engine (declared for type checkers only).
     _goal_task: Optional[asyncio.Task]
     _goal_turn_task: Optional[asyncio.Task]
+    _shared_managers: dict[str, Any]
+    session_manager: SessionManager
+    sync_tool_jobs: dict[asyncio.Future, str]
+    sandbox_manager: SandboxManager
+    browser_manager: BrowserSessionManager
+    shell_task_manager: ShellTaskManager
+    memory_file_manager: MemoryFileManager
+    lsp_manager: LSPManager
+    artifact_tracker: ArtifactTracker
+    incremental_write_queue: IncrementalWriteQueue
+    content_replacement_manager: ContentReplacementManager
 
-    def __init__(self, config: Optional[EngineConfig] = None, /, *, permission_handler=None, **options):
+    def __init__(self, config: Optional[EngineConfig] = None, /, *, permission_handler=None,
+                 _shared_managers=None, **options):
         """Create an engine from an :class:`EngineConfig` and/or keyword options.
 
         ``QueryEngine(EngineConfig(model=...))`` and ``QueryEngine(model=...)`` are
@@ -113,6 +125,10 @@ class QueryEngine(
         """
         if config is not None and not isinstance(config, EngineConfig):
             raise TypeError("QueryEngine expects an EngineConfig; pass other settings as keyword options")
+        self._shared_managers = dict(_shared_managers or {})
+        if self._shared_managers.keys() - SHARED_MANAGER_FIELDS or any(
+                manager is None for manager in self._shared_managers.values()):
+            raise ValueError("Invalid shared runtime managers")
         config = (config or EngineConfig()).replace(**options)
         # Plugins load first: they may register the model adapter named by the config.
         self.plugins = self._load_plugins(config)
@@ -356,8 +372,14 @@ class QueryEngine(
         self.messages: list[dict] = []
         self._compact_boundary_index: int = 0
         self._tool_result_budget_chars: int = int(os.environ.get("XULOOM_TOOL_RESULT_BUDGET_CHARS", "0")) or 200000
-        self._owned_session_manager = SessionManager(cwd=self.session_cwd)
-        self.session_manager: SessionManager = self._owned_session_manager
+        shared = self._shared_managers
+        self._owned_session_manager: Optional[SessionManager]
+        if "session_manager" in shared:
+            self._owned_session_manager = None
+            self.session_manager = shared["session_manager"]
+        else:
+            self._owned_session_manager = SessionManager(cwd=self.session_cwd)
+            self.session_manager = self._owned_session_manager
         self.last_persist_ok: bool = True
         self.last_persist_error: str = ""
         self._last_reported_persist_error: str = ""
@@ -365,15 +387,20 @@ class QueryEngine(
         self._active_agent_calls: int = 0
         self.model_request_attempts: int = 0
         self.abort_event: asyncio.Event = asyncio.Event()
-        self.sync_tool_jobs: dict[asyncio.Future, str] = {}
+        self.sync_tool_jobs = shared["sync_tool_jobs"] if "sync_tool_jobs" in shared else {}
         self.active_run_task: asyncio.Task | None = None
         self.active_streaming_tool_entries = []
         self.active_stream = None
-        self.sandbox_manager = SandboxManager(cwd=self.session_cwd)
+        self.sandbox_manager = shared["sandbox_manager"] if "sandbox_manager" in shared else SandboxManager(cwd=self.session_cwd)
         runtime_root = history_root(self.session_cwd)
-        self.browser_manager = BrowserSessionManager(artifact_dir=str(runtime_root / "browser"))
-        self.shell_task_manager = ShellTaskManager(log_dir=str(runtime_root / "shell-tasks"))
-        self.memory_file_manager = MemoryFileManager(cwd=self.session_cwd)
+        self.browser_manager = (shared["browser_manager"] if "browser_manager" in shared else
+                                BrowserSessionManager(artifact_dir=str(runtime_root / "browser")))
+        self.shell_task_manager = (shared["shell_task_manager"] if "shell_task_manager" in shared else
+                                   ShellTaskManager(log_dir=str(runtime_root / "shell-tasks")))
+        self.memory_file_manager = (shared["memory_file_manager"] if "memory_file_manager" in shared else
+                                    MemoryFileManager(cwd=self.session_cwd))
+        if "lsp_manager" in shared:
+            self.lsp_manager = shared["lsp_manager"]
         self.session_memory_manager = SessionMemoryManager(
             session_id=self.session_id,
             compactor=self.compactor,
@@ -385,11 +412,13 @@ class QueryEngine(
             on_update=lambda: self.persist_session_state(),
         )
         self.file_state_cache = FileStateCache()
-        self.artifact_tracker = ArtifactTracker()
-        self.incremental_write_queue = IncrementalWriteQueue()
+        self.artifact_tracker = shared["artifact_tracker"] if "artifact_tracker" in shared else ArtifactTracker()
+        self.incremental_write_queue = (shared["incremental_write_queue"] if "incremental_write_queue" in shared
+                                        else IncrementalWriteQueue())
         self.vcr_manager = VCRManager(cassette_dir=str(runtime_root / "vcr"))
         self.auto_commit_manager = AutoCommitManager(state_change_callback=self.persist_session_state)
-        self.content_replacement_manager = ContentReplacementManager(base_dir=str(artifact_directory(self.session_cwd)), session_id=self.session_id)
+        self.content_replacement_manager = (shared["content_replacement_manager"] if "content_replacement_manager" in shared else
+            ContentReplacementManager(base_dir=str(artifact_directory(self.session_cwd)), session_id=self.session_id))
         self.ultraplan_manager = UltraplanManager()
         self.team_manager = TeamManager()
         self.attachment_collector = AttachmentCollector()
@@ -413,6 +442,7 @@ class QueryEngine(
     def _init_tool_context(self, permission_handler):
         """Build the shared context handed to every tool and wire runtime callbacks."""
         from xuloom.core import tool_names
+        shared = self._shared_managers
         self.tool_context: ToolContext = ToolContext(self, {
             "edition": self.config.edition,
             "agent_id": self.agent_id,
@@ -435,12 +465,16 @@ class QueryEngine(
             "persist_pipeline": self.persist_session_state,
             "register_subagent_record": self.register_subagent_record,
             "team_manager": self.team_manager,
-            "command_sessions": self._new_command_sessions(self.session_id),
+            "memory_file_manager": self.memory_file_manager,
+            "command_sessions": (shared["command_sessions"] if "command_sessions" in shared
+                                 else self._new_command_sessions(self.session_id)),
             "reasoning_effort": self.reasoning_effort,
             "reasoning_profile": copy.deepcopy(self.reasoning_profile),
             "api_base_url": self.api_base_url,
         })
         self.set_collaboration_mode(self.collaboration_mode, persist=False)
+        if "lsp_manager" in shared:
+            self.tool_context["lsp_manager"] = self.lsp_manager
         self.execution_sandbox.notify = lambda event: self.tool_context["capability_event"](event) if callable(self.tool_context.get("capability_event")) else None
         self._sync_model_runtime_context()
         if self.config.edition != "core":
@@ -796,7 +830,8 @@ class QueryEngine(
                 raise failure
         # A standalone worker owns its writer. A delegated worker can borrow
         # a parent's manager, but must never release its leases.
-        self._owned_session_manager.release_writer()
+        if self._owned_session_manager is not None:
+            self._owned_session_manager.release_writer()
 
     async def __aenter__(self):
         self._assert_open()

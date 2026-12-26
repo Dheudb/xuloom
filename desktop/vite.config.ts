@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
 const core = process.env.VITE_XULOOM_EDITION === "core";
-const excluded = ["ScalingWorkbench", "MediaSettings", "RemoteSettings", "MaintenanceSettings", "ComputerUseSettings", "TaskReadiness", "PipelineTree", "SchedulePanel", "GoalEditor", "GoalStrip"];
+const excluded = ["AnyDiveControl", "VoiceControl", "ScalingWorkbench", "MediaSettings", "RemoteSettings", "MaintenanceSettings", "ComputerUseSettings", "TaskReadiness", "PipelineTree", "SchedulePanel", "GoalEditor", "GoalStrip"];
 export default defineConfig({
   resolve: { alias: core ? excluded.map(name => ({ find: new RegExp("^\\./" + name + "$"), replacement: path.resolve(import.meta.dirname, "src/core-unavailable.tsx") })) : [] },
   build: {

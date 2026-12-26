@@ -83,14 +83,31 @@ def create_tool_result_message(
     }
 
 
+def plan_summary(engine):
+    """Use the same visible actions for sampling, token estimates and restoration."""
+    manager = engine.plan_manager
+    if manager.get_mode() == "plan":
+        return manager.render_prompt_summary(actions=plan_actions(engine))
+    return manager.render_prompt_summary()
+
+
+def plan_action_availability(engine):
+    """Return whether clarification and approval are currently visible built-ins."""
+    from xuloom.core.tool_names import current
+    names = current(engine).names
+    return tuple(name in names and name in engine.builtin_tool_names
+                 for name in ("ask_user_question_tool", "exit_plan_mode"))
+
+
 def plan_actions(engine):
     """Render only available built-ins, even for old reminders after a role change."""
     from xuloom.core.tool_names import current
     names = current(engine).names
+    clarify, approve = plan_action_availability(engine)
     actions = []
-    if "ask_user_question_tool" in names and "ask_user_question_tool" in engine.builtin_tool_names:
+    if clarify:
         actions.append(f"Use {names['ask_user_question_tool']} only to clarify requirements.")
-    if "exit_plan_mode" in names and "exit_plan_mode" in engine.builtin_tool_names:
+    if approve:
         actions.append(f"Call {names['exit_plan_mode']} to request plan approval. Never ask for approval in plain text.")
     else:
         actions.append("Plan approval is unavailable. Do not start implementation.")

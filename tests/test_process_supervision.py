@@ -20,11 +20,12 @@ class ProcessSupervisionTests(unittest.IsolatedAsyncioTestCase):
         self.events = []
         self.manager = CommandSessions(self.cwd / 'logs', self.events.append)
         self.manager.SAMPLE_SECONDS = .05
-        self.manager.REVIEW_SECONDS = .25
         self.addAsyncCleanup(self.manager.close)
 
     async def start(self, program, owner='local', **options):
-        return await self.manager.start(argv=[getattr(sys, '_base_executable', sys.executable), '-u', '-c', program],
+        # The workloads only use the standard library. Loading unrelated site
+        # hooks can exhaust a subsecond quiet interval before the workload starts.
+        return await self.manager.start(argv=[getattr(sys, '_base_executable', sys.executable), '-I', '-S', '-u', '-c', program],
                                         cwd=self.cwd, owner=owner, **options)
 
     async def wait(self, identity, owner='local'):
@@ -32,6 +33,9 @@ class ProcessSupervisionTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(os.name == 'nt' or sys.platform.startswith('linux'), 'Job or procfs accounting')
     async def test_quiet_foreground_wait_yields_once_but_does_not_kill_or_replay(self):
+        # Only this test simulates a 250 ms activity review. A nonterminal
+        # review is not the exit receipt used by failure and metrics tests.
+        self.manager.REVIEW_SECONDS = .25
         ident = await self.start("from pathlib import Path; import time; Path('one').open('a').write('x'); time.sleep(30)")
         result = await self.wait(ident)
         self.assertEqual(result['status'], 'running')
@@ -39,7 +43,15 @@ class ProcessSupervisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['activity']['progress'], 'unknown')
         self.assertGreaterEqual(result['activity']['cpu_ms'], 0)
         self.assertGreaterEqual(result['activity']['io_write_bytes'], 0)
-        self.assertEqual(self.cwd.joinpath('one').read_text(), 'x')
+        # A quiet review can precede Python startup on a loaded Windows host.
+        # Check the process's own marker independently, without polling the
+        # command a second time or changing the 250 ms review threshold.
+        async def written():
+            marker = self.cwd / 'one'
+            while not marker.exists() or not marker.stat().st_size:
+                await asyncio.sleep(.01)
+            return marker.read_text()
+        self.assertEqual(await asyncio.wait_for(written(), 5), 'x')
         self.assertTrue(self.manager.has_active())
         self.assertNotIn('activity_review', str(await self.manager.poll(ident, 'local', 40)))
         self.assertNotIn("Path('one')", json.dumps(self.events))
@@ -95,7 +107,7 @@ class ProcessSupervisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "completed")
 
     async def test_repeated_failures_are_scoped_and_never_replayed(self):
-        program = "from pathlib import Path;Path('runs').open('a').write('x');raise SystemExit(3)"
+        program = "open('runs', 'a').write('x');raise SystemExit(3)"
         for owner, stdin, count in [('local', '', 1), ('other', '', 1), ('local', 'different', 1), ('local', '', 2)]:
             ident = await self.start(program, owner, stdin=stdin)
             result = await self.wait(ident, owner)
@@ -159,6 +171,26 @@ class ProcessSupervisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['status'], 'timed_out')
         self.assertIn('cleanup_error', result)
         self.assertIn('READY', self.manager.read(ident, 'local')['text'])
+
+    @unittest.skipUnless(os.name == "nt", "Windows job accounting")
+    def test_cycle_sampling_closes_handles_and_rejects_reused_pid(self):
+        import ctypes
+        from ctypes import wintypes
+        from xuloom.utils.owned_process import WindowsJob
+        job = WindowsJob.__new__(WindowsJob)
+        job.C, job.W, job.api, job.handle = ctypes, wintypes, Mock(), 42
+        def ids(handle, kind, data, size, unused):
+            self.assertEqual(kind, 3)
+            data.raw = (1).to_bytes(4, "little") * 2 + (79).to_bytes(size - 8, "little")
+            return True
+        job.api.QueryInformationJobObject.side_effect = ids
+        job.api.OpenProcess.return_value = 15
+        self.assertIsNone(job.live_cycles(1))
+        job.api.QueryProcessCycleTime.assert_not_called()
+        job.api.CloseHandle.assert_called_once_with(15)
+        self.assertIsNone(job.live_cycles(65))
+        job.api.OpenProcess.assert_called_once_with(0x1000, False, 79)
+        job.handle = None
 
     def test_linux_counter_scope_and_zombies(self):
         from xuloom.utils.owned_process import linux_activity

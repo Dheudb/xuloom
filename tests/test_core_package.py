@@ -10,6 +10,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CorePackageTests(unittest.TestCase):
+    def test_deep_windows_resource_inventory_keeps_full_relative_name(self):
+        inventory = runpy.run_path(str(ROOT / "desktop/scripts/stage-update.py"))["manifest_root"]
+        with tempfile.TemporaryDirectory() as folder:
+            root = inventory(Path(folder))
+            relative = Path("app/vendor/anydive/node_modules") / ("onnx-runtime/" * 19) / "schema.js"
+            path = root / relative
+            path.parent.mkdir(parents=True)
+            try:
+                path.write_bytes(b"fixture")
+                self.assertIn(relative, {p.relative_to(root) for p in root.rglob("*") if p.is_file()})
+            finally:
+                import shutil
+                shutil.rmtree(root / "app")
+
     def test_extraction_refuses_paths_outside_the_generated_stage(self):
         extract = runpy.run_path(str(ROOT / "desktop/scripts/build-core.py"))["extract_public_archive"]
         with tempfile.TemporaryDirectory() as folder:
@@ -51,10 +65,12 @@ class CorePackageTests(unittest.TestCase):
         namespace = runpy.run_path(str(ROOT / "desktop/scripts/stage-update.py"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            for name in ("setup.py", "pyproject.toml", "README.md", "README.en.md", "desktop/package.json", "desktop/package-lock.json", "xuloom/editions.json"):
+            for name in ("setup.py", "pyproject.toml", "README.md", "README.en.md", "desktop/package.json", "desktop/package-lock.json", "desktop/vite.config.ts", "desktop/vendor/anydive/app/main.js", "xuloom/editions.json"):
                 file = root / name; file.parent.mkdir(parents=True, exist_ok=True); file.write_text("{}")
             with patch.dict(namespace["source_hashes"].__globals__, ROOT=root):
                 before = namespace["source_hashes"]()
+                self.assertIn("desktop/vendor/anydive/app/main.js", before)
+                self.assertIn("desktop/vite.config.ts", before)
                 (root / "xuloom/editions.json").write_text('{"core":{}}')
                 after = namespace["source_hashes"]()
             self.assertNotEqual(before["xuloom/editions.json"], after["xuloom/editions.json"])

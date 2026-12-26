@@ -89,6 +89,112 @@ class RuntimeCheckpointTests(AdapterFixture):
         with SessionManager(cwd=engine.session_cwd) as other:
             other.acquire_writer(engine.session_id)
 
+    async def test_plain_tool_projection_reuses_the_receipt_barrier(self):
+        @tool(read_only=True)
+        def lookup():
+            """Return one saved observation."""
+            return "observation"
+
+        self.adapter.script = [model_response(tool_calls=[ToolCall("read", "lookup", {})]),
+                               model_response(text="done")]
+        async with self.engine(extra_tools=(lookup,)) as engine:
+            with patch.object(engine, "_persist_checkpoint", wraps=engine._persist_checkpoint) as save:
+                result = await engine.run("look up", sys_print_callback=quiet)
+            self.assertTrue(result.ok)
+            self.assertEqual(save.call_count, 6)
+            self.assertEqual(sum(1 for message in engine.messages if message.get("_is_tool_result")), 1)
+
+    async def test_parallel_read_receipts_rebuild_the_exact_batch_before_next_request(self):
+        from xuloom.core.tool_execution import restore_tool_activity
+
+        calls = []
+        for index in range(4):
+            name = f"{index}.txt"
+            (self.root / "work" / name).write_text(f"evidence-{index}", encoding="utf-8")
+            calls.append(ToolCall(f"read-{index}", "Read", {"file_path": name}))
+
+        def results(messages):
+            return [block for msg in messages if msg.get("_is_tool_result") for block in msg["content"]]
+
+        async with self.engine() as engine:
+            async def inspect_request(request):
+                with SessionManager(cwd=engine.session_cwd) as reader:
+                    state = reader.load_session_state(engine.session_id)
+                self.assertEqual(results(state["messages"]), [])
+                async with self.engine() as restored:
+                    restored.messages = state["messages"]
+                    restore_tool_activity(restored, state["metadata"])
+                    self.assertEqual(len(results(restored.messages)), 4)
+                    self.assertEqual(results(restored.messages), results(engine.messages))
+                    self.assertFalse(restored.in_progress_tools)
+                return model_response(text="done")
+
+            self.adapter.script = [model_response(tool_calls=calls), inspect_request]
+            outcome = await engine.run("Read the four files", sys_print_callback=quiet)
+            self.assertTrue(outcome.ok, outcome.text)
+            self.assertEqual(len(self.adapter.requests), 2)
+
+    async def test_additional_tool_feedback_keeps_the_projection_barrier(self):
+        from xuloom.core import tool_feedback
+
+        @tool(read_only=True)
+        def lookup():
+            """Return one saved observation."""
+            return "observation"
+
+        original = tool_feedback.observe
+
+        async def observe(engine, *args, **kwargs):
+            await original(engine, *args, **kwargs)
+            engine.tool_context["tool_feedback"] = {
+                "task": "fixture", "counts": {"failure": {"n": 1}}, "edits": [], "pending": [],
+            }
+
+        self.adapter.script = [model_response(tool_calls=[ToolCall("read", "lookup", {})]),
+                               model_response(text="done")]
+        async with self.engine(extra_tools=(lookup,)) as engine:
+            with patch("xuloom.core.engine_parts.loop.tool_feedback.observe", side_effect=observe), patch.object(
+                    engine, "_persist_checkpoint", wraps=engine._persist_checkpoint) as save:
+                result = await engine.run("look up", sys_print_callback=quiet)
+            self.assertTrue(result.ok)
+            self.assertEqual(save.call_count, 7)
+            with SessionManager(cwd=engine.session_cwd) as reader:
+                state = reader.load_session_state(engine.session_id)
+            self.assertEqual(state["metadata"]["tool_feedback"]["counts"], {"failure": {"n": 1}})
+
+    async def test_additional_projection_save_failure_stops_before_sampling(self):
+        from xuloom.core import tool_feedback
+
+        @tool(read_only=True)
+        def lookup():
+            """Return one saved observation."""
+            return "observation"
+
+        original = tool_feedback.observe
+
+        async def observe(engine, *args, **kwargs):
+            await original(engine, *args, **kwargs)
+            engine.tool_context["tool_feedback"] = {
+                "task": "fixture", "counts": {"failure": {"n": 1}}, "edits": [], "pending": [],
+            }
+
+        self.adapter.script = [model_response(tool_calls=[ToolCall("read", "lookup", {})]),
+                               model_response(text="must not be requested")]
+        async with self.engine(extra_tools=(lookup,)) as engine:
+            save = engine.session_manager.save_session_state
+
+            def persist(sid, messages, **kwargs):
+                if messages[-1].get("_is_tool_result"):
+                    return False
+                return save(sid, messages, **kwargs)
+
+            with patch("xuloom.core.engine_parts.loop.tool_feedback.observe", side_effect=observe), patch.object(
+                    engine.session_manager, "save_session_state", persist):
+                result = await engine.run("look up", sys_print_callback=quiet)
+            self.assertFalse(result.ok)
+            self.assertEqual(result.reason, "persistence_error")
+            self.assertEqual(len(self.adapter.requests), 1)
+
     async def test_read_checkpoints_keep_both_barriers_and_yield(self):
         observed, notified, ticks = [], [], []
 

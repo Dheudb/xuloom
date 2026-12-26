@@ -9,6 +9,13 @@ if TYPE_CHECKING:
     from xuloom.core.engine_state import EngineState
 
 
+SHARED_MANAGER_FIELDS = (
+    "session_manager", "sync_tool_jobs", "lsp_manager", "sandbox_manager", "browser_manager",
+    "shell_task_manager", "incremental_write_queue", "memory_file_manager", "artifact_tracker",
+    "content_replacement_manager", "command_sessions",
+)
+
+
 class InitialLoopState(TypedDict):
     max_turns: int | None
     turn_count: int

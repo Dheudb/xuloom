@@ -38,7 +38,7 @@ export default function ComputerUseSettings() {
           onChange={event => void toggle(event.target.checked)} />
         {t("启用 Windows 桌面操控")}
       </label>
-      <p className="fine-print">{t("对新开的本机会话生效。操作前会请求窗口授权，截图会发送给所选模型。操作时使用你的鼠标和键盘，可随时停止任务。")}</p>
+      <p className="fine-print">{t("对新开的本机会话生效。窗口标题和截图会发送给所选模型；操作前会请求窗口授权。操作时使用你的鼠标和键盘，可随时停止任务。")}</p>
     </>}
     {error && <p role="alert" className="error">{tServer(error)}</p>}
   </section>;

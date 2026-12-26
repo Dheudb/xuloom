@@ -55,11 +55,21 @@ class NeutralFrameworkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.subagent_registry, [])
 
     async def test_plan_guidance_has_no_mandatory_software_exploration_or_agent_count(self):
+        self.engine.set_mode("plan")
+        summary = self.engine.plan_manager.render_prompt_summary()
         plan = self.engine.attachment_collector._build_plan_mode_reminder("plan", "", 1, plan_file_path="plan.md")
         for text in ("codebase", "at least 1 Plan agent", "up to 3 Explore", "phase is MANDATORY"):
-            self.assertNotIn(text, plan["content"])
-        self.assertIn("checks appropriate to the domain", plan["content"])
-        self.assertIn("exit_plan_mode", plan["content"])
+            self.assertNotIn(text, summary + plan["content"])
+        self.assertIn("checks appropriate to the domain", summary)
+        self.assertIn("exit_plan_mode", summary)
+        self.assertIn("Entered Plan Mode", plan["content"])
+        self.assertNotIn("Plan Workflow", plan["content"])
+        self.assertIsNone(self.engine.attachment_collector._build_plan_mode_reminder(
+            "plan", "", 2, plan_file_path="plan.md"))
+        sparse = self.engine.attachment_collector._build_plan_mode_reminder(
+            "plan", "", 5, plan_file_path="plan.md")
+        self.assertEqual(sparse["_attachment_type"], "plan_mode_sparse")
+        self.assertNotIn("Plan Workflow", sparse["content"])
 
     async def test_discovering_specialized_tools_does_not_grant_execution_permission(self):
         specialized = {"repl_tool", "sandbox_tool", "notebook_edit_tool", "team_create_tool"}
@@ -93,7 +103,11 @@ class NeutralFrameworkTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("executable checks", SkillRegistry(self.root).read("code-development"))
         generic = AgentRegistry(self.root).resolve("general-purpose")
         self.assertNotIn("searching for code", generic["system_prompt"].lower())
-        self.assertIn("Respond directly", generic["system_prompt"])
+        from xuloom.agents.role_runtime import role_prompt
+        rendered = role_prompt(generic, SkillRegistry(self.root))
+        self.assertIn("For simple conversational assignments, respond directly", rendered)
+        self.assertEqual(rendered.count("Parent conversation is reference"), 0)
+        self.assertIn("required output", rendered)
 
     async def test_cli_and_streamed_selections_load_the_same_native_skill_once(self):
         for streamed in (False, True):

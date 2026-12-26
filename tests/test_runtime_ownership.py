@@ -2,6 +2,7 @@
 from unittest.mock import patch
 
 from tests.test_model_adapters import AdapterFixture
+from xuloom.core.engine import QueryEngine
 from xuloom.core.run_result import PersistenceError
 
 
@@ -103,6 +104,17 @@ class RuntimeStateTests(AdapterFixture):
                 manager.release_writer()
             async with self.engine(agent_depth=1) as child:
                 child.session_manager = parent.session_manager
+            self.assertTrue(parent.session_manager.owns_writer(parent.session_id))
+
+            async with QueryEngine(parent.config.replace(agent_depth=1), _shared_managers={
+                    "session_manager": parent.session_manager}) as borrowed:
+                def restore(sid, _state):
+                    borrowed.session_id = sid
+                    return True
+                with patch.object(parent.session_manager, "load_session_state", return_value={}), \
+                        patch.object(borrowed, "_restore_session", side_effect=restore):
+                    self.assertTrue(borrowed.load_session("borrowed-target"))
+                self.assertTrue(parent.session_manager.owns_writer(parent.session_id))
             self.assertTrue(parent.session_manager.owns_writer(parent.session_id))
 
     async def test_restore_rollback_keeps_custom_context_and_manager_identity(self):

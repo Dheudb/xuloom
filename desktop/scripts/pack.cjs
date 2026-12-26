@@ -41,6 +41,7 @@ for (const name of ["dist", "electron"])
   fs.cpSync(path.join(root, name), path.join(application, name), {
     recursive: true,
   });
+execFileSync(process.execPath, [path.join(__dirname, "bundle-anydive.cjs"), application], { stdio: "inherit" });
 const metadata = JSON.parse(
   fs.readFileSync(path.join(root, "package.json"), "utf8"),
 );

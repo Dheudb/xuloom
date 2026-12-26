@@ -207,7 +207,9 @@ class CommandSessions:
                     if observed != previous:
                         last_change = now
                     previous, last_sample = observed, now
-                    row["tree_sample"] = sample
+                    # Live cycle counts are only comparable inside this job.
+                    # Keep cumulative CPU and I/O as the public receipt.
+                    row["tree_sample"] = {key: value for key, value in sample.items() if key != "live_cpu_cycles"}
                     # A quiet foreground wait may yield control for inspection
                     # once. Never infer a deadlock or stop on sampling alone.
                     review = row.get("_review")

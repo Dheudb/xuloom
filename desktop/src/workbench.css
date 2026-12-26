@@ -149,6 +149,13 @@ a, .markdown-link, .inline-file-link { color: var(--link); text-decoration-color
 .composer textarea { font-size: 15px; line-height: 1.75; min-height: 70px; padding: 17px 20px 12px; }
 .composer-toolbar { padding: 0 13px 13px; gap: 8px; }
 .composer-options { gap: 3px; flex-wrap: wrap; }
+.pilot-toggle { display: grid; place-items: center; width: 28px; height: 28px; color: var(--text-secondary); border-radius: 7px; }
+.pilot-toggle:hover, .pilot-toggle[aria-expanded="true"], .pilot-popover button:hover { background: var(--surface-hover); }
+.pilot-popover { position: absolute; z-index: 16; bottom: calc(100% + 6px); right: 0; padding: 12px; border-radius: 12px;
+  width: min(300px, 100%); max-height: 52vh; overflow-y: auto; color: var(--text); background: var(--surface);
+  border: 1px solid var(--line); box-shadow: var(--shadow-composer); font-size: 13px; }
+.pilot-popover p { margin: 6px 0; white-space: normal; line-height: 1.5; color: var(--text-secondary); }
+.pilot-popover button { width: 100%; text-align: left; padding: 8px; border-radius: 7px; }
 .composer { border-radius: 26px; container-type: inline-size; }
 .composer textarea { min-height: 76px; padding: 18px 20px 12px; }
 .composer-add { display: contents; }
@@ -218,6 +225,13 @@ a, .markdown-link, .inline-file-link { color: var(--link); text-decoration-color
 .composer-options select.full-access { background: var(--permission-soft); color: var(--permission); border-radius: 7px; }
 .toolbar-divider { background: var(--line); margin: 0 5px; }
 .send-button { width: 34px; height: 34px; border-radius: 50%; }
+.voice-button { width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text-secondary); flex: none; }
+.voice-button:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.voice-button.listening { background: var(--danger-soft, #fde9e7); color: var(--danger); animation: voice-pulse 1.4s ease-in-out infinite; }
+.voice-button:disabled { color: var(--text-muted); opacity: .65; }
+.voice-status { color: var(--text-muted); font-size: 11px; white-space: nowrap; }
+.voice-status.listening { color: var(--danger); }
+@keyframes voice-pulse { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--danger) 12%, transparent); } }
 .send-button:disabled { background: var(--surface-active); color: var(--text-muted); }
 .send-button.stop { background: var(--surface-hover); color: var(--text); }
 .send-button.stop:hover { background: var(--surface-active); }

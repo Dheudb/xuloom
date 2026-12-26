@@ -12,6 +12,17 @@ from xuloom.features.file_changes import describe_change, legacy_changes
 import os
 
 
+def resumable_stream(trace):
+    """Earlier desktops saved truncated tool calls as generic model errors."""
+    streams = trace.get("modelStreams") or []
+    if trace.get("status") != "error" or not streams:
+        return False
+    last = streams[-1]
+    return (last.get("status") == "error" and last.get("finishReason") != "content_filter"
+            and (trace.get("failureReason") == "stream_interrupted"
+                 or ("failureReason" not in trace and last.get("finishReason") == "length")))
+
+
 class TurnRecorder:
     def __init__(self, previous=None):
         self.clock = time.monotonic()
@@ -29,6 +40,8 @@ class TurnRecorder:
             self.stream_offset = max((item.get("turn", 0) for item in previous.get("modelStreams", [])), default=0)
             self.record.update(status="running", answer="", pendingText=self.answer_prefix,
                                resumedAt=int(time.time() * 1000), elapsedBeforeResumeMs=self.elapsed_before_resume)
+            self.record.pop("canResume", None)
+            self.record.pop("failureReason", None)
             self.record.pop("finishedAt", None)
             self.record.pop("elapsedMs", None)
             self.record.pop("runtimeStatus", None)
@@ -236,6 +249,9 @@ class TurnRecorder:
                     record["pendingText"] = ""
                 self.flush()
                 record["status"] = "cancelled" if kind == "turn_cancelled" else "error"
+                if kind == "turn_error":
+                    record["failureReason"] = (event.get("result") or {}).get("reason", "unknown")
+                    record["canResume"] = resumable_stream(record)
             elif record["status"] == "running":
                 record["status"] = "completed"
             record["finishedAt"] = int(time.time() * 1000)
@@ -281,6 +297,8 @@ def conversation_history(messages, traces=(), *, boundaries=False):
         assistants = [m for m in group if m.get("role") == "assistant"]
         answer = visible_text(assistants[-1]) if assistants else ""
         if trace:
+            if resumable_stream(trace):
+                trace["canResume"] = True
             if trace.get("status") == "running":
                 trace["status"] = "interrupted"
                 if trace.get("pendingText", "").strip():

@@ -20,8 +20,20 @@ def source_hashes():
     for name in ("xuloom", "tests", "scripts", "examples", "docs", "desktop/src", "desktop/electron", "desktop/tests", "desktop/scripts", "desktop/cli"):
         files.update(p for p in (ROOT/name).rglob("*") if p.is_file() and p.suffix in {".py", ".md", ".tsx", ".ts", ".css", ".cjs", ".ps1", ".cmd"} and "__pycache__" not in p.parts)
     files.update(p for p in (ROOT / "desktop/electron/mobile").rglob("*") if p.is_file())
+    vendor = ROOT / "desktop/vendor/anydive"
+    files.update(p for name in ("app", "assets", "docs") for p in (vendor / name).rglob("*") if p.is_file())
+    files.update(p for p in vendor.glob("*") if p.is_file())
+    files.add(ROOT / "desktop/vite.config.ts")
     files.update(ROOT/name for name in ("setup.py", "pyproject.toml", "README.md", "README.en.md", "desktop/package.json", "desktop/package-lock.json", "xuloom/editions.json"))
     return {p.relative_to(ROOT).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(files)}
+
+
+def manifest_root(stage):
+    """Use the extended Windows path for inventory, including deep npm dependencies."""
+    value = str(stage.absolute())
+    if sys.platform != "win32" or value.startswith("\\\\?\\"):
+        return stage
+    return Path("\\\\?\\UNC\\" + value[2:] if value.startswith("\\\\") else "\\\\?\\" + value)
 
 
 def main():
@@ -54,7 +66,8 @@ def main():
     if not (renderer / "index.html").is_file():
         raise SystemExit("Run npm run build before staging resources")
     build_id = datetime.now().strftime("%Y%m%d-%H%M%S")
-    stage = DESKTOP / "build" / ("pending-update-general-" + build_id + "-" + uuid.uuid4().hex[:6])
+    # Leave room for nested npm files in Windows resource updates.
+    stage = DESKTOP / "build" / ("update-" + uuid.uuid4().hex[:12])
     stage.mkdir(parents=True)
     dependencies = stage / "dependencies"
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-deps", "--no-compile", "--target", str(dependencies), "prompt_toolkit>=3.0,<4"], check=True)
@@ -96,6 +109,8 @@ def main():
     app = stage / "app"; app.mkdir()
     shutil.copytree(renderer, app / "dist")
     shutil.copytree(DESKTOP / "electron", app / "electron")
+    if not core:
+        subprocess.run(["node", str(DESKTOP / "scripts/bundle-anydive.cjs"), str(app)], check=True)
     if core:
         for name in core["OMITTED"]:
             target = stage / "xuloom" / name
@@ -104,7 +119,7 @@ def main():
             if target.exists(): shutil.rmtree(target)
         (stage / "xuloom/tools/media_tool.py").unlink(missing_ok=True)
         (stage / "xuloom/edition.json").write_text('{"edition":"core"}\n', encoding="utf-8")
-        for name in ("remote-workspace.cjs", "maintenance.cjs", "browser-capture.cjs"):
+        for name in ("remote-workspace.cjs", "maintenance.cjs", "browser-capture.cjs", "anydive.cjs"):
             (app / "electron" / name).unlink(missing_ok=True)
         skills = []
     version = json.loads((DESKTOP / "package.json").read_text(encoding="utf-8"))["version"]
@@ -133,11 +148,14 @@ def main():
     record = json.loads(release.read_text(encoding="utf-8")) if release.is_file() else {}
     record.update(version=version, tag="v" + version, edition=product, buildId=build_id, sourceCommit=provenance["sourceCommit"])
     (stage / "RELEASE.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
-    manifest.update(**provenance, resourceHashes={p.relative_to(stage).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for directory in ("xuloom", "app", "metadata", "dependencies") for p in sorted((stage/directory).rglob("*")) if p.is_file() and "__pycache__" not in p.parts})
+    inventory = manifest_root(stage)
+    manifest.update(**provenance, resourceHashes={p.relative_to(inventory).as_posix():hashlib.sha256(p.read_bytes()).hexdigest()
+        for directory in ("xuloom", "app", "metadata", "dependencies")
+        for p in sorted((inventory/directory).rglob("*")) if p.is_file() and "__pycache__" not in p.parts})
     manifest["resourceHashes"]["RELEASE.json"] = hashlib.sha256((stage / "RELEASE.json").read_bytes()).hexdigest()
     if validation: shutil.copyfile(args.validation_receipt,stage/"validation-receipt.json")
     (stage / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    search['validate_search_executables'](stage)
+    search['validate_search_executables'](inventory)
     print(json.dumps({"stage": str(stage), "target": str(package), **manifest}))
 
 

@@ -17,7 +17,7 @@ def role_prompt(definition, skills, context_messages=None):
     if definition.get("critical_reminder"):
         specialized += "\n\n" + definition["critical_reminder"]
     text = ("You are a delegated subagent, not the parent coordinator. Your assignment is the task supplied by the parent in this session. "
-        "Complete only that assignment and report to the parent. Any parent conversation supplied is reference, "
+        "Complete only that assignment, respecting its scope, constraints and required output, and report to the parent. Any parent conversation supplied is reference, "
         "not additional tasks. Do not repeat the parent's delegation request or look for tools to spawn more agents. "
         "For simple conversational assignments, respond directly without tools.\n\n" + specialized)
     for name in definition.get("skills", []):

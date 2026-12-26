@@ -1,0 +1,58 @@
+#pointer {
+  left: -4px;
+  top: -4px;
+  z-index: 1;
+  will-change: transform;
+  filter: drop-shadow(0 2px 3px #071a445c);
+}
+#pointer::before {
+  content: "";
+  position: absolute;
+  inset: -10px auto auto -10px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #467bff44;
+  border: 1px solid #ffffffcc;
+  z-index: -1;
+}
+.ripple {
+  margin: -14px;
+  width: 28px;
+  height: 28px;
+  border: 3px solid #396aff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px white;
+  background: #467bff22;
+  animation: feedback 0.65s ease-out both;
+}
+.scroll-cue {
+  margin: 12px 0 0 -25px;
+  border: none;
+  box-shadow: none;
+  background: none;
+  color: #315ffa;
+  font: bold 22px/1 system-ui;
+  text-shadow: 0 1px 2px white;
+  animation-duration: 0.72s;
+}
+@keyframes feedback {
+  from {
+    transform: scale(0.6);
+    opacity: 1;
+  }
+  to {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ripple {
+    animation-name: fade-feedback;
+  }
+}
+@keyframes fade-feedback {
+  to {
+    opacity: 0;
+  }
+}

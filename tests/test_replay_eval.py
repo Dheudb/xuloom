@@ -184,6 +184,79 @@ class EvalTests(Isolated):
         self.assertEqual(report.to_dict()["passed"], 1)
         self.assertFalse(report.ok)
 
+    async def test_tool_trace_sequence_and_duplicate_budgets(self):
+        responses = []
+        for _ in range(2):
+            responses.extend([
+                model_response(tool_calls=[ToolCall("w1", "file_write_tool", {"file_path": "x.txt", "content": "private"})]),
+                model_response(tool_calls=[ToolCall("w2", "file_write_tool", {"file_path": "x.txt", "content": "private"})]),
+                model_response(text="done"),
+            ])
+        cases = []
+        for index, duplicate_limit in enumerate((1, 0)):
+            cases.append(EvalCase(f"trace-{index}", "write twice", checks=[
+                {"type": "ok"},
+                {"type": "tool_sequence", "names": ["file_write_tool", "file_write_tool"]},
+                {"type": "max_tool_calls", "value": 2},
+                {"type": "max_duplicate_tool_calls", "value": duplicate_limit},
+            ]))
+        with ScriptedModel(responses) as model:
+            report = await run_eval(cases, model.config(self.base))
+        first, second = report.cases
+        self.assertTrue(first.passed, first)
+        self.assertFalse(second.passed)
+        self.assertEqual(first.tool_calls, 2)
+        self.assertEqual(first.duplicate_tool_calls, 1)
+        self.assertEqual((first.duplicate_tool_attempts, first.duplicate_tool_executions), (1, 1))
+        self.assertEqual((first.tool_executions, first.rejected_tool_calls), (2, 0))
+        self.assertEqual(first.tools, ["file_write_tool"])
+        self.assertEqual([row["event"] for row in first.tool_trace],
+                         ["scheduled", "started", "result", "scheduled", "started", "result"])
+        self.assertNotIn("private", json.dumps(first.tool_trace))
+        self.assertNotIn("input", json.dumps(first.tool_trace))
+        failed = [check for check in second.checks if not check["passed"]]
+        self.assertEqual([check["type"] for check in failed], ["max_duplicate_tool_calls"])
+
+    async def test_bad_call_budget_does_not_abort_the_batch(self):
+        cases = []
+        for kind in ("max_tool_calls", "max_duplicate_tool_calls"):
+            for value in (None, False, -1, 1.5, "1", []):
+                spec = {"id": str(len(cases)), "prompt": "answer", "checks": [{"type": kind, "value": value}]}
+                cases.append(EvalCase.from_dict(spec))
+        cases.append(EvalCase("missing", "answer", checks=[{"type": "max_tool_calls"}]))
+        cases.append(EvalCase("valid", "answer", checks=[{"type": "max_tool_calls", "value": 0}]))
+        with ScriptedModel([model_response(text="done") for _ in cases]) as model:
+            report = await run_eval(cases, model.config(self.base))
+        self.assertEqual(report.passed, 1)
+        self.assertTrue(report.cases[-1].passed)
+        for row in report.cases[:-1]:
+            self.assertEqual(row.requests, 0)
+            self.assertFalse(row.checks[0]["passed"])
+            self.assertIn("non-negative integer", row.checks[0]["detail"])
+
+    async def test_rejected_attempts_are_not_executions(self):
+        calls = [ToolCall(str(i), "Write", {}) for i in range(2)]
+        with ScriptedModel([model_response(tool_calls=calls), model_response(text="done")]) as model:
+            report = await run_eval([EvalCase("bad", "write")], model.config(self.base))
+        row = report.cases[0]
+        self.assertEqual((row.tool_calls, row.duplicate_tool_attempts, row.rejected_tool_calls), (2, 1, 2))
+        self.assertEqual((row.tool_executions, row.duplicate_tool_executions), (0, 0))
+        self.assertEqual(row.duplicate_tool_calls, row.duplicate_tool_attempts)
+
+    async def test_cached_call_has_a_terminal_trace_without_reexecution(self):
+        calls = [model_response(tool_calls=[ToolCall("same", "Read", {"file_path": "source.txt"})])
+                 for _ in range(2)]
+        with ScriptedModel([*calls, model_response(text="done")]) as model:
+            report = await run_eval([EvalCase("cache", "read", files={"source.txt": "private"})],
+                                    model.config(self.base))
+        row = report.cases[0]
+        self.assertEqual([item["event"] for item in row.tool_trace],
+                         ["scheduled", "started", "result", "scheduled", "cached"])
+        self.assertEqual((row.tool_calls, row.tool_executions, row.cached_tool_calls), (2, 1, 1))
+        self.assertEqual((row.duplicate_tool_executions, row.rejected_tool_calls), (0, 0))
+        self.assertNotIn("private", json.dumps(row.tool_trace))
+        self.assertNotIn("source.txt", json.dumps(row.tool_trace))
+
     async def test_case_paths_cannot_leave_the_workspace(self):
         with ScriptedModel([model_response(text="ok")]) as model:
             report = await run_eval([EvalCase("escape", "hi", checks=[{"type": "file_exists", "path": "../../etc/passwd"}])],

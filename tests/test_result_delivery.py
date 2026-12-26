@@ -29,6 +29,19 @@ class ResultWireTests(AdapterFixture):
                     self.assertFalse(result["is_error"])
                     self.assertIn("Error:", result["content"])
 
+    async def test_short_engine_delivery_does_not_build_tool_vocabulary(self):
+        from xuloom.core.tool_catalog import visible
+        from xuloom.core.tool_execution import _deliver
+
+        async with self.engine() as engine:
+            engine.tool_context.pop("_wire_tools", None)
+            with patch("xuloom.core.tool_names.visible", wraps=visible) as calculate:
+                delivery, cancelled = await _deliver(engine, "short result", "fixture", {}, None, True)
+        self.assertFalse(cancelled)
+        self.assertIsNone(delivery.delivery_error)
+        self.assertIn("short result", delivery.text)
+        self.assertEqual(calculate.call_count, 0)
+
     async def test_explicit_old_envelope_survives_function_tool(self):
         @tool(read_only=True)
         async def probe():
@@ -111,6 +124,21 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         Image.new("RGB", (5, 2)).save(buffer, "PNG")
         return {"type": "image", "source": {"type": "base64", "media_type": "image/png",
                 "data": base64.b64encode(buffer.getvalue()).decode("ascii")}}
+
+    async def test_lazy_reader_is_used_only_for_spilled_results_on_owner_loop(self):
+        calls = []
+
+        def reader():
+            calls.append(threading.get_ident())
+            return "ReadAlias"
+
+        short = await self.send("short", reader=reader)
+        self.assertIn("short", short.text)
+        self.assertEqual(calls, [])
+
+        large = await self.send("x" * 6000, reader=reader)
+        self.assertEqual(calls, [threading.get_ident()])
+        self.assertIn("ReadAlias", large.text)
 
     async def test_archive_is_off_loop_and_registration_is_on_owner_loop(self):
         from xuloom.core.storage import atomic_text

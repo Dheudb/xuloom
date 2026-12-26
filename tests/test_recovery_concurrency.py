@@ -126,6 +126,36 @@ class RecoveryConcurrencyTests(AdapterFixture):
         await asyncio.wait_for(held.wait(), 5)
         return task, release
 
+    async def test_full_edit_does_not_inherit_unrelated_confirmation(self):
+        from xuloom.desktop.prompt_edit import replace_latest_turn
+        from xuloom.core.tool_execution import _input_digest
+        async with self.engine(collaboration_mode="auto") as engine:
+            engine.require_writer()
+            self.setup_worker(engine)
+            manager = engine.permission_manager
+            manager.approval_policy.set_mode("full")
+            prompt = AsyncMock(return_value="deny")
+            engine.set_permission_handler(prompt)
+            owner = engine.messages[-1]["_uuid"]
+            engine.in_progress_tools["old"] = {"tool_name": "command_tool", "tool_use_id": "old",
+                "phase": "executing", "user_turn_id": owner, "recovery_uncertain": True,
+                "input_digest": _input_digest("command_tool", {"command": "old"})}
+            replace_latest_turn(engine, owner)
+            engine.messages.append(create_user_message("new task"))
+            result = await engine.agents("send", agent_id="child", prompt="B")
+            prompt.assert_not_awaited()
+            self.assertTrue(result["ok"], result)
+            self.assertIn("old", engine.in_progress_tools)
+            old = engine.in_progress_tools["old"]
+            # Older builds have the revision file but no edited_turn field.
+            old.pop("edited_turn")
+            restore_tool_activity(engine, {"tool_activity": {"in_progress": {"old": old}}})
+            self.assertTrue(engine.in_progress_tools["old"]["edited_turn"])
+            from xuloom.core.tool_execution import execute_tool
+            await execute_tool(engine, {"type": "tool_use", "id": "retry", "name": "command_tool",
+                                   "input": {"command": "old"}}, sys_print_callback=lambda _: None)
+            prompt.assert_awaited_once()
+
     async def test_uncertain_during_hook_requires_approval(self):
         await self.check_approval("hook")
 

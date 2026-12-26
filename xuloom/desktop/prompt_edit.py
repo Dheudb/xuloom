@@ -21,6 +21,14 @@ def replace_latest_turn(engine, message_id):
         "artifacts": engine.artifact_tracker.export_state()})
     messages, traces = engine.messages, engine.turn_traces
     references = copy.deepcopy(engine.artifact_tracker.references)
+    pending = [r for r in getattr(engine, "in_progress_tools", {}).values()
+               if r.get("user_turn_id") == message_id and r.get("recovery_uncertain") and not r.get("edited_turn")]
+    for row in pending:
+        row["edited_turn"] = True
+    archived = [r for r in getattr(engine, "recent_tool_activity", [])
+                if r.get("user_turn_id") == message_id and not r.get("compacted")]
+    for row in archived:
+        row["compacted"] = True
     engine.artifact_tracker.references.pop(message_id, None)
     engine.messages = copy.deepcopy(messages[:index])
     engine.turn_traces = [trace for trace in traces if trace.get("userMessageId") != message_id]
@@ -31,6 +39,10 @@ def replace_latest_turn(engine, message_id):
             raise OSError("Could not save the edited conversation")
     except Exception:
         engine.messages, engine.turn_traces = messages, traces
+        for row in pending:
+            row.pop("edited_turn", None)
+        for row in archived:
+            row.pop("compacted", None)
         engine.artifact_tracker.references = references
         engine._sync_message_context()
         raise

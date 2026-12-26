@@ -6,7 +6,7 @@ messages before each model turn. Mirrors Claude Code's utils/attachments.ts.
 
 Attachment types:
   - file_change_delta: diffs of files modified since last turn
-  - plan_mode_reminder: plan mode workflow instructions
+  - plan_mode_reminder: plan mode transitions and sparse state reminders
   - todo_reminder: nudge to use todo_write_tool for complex tasks
   - agent_listing: available agent types for agent_tool
   - diagnostics: compiler/linter warnings from LSP
@@ -182,7 +182,7 @@ class AttachmentCollector:
         plan_file_path: str = "",
         plan_exists: bool = False,
     ) -> Optional[dict]:
-        """Inject plan mode instructions — full on first injection, sparse after."""
+        """Announce transitions; the system prompt owns the complete workflow."""
         if plan_mode != "plan":
             if self._plan_mode_injected:
                 plan_ref = ""
@@ -196,71 +196,21 @@ class AttachmentCollector:
                 return {"role": "user", "content": content, "_is_meta": True, "_attachment_type": "plan_mode_exit"}
             return None
 
-        if self._plan_mode_injected and (turn_count % 5 != 0):
+        if self._plan_mode_injected:
+            if turn_count % 5 != 0:
+                return None
             content = _wrap_reminder(
-                f"Plan mode still active (see full instructions earlier in conversation). "
-                f"Read-only except plan file at {plan_file_path}. "
-                f"End turns with ask_user_question_tool (for clarifications) or exit_plan_mode (for plan approval). "
-                f"Never ask about plan approval via text or ask_user_question_tool."
+                "Plan mode remains active. Follow the current plan-mode instructions in the system prompt. "
+                f"Only the plan file at {plan_file_path} may be written."
             )
             return {"role": "user", "content": content, "_is_meta": True, "_attachment_type": "plan_mode_sparse"}
 
         self._plan_mode_injected = True
-
-        if plan_exists:
-            plan_file_info = (
-                f"A plan file already exists at {plan_file_path}. "
-                f"You can read it and make incremental edits using the file_edit_tool."
-            )
-        else:
-            plan_file_info = (
-                f"No plan file exists yet. You should create your plan at {plan_file_path} "
-                f"using the file_write_tool."
-            )
-
-        lines = [
-            "Plan mode is active. The user indicated that they do not want you to execute yet "
-            "-- you MUST NOT make any edits (with the exception of the plan file mentioned below), "
-            "run any non-readonly tools (including changing configs or making commits), or otherwise "
-            "make any changes to the system. This supercedes any other instructions you have received.",
-            "",
-            "## Plan File Info:",
-            plan_file_info,
-            "You should build your plan incrementally by writing to or editing this file. "
-            "NOTE that this is the only file you are allowed to edit — other than this you are "
-            "only allowed to take READ-ONLY actions.",
-            "",
-            "## Plan Workflow",
-            "",
-            "### Phase 1: Initial Understanding & Research",
-            "Goal: Gain a comprehensive understanding of the user's request through exploration, "
-            "research, and clarification only when needed for this goal.",
-            "Use relevant supplied material and sources; do not assume a repository or workspace search is needed.",
-            "Delegate only useful independent investigations, never to meet a minimum agent count.",
-            "",
-            "### Final Plan",
-            f"Goal: Write your final plan to the plan file (the only file you can edit: {plan_file_path}).",
-            "Include the user's goal, constraints, relevant evidence, proposed steps and checks appropriate to the domain.",
-            "Distinguish confirmed facts, assumptions and unresolved dependencies. Keep the plan proportionate to the task.",
-            "",
-            "### Call exit_plan_mode",
-            "At the end of your turn, once needed clarifications are resolved and you are happy "
-            "with your final plan file — you should always call exit_plan_mode to indicate to the "
-            "user that you are done planning.",
-            "This is critical — your turn should only end with either using ask_user_question_tool "
-            "OR calling exit_plan_mode. Do not stop unless it's for these 2 reasons.",
-            "",
-            "**Important:** Use ask_user_question_tool ONLY to clarify requirements or choose between "
-            "approaches. Use exit_plan_mode to request plan approval. Do NOT ask about plan approval "
-            "in any other way — no text questions, no ask_user_question_tool. Phrases like "
-            "\"Is this plan okay?\", \"Should I proceed?\" MUST use exit_plan_mode.",
-            "",
-            "NOTE: At any point in time through this workflow you should feel free to ask the user "
-            "questions or clarifications using ask_user_question_tool. Don't make large assumptions "
-            "about user intent.",
-        ]
-
-        content = _wrap_reminder("\n".join(lines))
+        content = _wrap_reminder(
+            "## Entered Plan Mode\n\n"
+            "Plan mode is now active. Follow the current plan-mode constraints and workflow in the system prompt. "
+            f"The plan file is {plan_file_path}."
+        )
         return {"role": "user", "content": content, "_is_meta": True, "_attachment_type": "plan_mode_reminder"}
 
     def _build_todo_reminder(

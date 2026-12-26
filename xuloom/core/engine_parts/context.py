@@ -3,7 +3,7 @@ from typing import Any, Optional
 import json
 import logging
 import os
-from xuloom.core.messages import create_user_message
+from xuloom.core.messages import create_user_message, plan_summary
 from xuloom.core.engine_state import EngineState
 
 _logger = logging.getLogger("xuloom.core.engine")
@@ -378,7 +378,7 @@ class ContextManagementMixin(EngineState):
                 "workers": [{key: row.get(key) for key in ("agent_id", "status", "phase", "turn")} for row in self.subagent_registry],
                 "in_progress_tools": self.in_progress_tools}, ensure_ascii=False))
 
-        plan_content = self.plan_manager.render_prompt_summary()
+        plan_content = plan_summary(self)
         if plan_content:
             plan_tokens = len(plan_content) // 4
             if plan_tokens <= budget_remaining:

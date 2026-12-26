@@ -41,7 +41,23 @@ async def main(root, phase):
     engine.available_tools[tool.name] = tool
     engine.permission_manager.approval_policy.set_mode("full")
     block = {"type": "tool_use", "id": "crash-call", "name": tool.name, "input": {"value": "one-effect"}}
-    engine.messages = [create_user_message("Execute exactly one effect"), create_assistant_message([block])]
+    assistant = create_assistant_message([block])
+    engine.messages = [create_user_message("Execute exactly one effect"), assistant]
+    if phase == "after_final_answer":
+        engine.messages = [create_user_message("Return an answer"),
+                           create_assistant_message([{"type": "text", "text": "FINAL_CANDIDATE"}])]
+        await engine._confirm_checkpoint()
+        os._exit(87)
+    if phase == "after_pairing":
+        await engine._confirm_checkpoint()
+        def paired(event):
+            if event.get("type") == "tool_protocol_stats":
+                os._exit(87)
+        from types import SimpleNamespace
+        await engine._run_tool_phase(SimpleNamespace(stop_reason="tool_use"), [block], assistant, [],
+                                     {"active_model": "fixture"}, {"input_failures": 0}, 1,
+                                     lambda _: None, paired)
+        raise AssertionError("Crash point was not reached")
     original = engine.persist_session_state
     def save():
         ok = original()

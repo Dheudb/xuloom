@@ -1,0 +1,489 @@
+{
+  "af": {
+    "down": ["Rollees af", "Blaai af"],
+    "up": ["Rollees op", "Blaai op"],
+    "listening": "Luister",
+    "working": "Besig",
+    "done": "Klaar"
+  },
+  "am": {
+    "down": "ወደ ታች ሸብልል",
+    "up": "ወደ ላይ ሸብልል",
+    "listening": "እየሰማሁ ነው",
+    "working": "በሂደት ላይ",
+    "done": "ተጠናቋል"
+  },
+  "ar": {
+    "down": ["مرر للأسفل", "مرر لأسفل", "مرر إلى الأسفل", "انزل للأسفل"],
+    "up": ["مرر للأعلى", "مرر لأعلى", "مرر إلى الأعلى", "اصعد للأعلى"],
+    "listening": "أستمع",
+    "working": "جارٍ التنفيذ",
+    "done": "تم"
+  },
+  "az": {
+    "down": "Aşağı sürüşdür",
+    "up": "Yuxarı sürüşdür",
+    "listening": "Dinləyirəm",
+    "working": "İcra olunur",
+    "done": "Hazırdır"
+  },
+  "bg": {
+    "down": "Превърти надолу",
+    "up": "Превърти нагоре",
+    "listening": "Слушам",
+    "working": "Работя",
+    "done": "Готово"
+  },
+  "bn": {
+    "down": ["নিচে স্ক্রল করো", "নিচে স্ক্রল করুন"],
+    "up": ["উপরে স্ক্রল করো", "উপরে স্ক্রল করুন"],
+    "listening": "শুনছি",
+    "working": "কাজ চলছে",
+    "done": "হয়েছে"
+  },
+  "ca": {
+    "down": "Desplaça’t cap avall",
+    "up": "Desplaça’t cap amunt",
+    "listening": "Escoltant",
+    "working": "En curs",
+    "done": "Fet"
+  },
+  "cs": {
+    "down": ["Přejdi dolů", "Posuň stránku dolů"],
+    "up": ["Přejdi nahoru", "Posuň stránku nahoru"],
+    "listening": "Poslouchám",
+    "working": "Pracuji",
+    "done": "Hotovo"
+  },
+  "da": {
+    "down": "Rul ned",
+    "up": "Rul op",
+    "listening": "Lytter",
+    "working": "Arbejder",
+    "done": "Færdig"
+  },
+  "de": {
+    "down": ["Scrolle nach unten", "Scroll nach unten", "Nach unten scrollen"],
+    "up": ["Scrolle nach oben", "Scroll nach oben", "Nach oben scrollen"],
+    "listening": "Hört zu",
+    "working": "In Arbeit",
+    "done": "Erledigt"
+  },
+  "el": {
+    "down": ["Κάνε κύλιση προς τα κάτω", "Κύλιση προς τα κάτω"],
+    "up": ["Κάνε κύλιση προς τα πάνω", "Κύλιση προς τα πάνω"],
+    "listening": "Ακούω",
+    "working": "Επεξεργασία",
+    "done": "Έτοιμο"
+  },
+  "en": {
+    "down": "Scroll down",
+    "up": "Scroll up",
+    "listening": "Listening",
+    "working": "Working",
+    "done": "Done"
+  },
+  "es": {
+    "down": [
+      "Desplázate hacia abajo",
+      "Desplázate abajo",
+      "Desplaza hacia abajo",
+      "Baja la página"
+    ],
+    "up": [
+      "Desplázate hacia arriba",
+      "Desplázate arriba",
+      "Desplaza hacia arriba",
+      "Sube la página"
+    ],
+    "listening": "Escuchando",
+    "working": "En curso",
+    "done": "Listo"
+  },
+  "et": {
+    "down": "Keri alla",
+    "up": "Keri üles",
+    "listening": "Kuulan",
+    "working": "Töötan",
+    "done": "Valmis"
+  },
+  "fa": {
+    "down": ["به پایین برو", "به پایین پیمایش کن", "به پایین اسکرول کن"],
+    "up": ["به بالا برو", "به بالا پیمایش کن", "به بالا اسکرول کن"],
+    "listening": "در حال شنیدن",
+    "working": "در حال اجرا",
+    "done": "انجام شد"
+  },
+  "fi": {
+    "down": "Vieritä alas",
+    "up": "Vieritä ylös",
+    "listening": "Kuunnellaan",
+    "working": "Käsitellään",
+    "done": "Valmis"
+  },
+  "fil": {
+    "down": "Mag-scroll pababa",
+    "up": "Mag-scroll pataas",
+    "listening": "Nakikinig",
+    "working": "Ginagawa",
+    "done": "Tapos na"
+  },
+  "fr": {
+    "down": [
+      "Défile vers le bas",
+      "Fais défiler vers le bas",
+      "Faites défiler vers le bas"
+    ],
+    "up": [
+      "Défile vers le haut",
+      "Fais défiler vers le haut",
+      "Faites défiler vers le haut"
+    ],
+    "listening": "À l’écoute",
+    "working": "En cours",
+    "done": "Terminé"
+  },
+  "gu": {
+    "down": "નીચે સ્ક્રોલ કરો",
+    "up": "ઉપર સ્ક્રોલ કરો",
+    "listening": "સાંભળું છું",
+    "working": "કામ ચાલુ છે",
+    "done": "થઈ ગયું"
+  },
+  "ha": {
+    "down": ["Gungura ƙasa", "Gungura kasa"],
+    "up": "Gungura sama",
+    "listening": "Ina sauraro",
+    "working": "Ana aiki",
+    "done": "An gama"
+  },
+  "he": {
+    "down": "גלול למטה",
+    "up": "גלול למעלה",
+    "listening": "מקשיב",
+    "working": "בביצוע",
+    "done": "בוצע"
+  },
+  "hi": {
+    "down": ["नीचे स्क्रॉल करो", "नीचे स्क्रॉल करें", "नीचे स्क्रोल करो"],
+    "up": ["ऊपर स्क्रॉल करो", "ऊपर स्क्रॉल करें", "ऊपर स्क्रोल करो"],
+    "listening": "सुन रहा हूँ",
+    "working": "काम जारी है",
+    "done": "हो गया"
+  },
+  "hr": {
+    "down": "Pomakni se dolje",
+    "up": "Pomakni se gore",
+    "listening": "Slušam",
+    "working": "Radim",
+    "done": "Gotovo"
+  },
+  "hu": {
+    "down": ["Görgess lefelé", "Görgess le"],
+    "up": ["Görgess felfelé", "Görgess fel"],
+    "listening": "Figyelek",
+    "working": "Dolgozom",
+    "done": "Kész"
+  },
+  "id": {
+    "down": ["Gulir ke bawah", "Gulir turun"],
+    "up": ["Gulir ke atas", "Gulir naik"],
+    "listening": "Mendengarkan",
+    "working": "Memproses",
+    "done": "Selesai"
+  },
+  "ig": {
+    "down": "Pịgharịa gaa na ala",
+    "up": "Pịgharịa gaa n’elu",
+    "listening": "Ana m ege ntị",
+    "working": "Ana arụ ọrụ",
+    "done": "Emechara"
+  },
+  "it": {
+    "down": ["Scorri in basso", "Scorri verso il basso", "Scorri giù"],
+    "up": ["Scorri in alto", "Scorri verso l’alto", "Scorri su"],
+    "listening": "In ascolto",
+    "working": "In corso",
+    "done": "Fatto"
+  },
+  "ja": {
+    "down": ["下にスクロール", "下にスクロールして", "下へスクロールして"],
+    "up": ["上にスクロール", "上にスクロールして", "上へスクロールして"],
+    "listening": "聞き取り中",
+    "working": "処理中",
+    "done": "完了"
+  },
+  "kk": {
+    "down": "Төмен айналдыр",
+    "up": "Жоғары айналдыр",
+    "listening": "Тыңдап тұрмын",
+    "working": "Орындалуда",
+    "done": "Дайын"
+  },
+  "kn": {
+    "down": "ಕೆಳಗೆ ಸ್ಕ್ರಾಲ್ ಮಾಡಿ",
+    "up": "ಮೇಲೆ ಸ್ಕ್ರಾಲ್ ಮಾಡಿ",
+    "listening": "ಕೇಳುತ್ತಿದ್ದೇನೆ",
+    "working": "ಕೆಲಸ ನಡೆಯುತ್ತಿದೆ",
+    "done": "ಮುಗಿದಿದೆ"
+  },
+  "ko": {
+    "down": ["아래로 스크롤", "아래로 스크롤해 줘", "아래로 스크롤해줘"],
+    "up": ["위로 스크롤", "위로 스크롤해 줘", "위로 스크롤해줘"],
+    "listening": "듣는 중",
+    "working": "작업 중",
+    "done": "완료"
+  },
+  "lt": {
+    "down": "Slink žemyn",
+    "up": "Slink aukštyn",
+    "listening": "Klausau",
+    "working": "Vykdoma",
+    "done": "Atlikta"
+  },
+  "lv": {
+    "down": "Ritini uz leju",
+    "up": "Ritini uz augšu",
+    "listening": "Klausos",
+    "working": "Strādāju",
+    "done": "Gatavs"
+  },
+  "mg": {
+    "down": "Ahodino midina",
+    "up": "Ahodino miakatra",
+    "listening": "Mihaino",
+    "working": "Miasa",
+    "done": "Vita"
+  },
+  "ml": {
+    "down": "താഴേക്ക് സ്ക്രോൾ ചെയ്യൂ",
+    "up": "മുകളിലേക്ക് സ്ക്രോൾ ചെയ്യൂ",
+    "listening": "കേൾക്കുന്നു",
+    "working": "പ്രവർത്തിക്കുന്നു",
+    "done": "പൂർത്തിയായി"
+  },
+  "mr": {
+    "down": "खाली स्क्रोल करा",
+    "up": "वर स्क्रोल करा",
+    "listening": "ऐकत आहे",
+    "working": "काम चालू आहे",
+    "done": "पूर्ण झाले"
+  },
+  "ms": {
+    "down": "Tatal ke bawah",
+    "up": "Tatal ke atas",
+    "listening": "Mendengar",
+    "working": "Memproses",
+    "done": "Selesai"
+  },
+  "nb": {
+    "down": ["Rull ned", "Bla ned"],
+    "up": ["Rull opp", "Bla opp"],
+    "listening": "Lytter",
+    "working": "Jobber",
+    "done": "Ferdig"
+  },
+  "ne": {
+    "down": "तल स्क्रोल गर्नुहोस्",
+    "up": "माथि स्क्रोल गर्नुहोस्",
+    "listening": "सुन्दै छु",
+    "working": "काम हुँदै छ",
+    "done": "पूरा भयो"
+  },
+  "nl": {
+    "down": ["Scroll omlaag", "Scroll naar beneden"],
+    "up": ["Scroll omhoog", "Scroll naar boven"],
+    "listening": "Luistert",
+    "working": "Bezig",
+    "done": "Klaar"
+  },
+  "pa": {
+    "down": "ਹੇਠਾਂ ਸਕ੍ਰੋਲ ਕਰੋ",
+    "up": "ਉੱਪਰ ਸਕ੍ਰੋਲ ਕਰੋ",
+    "listening": "ਸੁਣ ਰਿਹਾ ਹਾਂ",
+    "working": "ਕੰਮ ਜਾਰੀ ਹੈ",
+    "done": "ਹੋ ਗਿਆ"
+  },
+  "pl": {
+    "down": ["Przewiń w dół", "Przewiń stronę w dół"],
+    "up": ["Przewiń w górę", "Przewiń stronę w górę"],
+    "listening": "Słucham",
+    "working": "Pracuję",
+    "done": "Gotowe"
+  },
+  "pt": {
+    "down": ["Role para baixo", "Rola para baixo", "Desloca para baixo"],
+    "up": ["Role para cima", "Rola para cima", "Desloca para cima"],
+    "listening": "A ouvir",
+    "working": "A processar",
+    "done": "Concluído"
+  },
+  "pt-BR": {
+    "down": ["Role para baixo", "Rola para baixo"],
+    "up": ["Role para cima", "Rola para cima"],
+    "listening": "Ouvindo",
+    "working": "Processando",
+    "done": "Pronto"
+  },
+  "ro": {
+    "down": "Derulează în jos",
+    "up": "Derulează în sus",
+    "listening": "Ascult",
+    "working": "Lucrez",
+    "done": "Gata"
+  },
+  "ru": {
+    "down": ["Прокрути вниз", "Прокрути страницу вниз", "Листай вниз"],
+    "up": ["Прокрути вверх", "Прокрути страницу вверх", "Листай вверх"],
+    "listening": "Слушаю",
+    "working": "Выполняю",
+    "done": "Готово"
+  },
+  "sk": {
+    "down": "Posuň stránku nadol",
+    "up": "Posuň stránku nahor",
+    "listening": "Počúvam",
+    "working": "Pracujem",
+    "done": "Hotovo"
+  },
+  "sl": {
+    "down": "Pomakni se navzdol",
+    "up": "Pomakni se navzgor",
+    "listening": "Poslušam",
+    "working": "Delam",
+    "done": "Končano"
+  },
+  "so": {
+    "down": "Hoos u rog",
+    "up": "Kor u rog",
+    "listening": "Waan dhegeysanayaa",
+    "working": "Waa socotaa",
+    "done": "Waa la dhammeeyay"
+  },
+  "sr": {
+    "down": "Помери се надоле",
+    "up": "Помери се нагоре",
+    "listening": "Слушам",
+    "working": "Радим",
+    "done": "Готово"
+  },
+  "sr-Latn": {
+    "down": "Pomeri se nadole",
+    "up": "Pomeri se nagore",
+    "listening": "Slušam",
+    "working": "Radim",
+    "done": "Gotovo"
+  },
+  "sv": {
+    "down": ["Rulla nedåt", "Skrolla ner"],
+    "up": ["Rulla uppåt", "Skrolla upp"],
+    "listening": "Lyssnar",
+    "working": "Arbetar",
+    "done": "Klart"
+  },
+  "sw": {
+    "down": ["Sogeza chini", "Sogeza ukurasa chini"],
+    "up": ["Sogeza juu", "Sogeza ukurasa juu"],
+    "listening": "Ninasikiliza",
+    "working": "Ninafanya kazi",
+    "done": "Imekamilika"
+  },
+  "ta": {
+    "down": ["கீழே உருட்டு", "கீழே ஸ்க்ரோல் செய்"],
+    "up": ["மேலே உருட்டு", "மேலே ஸ்க்ரோல் செய்"],
+    "listening": "கேட்கிறேன்",
+    "working": "செயல்படுகிறது",
+    "done": "முடிந்தது"
+  },
+  "te": {
+    "down": "కిందికి స్క్రోల్ చేయి",
+    "up": "పైకి స్క్రోల్ చేయి",
+    "listening": "వింటున్నాను",
+    "working": "పని జరుగుతోంది",
+    "done": "పూర్తయింది"
+  },
+  "th": {
+    "down": ["เลื่อนลง", "เลื่อนหน้าลง"],
+    "up": ["เลื่อนขึ้น", "เลื่อนหน้าขึ้น"],
+    "listening": "กำลังฟัง",
+    "working": "กำลังทำงาน",
+    "done": "เสร็จแล้ว"
+  },
+  "tr": {
+    "down": ["Aşağı kaydır", "Aşağıya kaydır"],
+    "up": ["Yukarı kaydır", "Yukarıya kaydır"],
+    "listening": "Dinliyor",
+    "working": "Çalışıyor",
+    "done": "Tamamlandı"
+  },
+  "uk": {
+    "down": ["Прокрути вниз", "Прокрути сторінку вниз"],
+    "up": ["Прокрути вгору", "Прокрути сторінку вгору"],
+    "listening": "Слухаю",
+    "working": "Виконую",
+    "done": "Готово"
+  },
+  "ur": {
+    "down": ["نیچے اسکرول کرو", "نیچے سکرول کریں"],
+    "up": ["اوپر اسکرول کرو", "اوپر سکرول کریں"],
+    "listening": "سن رہا ہوں",
+    "working": "کام جاری ہے",
+    "done": "مکمل"
+  },
+  "uz": {
+    "down": "Pastga aylantir",
+    "up": "Yuqoriga aylantir",
+    "listening": "Tinglayapman",
+    "working": "Bajarilmoqda",
+    "done": "Tayyor"
+  },
+  "vi": {
+    "down": ["Cuộn xuống", "Cuộn trang xuống"],
+    "up": ["Cuộn lên", "Cuộn trang lên"],
+    "listening": "Đang nghe",
+    "working": "Đang xử lý",
+    "done": "Xong"
+  },
+  "xh": {
+    "down": "Skrolela ezantsi",
+    "up": "Skrolela phezulu",
+    "listening": "Ndimamele",
+    "working": "Kuyasetyenzwa",
+    "done": "Kugqityiwe"
+  },
+  "yo": {
+    "down": ["Yi lọ sí ìsàlẹ̀", "Yi lọ si isalẹ"],
+    "up": ["Yi lọ sí òkè", "Yi lọ si oke"],
+    "listening": "Mo ń gbọ́",
+    "working": "Mo ń ṣiṣẹ́",
+    "done": "Ó ti parí"
+  },
+  "yue": {
+    "down": ["向下碌", "碌落去"],
+    "up": ["向上碌", "碌上去"],
+    "listening": "聆聽中",
+    "working": "處理中",
+    "done": "完成"
+  },
+  "zh": {
+    "down": ["向下滚动", "往下滚动", "往下滚", "下滑", "向下滾動", "往下滾動"],
+    "up": ["向上滚动", "往上滚动", "往上滚", "上滑", "向上滾動", "往上滾動"],
+    "listening": "正在聆听",
+    "working": "正在处理",
+    "done": "完成"
+  },
+  "zh-Hant": {
+    "down": ["向下捲動", "向下滾動", "往下捲動"],
+    "up": ["向上捲動", "向上滾動", "往上捲動"],
+    "listening": "正在聆聽",
+    "working": "正在處理",
+    "done": "完成"
+  },
+  "zu": {
+    "down": "Skrolela phansi",
+    "up": "Skrolela phezulu",
+    "listening": "Ngilalele",
+    "working": "Kuyasetshenzwa",
+    "done": "Kuqediwe"
+  }
+}

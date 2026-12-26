@@ -1,0 +1,397 @@
+main.windows:has(#settings[hidden]) {
+  color-scheme: light;
+  color: var(--ink);
+  border-radius: 23px;
+  --blue: light-dark(#3858dd, #afbeff);
+  --surface: light-dark(#f8fafffc, #161c29fc);
+  box-shadow:
+    0 3px 9px #15295433,
+    0 1px 2px #0e24541c;
+}
+.windows #command {
+  gap: 4px;
+}
+.windows[data-mode="compact"] #command img {
+  display: none;
+}
+.windows[data-mode="compact"] #command #expand {
+  order: -1;
+}
+.windows #command #expand {
+  width: 24px;
+  padding: 3px;
+}
+.windows #expand[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.windows #command #stop {
+  background: var(--ink);
+  color: var(--surface);
+}
+.windows[data-mode="composer"] #command {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(4, auto);
+  align-items: center;
+  gap: 10px 8px;
+  padding: 13px 16px;
+}
+.windows #identity:not(.listening),
+.windows #activeModel {
+  display: none;
+}
+.windows #state {
+  margin-inline-start: 0;
+}
+.windows[data-mode="composer"] #entry {
+  display: flex;
+  grid-area: 1 / 1 / 2 / 5;
+  align-items: center;
+  gap: 8px;
+}
+.windows[data-mode="composer"] #identity {
+  flex: none;
+  font-size: 12px;
+}
+.windows[data-mode="composer"] #command img {
+  display: none;
+}
+.windows[data-mode="composer"] #prompt {
+  font-size: 17px;
+  line-height: 30px;
+  caret-color: var(--blue);
+}
+.windows[data-mode="composer"] #expand {
+  grid-area: 1 / 5;
+  justify-self: end;
+}
+.windows[data-mode="composer"] #targetRow {
+  display: flex;
+  gap: 9px;
+  grid-area: 2 / 1;
+  margin-right: 6px;
+  min-width: 0;
+}
+.windows #targetRow button,
+.windows #command #runTask {
+  width: auto;
+  height: 40px;
+  border-radius: 22px;
+  padding: 0 18px;
+  border: 1px solid var(--line);
+  background: light-dark(white, #222938);
+  font-size: 14px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.windows #targetRow button:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+.windows #targetRow #scope {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 8px;
+  justify-content: space-between;
+  border-radius: 10px;
+  padding: 0 12px;
+  font-weight: 400;
+}
+.windows #targetRow #endTask {
+  color: light-dark(#a23328, #ffaba4);
+  padding: 0 12px;
+}
+.windows #targetRow #scope:disabled {
+  opacity: 0.65;
+}
+.windows #scope span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.windows #scope svg {
+  width: 15px;
+  color: var(--muted);
+  flex: none;
+}
+.windows #targetRow #scope.bound {
+  color: var(--blue);
+  border-color: color-mix(in srgb, var(--blue) 38%, transparent);
+}
+.windows[data-mode="composer"] #command #gear {
+  grid-area: 2 / 3;
+  display: grid;
+}
+.windows[data-mode="composer"] #command #stop {
+  grid-area: 2 / 3;
+}
+.windows[data-mode="composer"] #command:has(#stop:not([hidden])) #gear {
+  display: none;
+}
+.windows[data-mode="composer"] #command #go {
+  grid-area: 2 / 4;
+  background: var(--line);
+  color: var(--ink);
+  box-shadow: none;
+}
+.windows[data-mode="composer"] #command #go.text {
+  display: none;
+}
+.windows[data-mode="composer"] #command #go.voice {
+  background: #008c68;
+  color: white;
+}
+.windows #command #runTask {
+  grid-area: 2 / 5;
+  background: #405bdf;
+  color: white;
+  min-width: 82px;
+  border: none;
+}
+.windows #command #runTask:disabled {
+  opacity: 0.55;
+}
+.windows #command #runTask:not(:disabled):hover {
+  background: #2443d2;
+}
+@media (max-width: 560px) {
+  .windows[data-mode="composer"] #targetRow {
+    grid-area: 2 / 1 / 3 / -1;
+    margin-right: 0;
+  }
+  .windows[data-mode="composer"] #command :is(#gear, #stop, #go, #runTask) {
+    grid-row: 3;
+  }
+}
+.windows #windowsList {
+  margin: 0 12px 12px;
+  border-top: 1px solid var(--line);
+}
+.windows #windowsChoices {
+  max-height: 182px;
+  overflow: auto;
+}
+.windows #findWindow {
+  width: 100%;
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--line);
+  color: var(--ink);
+  border: none;
+}
+.windows #windowsList button:hover,
+.windows #windowsList button:focus-visible {
+  background: var(--line);
+  color: var(--blue);
+}
+.windows #windowsList button {
+  display: block;
+  text-align: left;
+  width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.windows[data-mode="activity"] #command {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(2, auto);
+  align-items: center;
+  gap: 6px 8px;
+  padding: 13px 13px 10px 16px;
+}
+.windows[data-mode="activity"] #command > :not(#activity, #entry, #go, #stop),
+.windows[data-mode="activity"] :is(#captions, #response) {
+  display: none !important;
+}
+.windows[data-mode="activity"] #entry {
+  display: block;
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.windows[data-mode="activity"] #prompt {
+  display: block;
+  border: none;
+  padding: 0;
+  font-size: 16px;
+  line-height: 28px;
+  caret-color: var(--blue);
+}
+.windows[data-mode="activity"] #activity {
+  display: flex;
+  grid-area: 2 / 1;
+  order: initial;
+  min-width: 0;
+  gap: 8px;
+  font-size: 12px;
+}
+.windows[data-mode="activity"] #go,
+.windows[data-mode="activity"] #stop {
+  display: grid;
+  align-self: center;
+}
+.windows[data-mode="activity"] #go {
+  grid-area: 1 / 2;
+  background: var(--line);
+  color: var(--ink);
+  box-shadow: none;
+}
+.windows[data-mode="activity"] #go.text {
+  display: grid;
+}
+.windows[data-mode="activity"] #stop {
+  grid-area: 1 / 3;
+}
+#activity {
+  display: flex;
+  order: -1;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 12px;
+  font-weight: 600;
+}
+#activity::before {
+  content: "";
+  position: absolute;
+  top: 12px;
+  left: calc(50% - 48px);
+  width: 96px;
+  height: 4px;
+  border-radius: 4px;
+  background: linear-gradient(
+    90deg,
+    #c9d6ff,
+    #405bdf 36%,
+    #228aff 50%,
+    #405bdf 64%,
+    #c9d6ff
+  );
+  background-size: 180% 100%;
+  animation: sweep 0.95s ease-in-out infinite alternate;
+}
+@keyframes sweep {
+  to {
+    background-position: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #activity::before {
+    animation: none;
+  }
+}
+#verb {
+  color: var(--blue);
+  max-width: 35%;
+}
+#verb,
+#progress {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#progress {
+  flex: 1;
+  text-align: center;
+  padding-right: 18px;
+}
+.windows:has(#settings:not([hidden])) #windowsList {
+  display: none;
+}
+.windows #response {
+  padding: 12px 5px 15px;
+}
+.windows #answer {
+  line-height: 1.6;
+}
+.windows:has(#settings:not([hidden])) #response {
+  display: none;
+}
+.windows:not([data-mode="activity"]) #traceLive,
+.windows:has(#settings:not([hidden])) #trace,
+.windows[data-mode="activity"] #trace {
+  display: none;
+}
+#traceLive {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 0 22px 12px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.windows #trace {
+  border-top: 1px solid var(--line);
+  margin: 0 16px;
+  padding: 2px 2px 5px;
+}
+#trace summary {
+  color: var(--blue);
+  font-weight: 600;
+}
+#traceSummary {
+  margin-left: 8px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.windows:has(#trace[open]) #answer {
+  max-height: 110px;
+}
+.windows:has(#captions:not([hidden])) #traceRows {
+  max-height: 220px;
+}
+#traceRows {
+  max-height: 300px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+  padding-right: 4px;
+}
+#traceRows article {
+  padding: 6px 0 10px;
+}
+#traceRows article + article {
+  border-top: 1px solid var(--line);
+}
+#traceRows article > div,
+#traceRows pre {
+  white-space: pre-wrap;
+  margin: 5px 0;
+  color: var(--ink);
+}
+#traceRows pre {
+  background: color-mix(in srgb, var(--line) 50%, transparent);
+  border-radius: 8px;
+  padding: 5px 0;
+  font:
+    13px/1.55 Consolas,
+    monospace;
+}
+#traceRows pre span {
+  display: block;
+  padding: 1px 8px 1px 36px;
+  position: relative;
+}
+#traceRows pre span::before {
+  position: absolute;
+  content: attr(data-number);
+  left: 0;
+  width: 26px;
+  text-align: right;
+  color: var(--muted);
+}
+#traceRows .skipped {
+  color: var(--muted);
+}
+#traceRows .invalid {
+  color: light-dark(#a21e32, #ffb2bc);
+  background: light-dark(#ffe4e8, #552534);
+}
+
+.windows[data-mode="composer"] #replyAudio {
+  grid-area: 1 / 4;
+}
+.windows[data-mode="composer"] #command:has(#replyAudio:not([hidden])) #entry {
+  grid-column-end: 4;
+}

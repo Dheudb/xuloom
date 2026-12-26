@@ -21,6 +21,17 @@ export function createSession(initial: InitialSession): SessionView {
     draft: initial.savedDraft || "",
     editingId: initial.savedDraftEditId || undefined,
     attachments: initial.savedAttachments || [],
+    draftBeforeEdit: initial.savedDraftEditId ? initial.savedDraftBeforeEdit : undefined,
+    attachmentsBeforeEdit: initial.savedDraftEditId ? initial.savedAttachmentsBeforeEdit : undefined,
+  };
+}
+
+export function draftPatch(session: SessionView) {
+  return {
+    draft: session.draft, draftEditId: session.editingId || "",
+    draftAttachments: session.attachments.map(item => item.id),
+    draftBeforeEdit: session.editingId ? session.draftBeforeEdit || "" : "",
+    draftAttachmentsBeforeEdit: session.editingId ? (session.attachmentsBeforeEdit || []).map(item => item.id) : [],
   };
 }
 
@@ -40,6 +51,24 @@ export function beginTurn(session: SessionView, text: string): SessionView {
       { role: "assistant", text: "", trace: { id: "pending", startedAt: Date.now(), status: "running", steps: [] } },
     ],
   };
+}
+
+// Roll back only this local pending turn. A model error or an engine exit
+// has its own transcript and must never be mistaken for an unsent draft.
+export function rejectedPrompt(session: SessionView, before: SessionView, text: string, error: unknown, voice = false): SessionView {
+  if (session.id !== before.id) return session;
+  const failure = { session: session.id, type: "turn_error", message: String(error) };
+  if (before.editingId) return session.editingId === before.editingId ? applyEvent(session, failure) : session;
+  const index = before.messages.length;
+  if (session.streamIndex !== index + 1 || session.messages.length !== index + 2 ||
+      session.messages[index]?.text !== text || session.messages[index + 1]?.trace?.id !== "pending" ||
+      session.messages[index + 1]?.text) return session;
+  const draft = voice ? [session.draft, text] : [before.draft, session.draft];
+  return applyEvent({
+    ...session, messages: session.messages.slice(0, index), streamIndex: null,
+    draft: draft.filter(Boolean).join("\n"),
+    attachments: [...before.attachments, ...session.attachments.filter(item => !before.attachments.some(old => old.id === item.id))],
+  }, failure);
 }
 
 const receiptStatuses: Record<NonNullable<ToolOutcome["execution_status"]>, string> = {
@@ -92,7 +121,13 @@ export function applyEvent(
     case "operation_error":
       return { ...session, error: event.message };
     case "turn_restarted":
-      return beginTurn({ ...session, messages: event.history, attachments: event.attachments || [] }, event.text);
+      return {
+        ...beginTurn({ ...session, messages: event.history, attachments: event.attachments || [] }, event.text),
+        draft: session.draftBeforeEdit || "",
+        attachments: session.attachmentsBeforeEdit || [],
+        draftBeforeEdit: undefined,
+        attachmentsBeforeEdit: undefined,
+      };
     case "turn_resumed": {
       let index = -1;
       session.messages.forEach((message, at) => {

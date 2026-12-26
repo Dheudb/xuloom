@@ -64,10 +64,11 @@ class EngineState:
     _goal_turn_task: Optional[asyncio.Task]
     _last_reported_persist_error: str
     _model_contract: Any
-    _owned_session_manager: SessionManager
+    _owned_session_manager: Optional[SessionManager]
     _owns_observability: Any
     _pending_hook_context: Any
     _retired_model_clients: Any
+    _shared_managers: dict[str, Any]
     _stream_cleanup_active: Any
     _sync_tool_close_timeout: Any
     _thinking_config_explicit: bool

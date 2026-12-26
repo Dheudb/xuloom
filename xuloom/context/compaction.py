@@ -8,6 +8,7 @@ import os
 import time
 import uuid
 
+from xuloom.core.messages import plan_summary
 from xuloom.core.run_result import PersistenceError
 from xuloom.core.storage import artifact_directory, IOPath
 
@@ -76,7 +77,7 @@ def _request_view(engine, *, memory=None):
             memory = engine.get_memory_summary()
         tools = engine._get_anthropic_tools_schema()
         view = current(engine)
-        system = engine.context_builder.generate_system_prompt(session_summary=engine.plan_manager.render_prompt_summary(),
+        system = engine.context_builder.generate_system_prompt(session_summary=plan_summary(engine),
             todo_summary=engine.todo_manager.render_prompt_summary(), memory_summary=memory,
             structured_output_summary=engine.structured_output_manager.render_prompt_summary(),
             tool_prompt_summary=engine._build_tool_prompt_summary(),

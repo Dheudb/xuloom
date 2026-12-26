@@ -7,6 +7,7 @@ import uuid
 from contextlib import AsyncExitStack, nullcontext
 from typing import Callable, List, Optional, Literal
 from pydantic import BaseModel, Field, field_validator
+from xuloom.core.runtime_state import SHARED_MANAGER_FIELDS as SHARED_RUNTIME_MANAGERS
 from xuloom.tools.base import BaseAgenticTool
 from xuloom.tools.result import ToolErrorText
 from xuloom.agents.registry import AgentRegistry
@@ -72,6 +73,7 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
     description = "Delegate a bounded independent assignment to a worker; launch, message, wait for, or continue agents using the selected collaboration policy."
     input_schema = AgentToolInput
     risk_level = "medium"
+    SHARED_MANAGER_FIELDS = SHARED_RUNTIME_MANAGERS
 
     def _disabled_tools(self):
         disabled = self.context.get("disabled_tools")
@@ -201,21 +203,7 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         return strip_all_internal(self.context["agent_reference"](messages))
 
     def _share_runtime_managers(self, sub_engine):
-        shared_manager_fields = [
-            "session_manager",
-            "sync_tool_jobs",
-            "lsp_manager",
-            "sandbox_manager",
-            "browser_manager",
-            "shell_task_manager",
-            "incremental_write_queue",
-            "memory_file_manager",
-            "artifact_tracker",
-            "content_replacement_manager",
-            "command_sessions",
-        ]
-
-        for field in shared_manager_fields:
+        for field in self.SHARED_MANAGER_FIELDS:
             manager = self.context.get(field)
             if manager is None:
                 continue
@@ -370,7 +358,13 @@ class AgentTool(AgentLifecycle, BaseAgenticTool):
         if inherited_contract is not None and callable(self.context.get('native_search_options')):
             inherited_contract['search'] = copy.deepcopy(self.context['native_search_options']()['profile'])
         from xuloom.core.runtime_policy import DEFAULT_POLICY
+        shared_managers = {}
+        for field in self.SHARED_MANAGER_FIELDS:
+            manager = self.context.get(field)
+            if manager is not None:
+                shared_managers[field] = manager
         sub_engine = QueryEngine(
+            _shared_managers=shared_managers,
             edition=self.context.get("edition"),
             runtime_policy=self.context.get("runtime_policy", DEFAULT_POLICY),
             model=child_model,

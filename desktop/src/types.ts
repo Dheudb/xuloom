@@ -68,6 +68,7 @@ export type ModelConnection = Omit<ModelConfig, "connections"> & { connectionId:
 export type CompactionNotice = { id: string; status: "running" | "completed" | "failed" | "cancelled" | "interrupted"; before?: number; after?: number; elapsedMs?: number };
 export type RetryNotice = { status: string; reason?: string; title?: string; message: string; attempt?: number; limit?: number; detail?: string; diagnostic?: string };
 export type TurnTrace = {
+  canResume?: boolean;
   outputChannel?: "answer" | "commentary";
   runtimeStatus?: string;
   modelStreams?: { turn: number; status: string; elapsedMs?: number; connectedMs?: number; firstChunkMs?: number; firstTextMs?: number; lastProgressMs?: number; textChars?: number; reasoningChunks?: number; reasoningItems?: number; reasoningTokens?: number; finishReason?: string; error?: string }[];
@@ -142,6 +143,8 @@ export type InitialSession = {
   savedDraft?: string;
   savedDraftEditId?: string;
   savedAttachments?: Attachment[];
+  savedDraftBeforeEdit?: string;
+  savedAttachmentsBeforeEdit?: Attachment[];
   config: ModelConfig;
   capabilities: Capabilities;
   sessions: SavedSession[];

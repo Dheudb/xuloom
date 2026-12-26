@@ -35,7 +35,8 @@ __all__ = ["PluginAPI", "RpcContext", "LoadedPlugin", "PluginError", "load_plugi
 
 ENTRY_POINT_GROUP = "xuloom.plugins"
 #: Plugins shipped with Xuloom. Sensitive capabilities can require opt-in.
-BUNDLED_PLUGINS = {"media": "xuloom.media.plugin", "computer-use": "xuloom.computer_use.plugin", "maintenance": "xuloom.maintenance.plugin"}
+BUNDLED_PLUGINS = {"media": "xuloom.media.plugin", "computer-use": "xuloom.computer_use.plugin", "maintenance": "xuloom.maintenance.plugin",
+                   "voice-input": "xuloom.voice_input.plugin"}
 _OPT_IN_BUNDLED = frozenset({"computer-use"})
 _NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 _logger = logging.getLogger("xuloom.plugins")

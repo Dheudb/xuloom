@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useRef, type RefObject } from "react";
 import {
   ArrowUp,
   CornerUpRight,
@@ -22,6 +22,8 @@ import { ReasoningControls } from "./ReasoningControls";
 import SkillInput from "./SkillInput";
 import { CORE } from "./edition";
 import ModelPicker from "./ModelPicker";
+import AnyDiveControl from "./AnyDiveControl";
+import VoiceControl, { type VoiceController } from "./VoiceControl";
 import { t, tServer, tx } from "./i18n";
 
 interface WorkbenchComposerProps {
@@ -57,7 +59,8 @@ interface WorkbenchComposerProps {
   setCollaborationMode: (mode: SessionView["collaborationMode"]) => Promise<void>;
   selectModel: (value: string) => Promise<void>;
   selectReasoning: (value: { thinking?: "default" | "enabled" | "disabled"; effort?: string }) => Promise<void>;
-  appendInput: (takeover?: boolean, queued?: {id:string; text:string}) => Promise<void>;
+  appendInput: (takeover?: boolean, queued?: {id:string; text:string}) => Promise<boolean>;
+  submitVoice: (text: string, requestId: string) => Promise<boolean>;
   send: () => Promise<void>;
   editLastPrompt: () => void;
 }
@@ -96,9 +99,18 @@ export default function WorkbenchComposer({
   selectModel,
   selectReasoning,
   appendInput,
+  submitVoice,
   send,
   editLastPrompt,
 }: WorkbenchComposerProps) {
+  const voice = useRef<VoiceController>(null);
+  const cancelVoice = () => voice.current?.cancel();
+  const append = async (takeover = false, queued?: {id:string; text:string}) => {
+    cancelVoice();
+    return appendInput(takeover, queued);
+  };
+  const sendText = async () => { cancelVoice(); await send(); };
+  const stop = () => { cancelVoice(); void invoke("stop").catch(onError); };
   const canTakeOver = active?.busy && active.steering && !active.stopping && !active.controlledExecution &&
     !active.disconnected && !active.contextCompacting && active.goal?.status !== "active";
   const canAppend = !!(active?.busy && active.steering && !active.stopping && active.draft.trim());
@@ -132,7 +144,7 @@ export default function WorkbenchComposer({
       )}
       {active && <CommandActivity commands={active.commands || {}} inspect={openActivityPanel} />}
       {!!runningCommands && !active?.busy && (
-        <button className="worker-strip" onClick={() => invoke("stop").catch(onError)}>
+        <button className="worker-strip" onClick={stop}>
           <Square size={13} />
           {tx("{runningCommands} 个后台命令正在运行 · 停止所有后台任务", { runningCommands })}
         </button>
@@ -147,7 +159,7 @@ export default function WorkbenchComposer({
               </span>
               {canTakeOver && !canAppend && item === active.pendingInputs?.at(-1) &&
                 <button className="takeover-button" disabled={steeringSending} title={t("中断当前任务并立即处理待送达的指令")}
-                  onClick={() => void appendInput(true, item)}><CornerUpRight size={14} />{t("立即接管")}</button>}
+                  onClick={() => void append(true, item)}><CornerUpRight size={14} />{t("立即接管")}</button>}
               <button
                 disabled={steeringSending || active.stopping}
                 aria-label={t("取消补充要求")}
@@ -205,6 +217,7 @@ export default function WorkbenchComposer({
       )}
       <div
         className={"composer " + (!active ? "disabled" : "")}
+        onInput={(event) => { if ((event.target as HTMLElement).tagName === "TEXTAREA") cancelVoice(); }}
         onPaste={(event) => {
           if (event.clipboardData.files.length) {
             event.preventDefault();
@@ -281,7 +294,7 @@ export default function WorkbenchComposer({
             disabled={opening || !active || (active.busy && (!active.steering || active.stopping)) || !!active.controlledExecution}
             inputRef={inputRef}
             update={update}
-            send={send}
+            send={sendText}
             editPrevious={editLastPrompt}
           />
         </div>
@@ -384,22 +397,28 @@ export default function WorkbenchComposer({
                 {active.loaded.length} Skills
               </span>
             ) : null}
+            {!CORE && active && !active.remote && !active.sideChat && !active.controlledExecution && !active.disconnected &&
+              navigator.platform.startsWith("Win") && <AnyDiveControl key={"pilot-" + active.id} session={active} update={update}
+                disabled={opening || importing || modelChanging || permissionChanging || collaborationChanging} />}
+            {!CORE && <VoiceControl key={activeId} active={active} controllerRef={voice} submit={submitVoice} onError={onError}
+              disabled={opening || importing || modelChanging || permissionChanging || collaborationChanging || !!active?.disconnected ||
+                !!active?.remote || !!active?.sideChat || !!active?.controlledExecution || !!active?.contextCompacting || !!active?.goalMode || !!active?.editingId} />}
             {canAppend && canTakeOver &&
               <button className="takeover-button" disabled={steeringSending} title={t("中断当前任务并立即处理新指令")}
-                onClick={() => void appendInput(true)}><CornerUpRight size={14} />{t("立即接管")}</button>}
+                onClick={() => void append(true)}><CornerUpRight size={14} />{t("立即接管")}</button>}
             {canAppend && (
               <button
                 className="send-button"
                 aria-label={t("追加指令")}
                 title={t("保存并在下一个安全边界送达")}
                 disabled={steeringSending}
-                onClick={() => void appendInput()}
+                onClick={() => void append()}
               >
                 <ArrowUp size={19} />
               </button>
             )}
             {active?.busy ? !canAppend && (
-              <button className="send-button stop" title={active.stopping ? t("停止清理尚未完成，可再次点击停止重试") : t("停止任务")} aria-label={t("停止任务")} onClick={() => invoke("stop").catch(onError)}>
+              <button className="send-button stop" title={active.stopping ? t("停止清理尚未完成，可再次点击停止重试") : t("停止任务")} aria-label={t("停止任务")} onClick={stop}>
                 <Square size={15} fill="currentColor" />
               </button>
             ) : (
@@ -419,7 +438,7 @@ export default function WorkbenchComposer({
                   !!active?.attachments.some((item) => item.available === false) ||
                   (!resumeAvailable && !active?.draft.trim() && !active?.attachments.length)
                 }
-                onClick={() => void send()}
+                onClick={() => void sendText()}
               >
                 {resumeAvailable ? <Play size={16} fill="currentColor" /> : <ArrowUp size={19} />}
               </button>
@@ -443,7 +462,7 @@ export default function WorkbenchComposer({
               value: active?.capabilities.agents.filter((agent) => agent.valid && !agent.shadowed).length || 0,
             })}
           </span>
-          {canAppend && <button className="text-button" aria-label={t("停止任务")} onClick={() => invoke("stop").catch(onError)}>
+          {canAppend && <button className="text-button" aria-label={t("停止任务")} onClick={stop}>
             <Square size={12} />{t("停止任务")}
           </button>}
           <span className="shortcut-hint">{t("Enter 发送 · Shift Enter 换行")}</span>

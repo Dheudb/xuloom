@@ -162,6 +162,31 @@ class TurnRecoveryMixin(EngineState):
             return await finish_run_async(self, ("[bold yellow]Turn aborted.[/bold yellow] "
                 "The current agent turn was interrupted and cleanup has completed."), 'cancelled')
         if isinstance(e, StreamInterrupted):
+            if e.usage is not None and request is not None:
+                self._record_token_usage(SimpleNamespace(usage=e.usage, content=[]), loop_state, turn_count,
+                    system_prompt=request["system_prompt"], api_messages=request["api_messages"], tools_schema=tools_schema,
+                    thinking_config=request["thinking_config"])
+            if e.retry_truncated and not e.tool_results and not self.abort_event.is_set():
+                attempt = counters.get("truncated_batches", 0) + 1
+                counters["truncated_batches"] = attempt
+                remaining = self._remaining_output_budget(loop_state)
+                if remaining is not None and remaining <= 0:
+                    return await finish_run_async(self, "已达到输出 Token 预算，未执行截断的工具。", "budget_exhausted")
+                if attempt <= 2:
+                    # Never feed partial arguments back as instructions or replay a dispatched batch.
+                    self.messages.append(create_user_message(
+                        "Your last tool response hit the output limit before dispatch. No call in that response ran. "
+                        "Continue from the last saved result. Do not repeat completed actions. Use one small tool call "
+                        "at a time, concise reasoning, and split large writes into incremental edits of at most "
+                        + ("2000" if attempt == 1 else "500") + " characters per step.",
+                        is_meta=True, origin="tool_protocol"))
+                    self._sync_message_context()
+                    await self._confirm_checkpoint()
+                    await self._record_loop_transition("truncated_tool_recovery", turn=turn_count,
+                        event_callback=event_callback, attempt=attempt)
+                    await self._emit_stream_event(event_callback, {"type": "model_retry", "turn": turn_count,
+                        "message": f"模型输出达到上限，未执行本批工具。正在请求分步生成（{attempt}/2）。"})
+                    return _CONTINUE
             partial = create_assistant_message(e.partial_text or str(e), model=loop_state["active_model"], stop_reason="stream_interrupted")
             if not e.partial_text:
                 partial["_is_meta"] = True
@@ -173,7 +198,7 @@ class TurnRecoveryMixin(EngineState):
             self._sync_message_context()
             from xuloom.core.network import model_error_diagnostic, model_error_message
             diagnostic = model_error_diagnostic(e)
-            message = model_error_message(e) if diagnostic.get("http_status") is not None else "[bold red]API Loop Exception:[/bold red] " + str(e)
+            message = model_error_message(e) if diagnostic.get("http_status") is not None else str(e)
             await self._emit_stream_event(event_callback, {"type": "model_error", "turn": turn_count,
                 "message": message, "diagnostic": diagnostic})
             return await finish_run_async(self, message, 'stream_interrupted', diagnostic=diagnostic)

@@ -71,6 +71,7 @@ async function idle() { await page.waitForFunction(() => !document.querySelector
     await send("STREAM_IDLE"); await page.getByText("RETAIN_THIS_PARTIAL", { exact: true }).waitFor();
     await page.getByRole("alert").filter({ hasText: /连续 2 秒没有新的文本/ }).waitFor(); await idle();
     assert.equal(await page.locator(".turn-process").last().getAttribute("data-turn-status"), "error");
+    await page.getByRole("button", { name: "继续执行", exact: true }).waitFor();
     assert.equal(calls.STREAM_IDLE, 1, "Stalled requests must not silently replay");
     await send("STREAM_DROPPED"); await page.getByRole("alert").filter({ hasText: /收到结束标记前断开/ }).waitFor(); await idle();
     await page.getByText("DROPPED_PARTIAL", { exact: true }).waitFor();

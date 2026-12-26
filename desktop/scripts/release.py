@@ -129,7 +129,7 @@ def main():
             replacements.append((Path("resources/python/Lib/site-packages") / dependency, stage / "dependencies" / dependency))
         if len({target for target, _ in replacements}) != len(replacements):
             raise SystemExit("Duplicate staged resource tree")
-        if ({p.name for p in app.iterdir()} - {"dist", "electron", "package.json", "build-provenance.json", "build-validation.json"}
+        if ({p.name for p in app.iterdir()} - {"dist", "electron", "vendor", "package.json", "build-provenance.json", "build-validation.json"}
                 or not {"dist", "electron", "package.json"} <= {p.name for p in app.iterdir()}):
             raise SystemExit("Unexpected staged application resource")
     metadata = json.loads((app / "package.json").read_text(encoding="utf-8"))
@@ -137,11 +137,21 @@ def main():
         raise SystemExit("Application resource version must match the release tag")
     revision = git('rev-parse', 'HEAD')
     verify_provenance(app, revision, runpy.run_path(str(DESKTOP/'scripts/stage-update.py'))['source_hashes']())
+    vendor = app / "vendor"
+    if {p.name for p in vendor.iterdir()} != {"anydive"}:
+        raise SystemExit("Unexpected bundled desktop runtime")
+    runtime = vendor / "anydive"
+    if not (runtime / "node_modules/koffi/package.json").is_file():
+        raise SystemExit("Missing AnyDive Windows dependencies")
+    for name in ("LICENSE", "NOTICE.md", "NOTICE_zh.md", "SECURITY_zh.md", "package.json", "package-lock.json"):
+        if (runtime / name).read_bytes() != (DESKTOP / "vendor/anydive" / name).read_bytes():
+            raise SystemExit("Mismatched AnyDive resource " + name)
     # Reject old resources, missing new modules, and additional private skill payloads.
     for directory, installed, patterns in [
         (ROOT / "xuloom", site, ("*.py", "*.md")),
         (DESKTOP / "dist", app / "dist", ("*",)),
         (DESKTOP / "electron", app / "electron", ("*",)),
+        *((DESKTOP / "vendor/anydive" / name, runtime / name, ("*",)) for name in ("app", "docs", "assets")),
     ]:
         source = {p.relative_to(directory) for pattern in patterns for p in directory.rglob(pattern) if p.is_file()}
         actual = {p.relative_to(installed) for pattern in patterns for p in installed.rglob(pattern) if p.is_file()}
