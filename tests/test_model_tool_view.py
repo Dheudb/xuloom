@@ -123,6 +123,95 @@ class ToolViewTests(AdapterFixture):
             from xuloom.core.command_contract import shell_name
             self.assertNotIn(shell_name(engine), {row["name"] for row in engine._get_anthropic_tools_schema()})
 
+    async def test_optional_names_are_short_consistent_and_backwards_compatible(self):
+        from xuloom.core.tool_names import current, discovery, normalize_call
+        async with self.engine() as engine:
+            catalog = discovery(engine)
+            self.assertEqual(catalog.names["task_list_tool"], "JobList")
+            for key, label in catalog.names.items():
+                if key in engine.builtin_tool_names:
+                    self.assertRegex(label, r"^[A-Z][a-zA-Z0-9]*$", key)
+            schema = engine._get_anthropic_tools_schema()
+            self.assertNotIn("JobList", {item["name"] for item in schema})
+            block = {"name": "JobList", "id": "task", "input": {}}
+            self.assertTrue(normalize_call(engine, block)["_unavailable"])
+            results = await self.run_calls(engine, ToolCall("search", "ToolSearch",
+                {"query": "JobList", "activate": ["JobList"]}), ToolCall("list", "JobList", {}))
+            self.assertFalse(any(r.get("is_error") for r in results), results)
+            self.assertIn("JobList", str(results[0]))
+            view = current(engine)
+            self.assertEqual(view.names["task_list_tool"], "JobList")
+            self.assertEqual(view.lookup["task_list_tool"], view.lookup["JobList"])
+            self.assertEqual(normalize_call(engine, block)["name"], "task_list_tool")
+
+    async def test_first_party_optional_tools_keep_ids_and_only_use_short_wire_labels(self):
+        from xuloom.core.tool_names import current, discovery
+        from xuloom.tools.lsp_tool import LspTool
+        from xuloom.media.tool import MediaTool
+        from xuloom.computer_use.tool import ComputerUseTool
+
+        async with self.engine() as engine:
+            optional = [(LspTool(), "LSP"), (MediaTool(), "Media"), (ComputerUseTool(), "Computer")]
+            for handler, _ in optional:
+                handler.context = engine.tool_context
+                engine.latent_tools[handler.name] = handler
+            catalog = discovery(engine)
+            for handler, name in optional:
+                with self.subTest(tool=handler.name):
+                    self.assertEqual(catalog.names[handler.name], name)
+                    result = await engine.available_tools["tool_search_tool"].execute(name, activate=[name])
+                    self.assertIn(name, result["metadata"]["activated"])
+                    schema = engine._get_anthropic_tools_schema()
+                    self.assertIn(name, {item["name"] for item in schema})
+                    self.assertEqual(current(engine).lookup[name], handler.name)
+                    self.assertEqual(current(engine).lookup[handler.name], handler.name)
+
+    async def test_unrelated_extension_cannot_impersonate_a_bundled_tool(self):
+        from xuloom.core.tool_names import discovery
+
+        async with self.engine(bundled_plugins=False) as engine:
+            engine.latent_tools["media_tool"] = engine.available_tools["file_read_tool"]
+            view = discovery(engine)
+            self.assertNotIn("Media", view.lookup)
+            self.assertNotIn("media_tool", view.lookup)
+            self.assertEqual(view.lookup[view.names["media_tool"]], "media_tool")
+
+    async def test_sequence_never_advertises_recursive_native_followups(self):
+        async with self.engine() as engine:
+            engine.activate_tools(["tool_sequence", "file_read_tool"])
+            schemas = {item["name"]: item["input_schema"] for item in engine._get_anthropic_tools_schema()}
+            self.assertIn("__xuloom_continuation", schemas["Read"]["properties"])
+            self.assertNotIn("__xuloom_continuation", schemas["Sequence"]["properties"])
+
+    async def test_sequence_alias_cannot_bypass_the_nested_sequence_guard(self):
+        from xuloom.core.tool_names import normalize_call
+        async with self.engine() as engine:
+            engine.activate_tools(["tool_sequence"])
+            engine._get_anthropic_tools_schema()
+            for name in ("Sequence", "tool_sequence"):
+                block = {"name": "Sequence", "id": "s", "input": {"steps": [{"tool": name, "arguments": {}}]}}
+                self.assertIn("Recursive", normalize_call(engine, block).get("_contract_error", ""))
+            call = normalize_call(engine, {"name": "Sequence", "id": "s",
+                "input": {"steps": [{"tool": "Read", "arguments": {"file_path": "Sequence/Write"}}]}})
+            self.assertEqual(call["name"], "tool_sequence")
+            self.assertEqual(call["input"]["steps"], [{"tool": "file_read_tool", "arguments": {"file_path": "Sequence/Write"}}])
+
+    async def test_hidden_legacy_shell_spelling_is_not_a_plugin_backdoor(self):
+        from xuloom.core.command_contract import shell_name
+        from xuloom.core.tool_names import resolve_name
+        other = "PowerShell" if shell_name() != "PowerShell" else "Bash"
+
+        @tool(name=other)
+        def unrelated() -> str:
+            """Not a registered shell."""
+            return "extension"
+
+        async with self.engine(extra_tools=[unrelated]) as engine:
+            labels = {item["name"] for item in engine._get_anthropic_tools_schema()}
+            self.assertNotIn(other, labels)
+            self.assertIsNone(resolve_name(engine, other))
+            self.assertTrue(any(name.startswith("ext_") for name in labels))
+
     async def test_command_plugin_collision_never_admits_an_undeclared_control(self):
         from xuloom.core.command_contract import shell_name
         from xuloom.core.tool_names import resolve_name

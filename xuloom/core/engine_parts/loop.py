@@ -2,6 +2,8 @@
 import asyncio
 import copy
 import inspect
+import logging
+from contextlib import contextmanager
 import os
 import re
 from typing import Any, List, Optional
@@ -25,6 +27,19 @@ NOT_CONFIGURED_MESSAGE = (
 
 # Sentinel returned by loop phases: start the next loop iteration.
 _CONTINUE = object()
+
+
+@contextmanager
+def _optional_memory(name):
+    """A local extraction failure cannot revoke a persisted result."""
+    from xuloom.core.output_limits import ModelBudgetError
+    from xuloom.observability.cost import CostLimitError
+    try:
+        yield
+    except (AbortRequestedError, PersistenceError, SessionBusyError, SessionConflictError, CostLimitError, ModelBudgetError):
+        raise
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Skipped %s after final checkpoint (%s)", name, type(exc).__name__)
 
 
 async def _drain_cancelled(tasks):
@@ -229,12 +244,17 @@ class TurnLoopMixin(EngineState):
             return early
 
         loop_state = self._build_loop_state()
+        if resume and not takeover:
+            from xuloom.core.messages import unfinished_answer
+            loop_state["answer_parts"] = unfinished_answer(self.messages)
         counters = {"protocol_failures": 0, "input_failures": 0}
 
         while loop_state["max_turns"] is None or loop_state["turn_count"] < loop_state["max_turns"]:
             from xuloom.core.steering import consume
             try:
-                await consume(self, event_callback)
+                if await consume(self, event_callback):
+                    loop_state.pop("answer_parts", None)
+                    loop_state.pop("answer_only", None)
             except PersistenceError as error:
                 return await finish_run_async(self, str(error), 'persistence_error')
             mailbox = await self._drain_inbound_messages()
@@ -280,7 +300,8 @@ class TurnLoopMixin(EngineState):
                 blocked = None if offline else self.cost_meter.blocked_reason(loop_state.get("active_model"), connection=self.tool_context.get("pricing_connection_id"))
                 if blocked:  # compaction may have spent the rest of the budget
                     return await self._stop_for_cost(blocked, turn_count, event_callback)
-                tools_schema = self._get_anthropic_tools_schema()
+                answer_only = loop_state.get("answer_only", False)
+                tools_schema = [] if answer_only else self._get_anthropic_tools_schema()
                 request = await self._build_turn_request(
                     loop_state, turn_count, tools_schema, remaining_output_budget, event_callback)
 
@@ -319,6 +340,7 @@ class TurnLoopMixin(EngineState):
                             thinking_config=request["thinking_config"],
                             sys_print_callback=sys_print_callback,
                             event_callback=event_callback,
+                            **({"answer_only": True} if answer_only else {}),
                         )
                         if streaming_fallback:
                             await self._emit_stream_event(event_callback, {
@@ -398,8 +420,12 @@ class TurnLoopMixin(EngineState):
                 self._sync_message_context()
                 await self._confirm_checkpoint()
                 if self.user_inbox and response.stop_reason != "tool_use": continue
+                if response.stop_reason != "max_tokens":
+                    loop_state.pop("answer_only", None)
 
                 if response.stop_reason == "tool_use":
+                    # A preamble before a tool is activity, not part of the eventual answer.
+                    loop_state.pop("answer_parts", None)
                     outcome = await self._run_tool_phase(
                         response, content_as_dicts, assistant_message, streaming_tool_entries,
                         loop_state, counters, turn_count, sys_print_callback, event_callback)
@@ -408,6 +434,9 @@ class TurnLoopMixin(EngineState):
                     content_as_dicts, assistant_message = outcome
 
                 if response.stop_reason == "max_tokens":
+                    fragment = "\n".join(b.get("text", "") for b in content_as_dicts if b.get("type") == "text")
+                    if fragment:
+                        loop_state.setdefault("answer_parts", []).append(fragment)
                     outcome = await self._recover_max_tokens(
                         streaming_tool_entries, loop_state, turn_count, sys_print_callback, event_callback)
                 elif response.stop_reason != "tool_use":
@@ -784,6 +813,10 @@ class TurnLoopMixin(EngineState):
         # Normal completion without Tool calls => Return final answer
         texts = [b.get("text", "") for b in content_as_dicts if isinstance(b, dict) and b.get("type") == "text"]
         final_answer = "\n".join(texts)
+        # Preserve the individual wire messages for accounting and replay. Only
+        # join the completed answer, before schema checks, hooks and publication.
+        if final_answer.strip() and loop_state.get("answer_parts"):
+            final_answer = "".join(loop_state.pop("answer_parts")) + final_answer
         from xuloom.context.tool_history import validate_completion
         try:
             validate_completion(final_answer, self.messages)
@@ -966,11 +999,13 @@ class TurnLoopMixin(EngineState):
         if self.abort_event.is_set():
             raise AbortRequestedError("Abort requested during completion checkpoint.")
         if result.ok and remember:
-            estimated_tokens = self.compactor.estimate_tokens(self.messages)
-            await self.session_memory_manager.maybe_extract(self.messages, estimated_tokens)
+            with _optional_memory("session summary"):
+                estimated_tokens = self.compactor.estimate_tokens(self.messages)
+                await self.session_memory_manager.maybe_extract(self.messages, estimated_tokens)
             if self.abort_event.is_set():
                 raise AbortRequestedError("Abort requested during final memory extraction.")
-            await self.memory_extractor.maybe_extract(self.messages)
+            with _optional_memory("memory extraction"):
+                await self.memory_extractor.maybe_extract(self.messages)
             if self.abort_event.is_set():
                 raise AbortRequestedError("Abort requested after memory extraction.")
         return result

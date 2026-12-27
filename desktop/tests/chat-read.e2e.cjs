@@ -22,8 +22,8 @@ const server = http.createServer((req, res) => {
       calls++;
       let delta, finish;
       if (calls === 1) {
-        assert(body.tools.some(tool => tool.function.name === "chat_read_tool"));
-        delta = { tool_calls: [{ index: 0, id: "read-history", type: "function", function: { name: "chat_read_tool", arguments: JSON.stringify({ url, limit: 1 }) } }] };
+        assert(body.tools.some(tool => tool.function.name === "ChatRead"));
+        delta = { tool_calls: [{ index: 0, id: "read-history", type: "function", function: { name: "ChatRead", arguments: JSON.stringify({ url, limit: 1 }) } }] };
         finish = "tool_calls";
       } else {
         assert.equal(calls, 2); assert(JSON.stringify(body.messages).includes("CROSS_PROJECT_EVIDENCE"));

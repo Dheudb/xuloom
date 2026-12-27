@@ -1,18 +1,31 @@
 """Provider stream decoding over QueryEngine state; no separate lifecycle or scheduler."""
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, TypeGuard
 import asyncio
-import inspect
+from contextlib import AsyncExitStack, asynccontextmanager
 import uuid
 import os
 from types import SimpleNamespace
 from xuloom.core.reasoning import configured_profile, request_options
-from xuloom.protocols.dsml import ToolTextFilter, ToolProtocolError, decode_tool_text, parse_tool_arguments
-from xuloom.protocols.stream_watch import StreamWatch, StreamAborted, StreamInterrupted
+from xuloom.protocols.dsml import ToolTextFilter, ToolProtocolError, decode_tool_text, parse_tool_arguments, validate_arguments
+from xuloom.protocols.stream_watch import StreamWatch, StreamAborted, StreamInterrupted, transport_lost
 from xuloom.core.engine_state import EngineState
 
 
 class AbortRequestedError(Exception):
     pass
+
+
+@asynccontextmanager
+async def _managed_stream(manager, watch):
+    # Register cleanup inside the opening task so a simultaneous stop and
+    # successful handshake cannot leave a live connection behind.
+    stack = AsyncExitStack()
+    try:
+        stream = await watch.wait(stack.enter_async_context(manager))
+        await watch.connected()
+        yield stream
+    finally:
+        await watch.close(stack)
 
 
 async def _until_abort(awaitable, abort_event):
@@ -31,6 +44,16 @@ async def _until_abort(awaitable, abort_event):
         await asyncio.gather(work, abort, return_exceptions=True)
 
 
+def _wire_string(value: object) -> TypeGuard[str]:
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def checked_calls(content, usage=None, *, stop_reason=...):
     """Reject an ambiguous non-streamed batch before any of it can execute."""
     seen = set()
@@ -42,12 +65,18 @@ def checked_calls(content, usage=None, *, stop_reason=...):
             continue
         identity = getattr(block, "id", None)
         name = getattr(block, "name", None)
-        if (not isinstance(identity, str) or not identity.strip() or identity in seen
-                or not isinstance(name, str) or not name.strip() or not isinstance(getattr(block, "input", None), dict)):
+        if (not _wire_string(identity) or not identity.strip() or identity in seen
+                or not _wire_string(name) or not name.strip() or not isinstance(getattr(block, "input", None), dict)):
             error = ToolProtocolError("Tool calls require unique nonempty IDs, a name and an object input.",
-                                      code="invalid_tool_call", tool_name=name if isinstance(name, str) else "")
+                                      code="invalid_tool_call", tool_name=name if _wire_string(name) else "")
             error.usage = usage
             raise error
+        try:
+            validate_arguments(block.input)
+        except ValueError as exc:
+            error = ToolProtocolError("Invalid tool input: " + str(exc), code="invalid_json_arguments", tool_name=name)
+            error.usage = usage
+            raise error from None
         seen.add(identity)
         calls.append(block)
     if stop_reason is not ... and bool(calls) != (stop_reason == "tool_use"):
@@ -76,6 +105,7 @@ class ModelStream(EngineState):
         thinking_config: Optional[dict] = None,
         sys_print_callback=print,
         event_callback=None,
+        answer_only: bool = False,
     ):
         """Returns (response, tool_entries, streaming_fallback_occurred)."""
         from xuloom.core.model_inputs import validate_media, validate_transport
@@ -89,20 +119,31 @@ class ModelStream(EngineState):
         current_safe_batch_tasks: Optional[List[asyncio.Task]] = None
         streaming_semaphore = asyncio.Semaphore(self.MAX_TOOL_CONCURRENCY)
         streaming_sibling_cancel = None
-        openai_watch = None
+        async def stream_status(metrics):
+            await self._emit_stream_event(event_callback, {"type": "stream_status", "turn": turn_count, "metrics": metrics})
+
+        watch = None
         anthropic_text: List[str] = []
 
-        async def dispatch(raw_block):
+        deferred: List[Any] = []
+
+        async def dispatch(raw_block, *, confirmed=False):
             # All native streams enter the same scheduler after name assembly.
             # Keep the exact provider block for persistence and replay.
             nonlocal previous_batch_gate, current_safe_batch_tasks, current_safe_batch_gate, streaming_sibling_cancel
             from xuloom.core.tool_names import normalize_call
             block = normalize_call(self, raw_block)
+            safe = self._is_concurrency_safe(block.name, block.input)
+            # A complete argument object does not confirm the enclosing batch.
+            # Only independent reads may overlap the provider stream. A worker
+            # launch can be concurrent but still have lasting effects.
+            if not confirmed and (deferred or not safe or block.name in {"spawn_agent", "agent_tool"}):
+                deferred.append(raw_block)
+                return
             await self._emit_stream_event(event_callback, {
                 "type": "tool_scheduled", "turn": turn_count, "tool_use_id": raw_block.id,
                 "tool_name": block.name, "requested_name": raw_block.name,
             })
-            safe = self._is_concurrency_safe(block.name, block.input)
             if safe and current_safe_batch_tasks is None:
                 current_safe_batch_gate = previous_batch_gate
                 current_safe_batch_tasks = []
@@ -187,19 +228,17 @@ class ModelStream(EngineState):
                     except ToolProtocolError as exc:
                         if not final:
                             return
-                        parsed_args, argument_error = {}, str(exc)
+                        parsed_args, argument_error, raw_args = {}, str(exc), exc.raw_text
                     block = SimpleNamespace(type="tool_use", id=record["id"], name=record["name"],
                                             input=parsed_args, _argument_error=argument_error, _raw_arguments=raw_args)
                     dispatched[idx] = block
                     await dispatch(block)
 
-                async def stream_status(metrics):
-                    await self._emit_stream_event(event_callback, {"type": "stream_status", "turn": turn_count, "metrics": metrics})
-                openai_watch = StreamWatch(self.abort_event, stream_status)
-                await openai_watch.status("waiting", force=True)
-                stream = await openai_watch.wait(self.client.chat.completions.create(**create_kwargs, **openai_watch.request_options()))
+                watch = StreamWatch(self.abort_event, stream_status)
+                await watch.status("waiting", force=True)
+                stream = await watch.wait(self.client.chat.completions.create(**create_kwargs, **watch.request_options()))
                 self.active_stream = stream
-                await openai_watch.connected()
+                await watch.connected()
                 await self._emit_stream_event(event_callback, {
                     "type": "message_start",
                     "turn": turn_count,
@@ -210,7 +249,7 @@ class ModelStream(EngineState):
                 iterator = stream.__aiter__()
                 while True:
                     try:
-                        chunk = await openai_watch.wait(iterator.__anext__())
+                        chunk = await watch.wait(iterator.__anext__())
                     except StopAsyncIteration:
                         break
                     except (StreamAborted, StreamInterrupted):
@@ -218,16 +257,17 @@ class ModelStream(EngineState):
                     except Exception as exc:
                         # Only the optional usage trailer remains after a finish marker.
                         # Validate the terminal batch below, exactly as on clean EOF.
-                        import httpx
-                        from openai import APIConnectionError
-                        if openai_watch.terminal_at is not None and isinstance(
-                            exc, (ConnectionError, TimeoutError, APIConnectionError, httpx.NetworkError,
-                                  httpx.TimeoutException, httpx.RemoteProtocolError)
-                        ):
+                        lost = transport_lost(exc)
+                        if watch.terminal_at is not None and lost:
                             break
-                        raise StreamInterrupted("模型流传输中断，已收到的内容保留。请检查后继续，不会自动重放工具操作。") from exc
-                    terminal_seen = openai_watch.terminal_at is not None
-                    await openai_watch.chunk(chunk)
+                        error = StreamInterrupted("模型流传输中断，已收到的内容保留。请检查后继续，不会自动重放工具操作。")
+                        error.resume_text = bool(lost and not tool_calls and empty_response_retryable
+                                                 and text_filter.emitted == len(text_filter.text)
+                                                 and text_filter.text.strip())
+                        error.usage = usage_payload
+                        raise error from exc
+                    terminal_seen = watch.terminal_at is not None
+                    await watch.chunk(chunk)
                     if self.abort_event.is_set():
                         raise AbortRequestedError("Abort requested during OpenAI streaming response.")
                     chunk_usage = getattr(chunk, "usage", None)
@@ -237,15 +277,20 @@ class ModelStream(EngineState):
 
                     choices = list(getattr(chunk, "choices", []) or [])
                     if not choices:
-                        if openai_watch.terminal_at is not None and chunk_usage is not None:
+                        if watch.terminal_at is not None and chunk_usage is not None:
                             break
                         continue
 
                     choice = choices[0]
                     delta = getattr(choice, "delta", None)
                     if terminal_seen and (getattr(delta, "tool_calls", None) or getattr(delta, "content", None)
-                                          or getattr(choice, "finish_reason", None)):
+                                          or getattr(delta, "refusal", None) or getattr(choice, "finish_reason", None)):
                         raise StreamInterrupted("Received more model output after the final response marker.")
+                    termination = str(getattr(choice, "finish_reason", None) or "").strip().lower()
+                    if termination == "content_filter":
+                        empty_response_retryable = False
+                    if termination:
+                        finish_reason = self._map_openai_finish_reason(termination)
                     if delta is not None:
                         reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
                         if isinstance(reasoning, str):
@@ -258,8 +303,10 @@ class ModelStream(EngineState):
                             visible_delta = text_filter.feed(delta_text)
                             if visible_delta:
                                 await self._emit_stream_event(event_callback, {"type": "text_delta", "turn": turn_count, "text": visible_delta})
-                                await openai_watch.visible()
+                                await watch.visible()
 
+                        if answer_only and getattr(delta, "tool_calls", None):
+                            raise StreamInterrupted("正文续写期间收到工具请求，未执行。已有内容已保留。")
                         for tool_delta in list(getattr(delta, "tool_calls", []) or []):
                             index = getattr(tool_delta, "index", 0)
                             if type(index) is not int or index < 0:
@@ -267,7 +314,7 @@ class ModelStream(EngineState):
                             record = tool_calls.setdefault(index, {"id": "", "name": "", "arguments": []})
                             identity = getattr(tool_delta, "id", None)
                             if identity is not None:
-                                if (not isinstance(identity, str) or not identity.strip()
+                                if (not _wire_string(identity) or not identity.strip()
                                         or (record["id"] and record["id"] != identity)
                                         or identities.setdefault(identity, index) != index):
                                     invalid_call("Tool calls require stable, unique IDs.")
@@ -275,40 +322,49 @@ class ModelStream(EngineState):
                             fn = getattr(tool_delta, "function", None)
                             name = getattr(fn, "name", None)
                             arguments = getattr(fn, "arguments", None)
+                            if (index in dispatched and not name and isinstance(arguments, str)
+                                    and not arguments.strip(" \r\n\t")):
+                                continue
                             if index in dispatched and (name or arguments):
                                 invalid_call("A later fragment tried to change a dispatched call.")
                             if name:
-                                if not isinstance(name, str):
-                                    invalid_call("Function names must be strings.")
+                                if not _wire_string(name):
+                                    invalid_call("Function names must be UTF-8 strings.")
                                 record["name"] += name
                             if arguments:
                                 if not isinstance(arguments, str):
                                     invalid_call("Function arguments must be JSON text.")
                                 record["arguments"].append(arguments)
                             if (index > last_tool_index and last_tool_index >= 0
-                                    and getattr(choice, "finish_reason", None) not in {"length", "content_filter"}):
+                                    and empty_response_retryable and not termination):
                                 await dispatch_if_ready(last_tool_index)
                             last_tool_index = max(last_tool_index, index)
 
-                    if getattr(choice, "finish_reason", None) == "content_filter":
-                        empty_response_retryable = False
-                    if getattr(choice, "finish_reason", None):
-                        finish_reason = self._map_openai_finish_reason(choice.finish_reason)
-                    if openai_watch.terminal_at is not None and chunk_usage is not None:
+                    if getattr(choice, "finish_reason", None) and (
+                            not termination or finish_reason not in {"end_turn", "tool_use", "max_tokens"}):
+                        error = StreamInterrupted("模型返回了未确认完成的结束状态，已保留收到的内容。")
+                        error.usage = usage_payload
+                        raise error
+                    if watch.terminal_at is not None and chunk_usage is not None:
                         break
 
-                if openai_watch.terminal_at is None:
+                if watch.terminal_at is None:
                     raise StreamInterrupted("模型连接在收到结束标记前断开，已有内容可能不完整，已保留。请检查后继续，不会自动重放工具操作。")
                 full_text = text_filter.text
                 from xuloom.protocols.dsml import marker_position
-                if (openai_watch.metrics.get("finishReason") in {"length", "content_filter"}
+                if answer_only and (not full_text.strip() or not empty_response_retryable
+                                    or finish_reason == "tool_use" or marker_position(full_text) is not None):
+                    error = StreamInterrupted("未收到有效的续写正文，未执行工具。已有内容已保留。")
+                    error.usage = usage_payload
+                    raise error
+                if ((finish_reason == "max_tokens" or not empty_response_retryable)
                         and (tool_calls or marker_position(full_text) is not None)):
-                    truncated = openai_watch.metrics.get("finishReason") == "length" and empty_response_retryable
+                    truncated = finish_reason == "max_tokens" and empty_response_retryable
                     error = StreamInterrupted(
                         "工具参数达到模型输出上限，未执行截断的调用。请核对已有结果后分步继续。"
                         if truncated else "模型服务过滤了本次工具输出，未执行未完成的调用。请核对已有结果。")
                     error.usage = usage_payload
-                    error.retry_truncated = truncated and not tool_entries and not dispatched
+                    error.retry_truncated = truncated and not tool_entries
                     raise error
                 if not tool_calls:
                     try:
@@ -331,7 +387,7 @@ class ModelStream(EngineState):
                         full_text = full_text[:position]
                 if finish_reason == "tool_use" and not tool_calls:
                     invalid_call("Tool termination received without tool calls.")
-                await openai_watch.status("completed", force=True)
+                await watch.status("completed", force=True)
                 tail = text_filter.finish(full_text)
                 if tail:
                     await self._emit_stream_event(event_callback, {"type": "text_delta", "turn": turn_count, "text": tail})
@@ -339,6 +395,8 @@ class ModelStream(EngineState):
                     finish_reason = "tool_use"
                 for idx in sorted(tool_calls):
                     await dispatch_if_ready(idx, final=True)
+                for raw_block in deferred:
+                    await dispatch(raw_block, confirmed=True)
 
                 content_blocks = [self._make_text_block(full_text)] if full_text else []
                 content_blocks.extend(dispatched[idx] for idx in sorted(dispatched))
@@ -375,23 +433,26 @@ class ModelStream(EngineState):
                 stream_kwargs["thinking"] = thinking_config
 
             anthropic_progress = False
-            anthropic_complete = False
+            final_message = None
             anthropic_calls: Dict[str, Any] = {}
             anthropic_json: Dict[int, List[str]] = {}
             try:
-                async with self.client.messages.stream(**stream_kwargs) as stream:
+                watch = StreamWatch(self.abort_event, stream_status)
+                await watch.status("waiting", force=True)
+                async with _managed_stream(self.client.messages.stream(**stream_kwargs), watch) as stream:
                     self.active_stream = stream
                     anthropic_phase = "connected"
                     await self._emit_stream_event(event_callback, {"type": "model_status", "status": "connected", "turn": turn_count})
                     while True:
                         try:
-                            event = await _until_abort(stream.__anext__(), self.abort_event)
+                            event = await watch.wait(stream.__anext__())
                         except StopAsyncIteration:
                             break
 
                         event_type = getattr(event, "type", "")
                         if event_type in {"content_block_start", "content_block_delta", "content_block_stop"}:
                             anthropic_progress = True
+                            await watch.anthropic_block(event)
                         if event_type == "message_start":
                             await self._emit_stream_event(event_callback, {
                                 "type": "message_start",
@@ -425,10 +486,10 @@ class ModelStream(EngineState):
                                     raw_args = "".join(anthropic_json.pop(event.index))
                                     try:
                                         if parse_tool_arguments(raw_args) != raw_block.input:
-                                            raise ToolProtocolError("Tool arguments disagree with the streamed JSON.")
+                                            raise ToolProtocolError("Tool arguments disagree with the streamed JSON.", raw_text=raw_args)
                                     except ToolProtocolError as error:
                                         raw_block._argument_error = str(error)
-                                        raw_block._raw_arguments = raw_args
+                                        raw_block._raw_arguments = error.raw_text
                                 if raw_block.id in anthropic_calls:
                                     raise StreamInterrupted("Provider reused a tool ID. Previous operations retained.")
                                 anthropic_calls[raw_block.id] = raw_block
@@ -440,17 +501,23 @@ class ModelStream(EngineState):
                                 "index": getattr(event, "index", None),
                             })
                         elif event_type == "message_stop":
-                            anthropic_complete = True
-                            snapshot = stream.current_message_snapshot
-                            await self._emit_stream_event(event_callback, {
-                                "type": "message_stop",
-                                "turn": turn_count,
-                                "stop_reason": getattr(snapshot, "stop_reason", None),
-                            })
+                            # The SDK snapshot is complete here. Draining the
+                            # HTTP body can wait indefinitely on a live socket.
+                            final_message = stream.current_message_snapshot
+                            break
 
-                    if not anthropic_complete:
+                    if final_message is None:
                         raise StreamInterrupted("Stream ended before message_stop. Inspect the retained output before continuing.")
-                    final_message = await stream.get_final_message()
+                    prefix = "".join(anthropic_text)
+                    text = "".join(item.text for item in final_message.content if getattr(item, "type", "") == "text")
+                    if not text.startswith(prefix):
+                        raise StreamInterrupted("Anthropic receipt changed previously streamed output.")
+                    if len(text) > len(prefix):
+                        tail = text[len(prefix):]
+                        anthropic_text.append(tail)
+                        watch.metrics["textChars"] += len(tail)
+                        await watch.visible()
+                        await self._emit_stream_event(event_callback, {"type": "text_delta", "turn": turn_count, "text": tail})
                     calls = checked_calls(final_message.content, getattr(final_message, "usage", None),
                                           stop_reason=getattr(final_message, "stop_reason", None))
                     if (anthropic_json
@@ -461,8 +528,14 @@ class ModelStream(EngineState):
                     if any(getattr(call, "_argument_error", "") for call in anthropic_calls.values()):
                         final_message.content = [anthropic_calls[item.id] if item.type == "tool_use" else item
                                                  for item in final_message.content]
+                    watch.metrics["finishReason"] = final_message.stop_reason
+                    await watch.status("completed", force=True)
+                    await self._emit_stream_event(event_callback, {"type": "message_stop", "turn": turn_count,
+                                                                  "stop_reason": final_message.stop_reason})
+                    for raw_block in deferred:
+                        await dispatch(raw_block, confirmed=True)
                     return final_message, tool_entries, False
-            except AbortRequestedError:
+            except (AbortRequestedError, StreamAborted):
                 raise
             except Exception as stream_err:
                 if tool_entries and not isinstance(stream_err, StreamInterrupted):
@@ -532,17 +605,17 @@ class ModelStream(EngineState):
                 return response, [], True
         except StreamAborted:
             await self._cancel_streaming_tool_tasks(tool_entries)
-            if openai_watch:
-                await openai_watch.status("cancelled", force=True)
+            if watch:
+                await watch.status("cancelled", force=True)
             raise AbortRequestedError("Abort requested while receiving model stream.")
         except StreamInterrupted as exc:
             exc.partial_text = text_filter.text[:text_filter.emitted] if self.model_provider == "openai" else "".join(anthropic_text)
             await self._cancel_streaming_tool_tasks(tool_entries)
             exc.tool_results = [entry["task"].result() for entry in tool_entries
                                 if entry["task"].done() and not entry["task"].cancelled() and entry["task"].exception() is None]
-            if openai_watch:
-                openai_watch.metrics["error"] = str(exc)
-                await openai_watch.status("error", force=True)
+            if watch:
+                watch.metrics["error"] = str(exc)
+                await watch.status("error", force=True)
             raise
         except BaseException:
             # Ownership passes to the turn loop only on a successful return.
@@ -550,18 +623,12 @@ class ModelStream(EngineState):
             raise
         finally:
             try:
-                if self.model_provider == "openai" and self.active_stream is not None:
-                    close = getattr(self.active_stream, "close", None) or getattr(self.active_stream, "aclose", None)
-                    if close:
-                        try:
-                            result = close()
-                            if inspect.isawaitable(result):
-                                await result
-                        except asyncio.CancelledError:
-                            await self._cancel_streaming_tool_tasks(tool_entries)
-                            raise
-                        except Exception:
-                            pass
+                if self.model_provider == "openai" and watch is not None and self.active_stream is not None:
+                    try:
+                        await watch.close(self.active_stream)
+                    except asyncio.CancelledError:
+                        await self._cancel_streaming_tool_tasks(tool_entries)
+                        raise
             finally:
                 self.active_stream = None
                 self.active_streaming_tool_entries = []

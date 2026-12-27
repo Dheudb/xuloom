@@ -65,6 +65,25 @@ class DSMLTests(unittest.TestCase):
             with self.subTest(text=text[:60]), self.assertRaises(ValueError):
                 decode_tool_text(text, SCHEMA)
 
+    def test_fence_delimiters_and_indentation_do_not_authorize_examples(self):
+        body = envelope('<｜DSML｜parameter name="prompt" string="true">example</｜DSML｜parameter>')
+        for prefix in ("````xml\n", "  ````xml\n```\n", "~~~\n~~~~ trailing\n",
+                       "`a` and ``a\n", "    ", "\t", "````\r\n```\r\n"):
+            text = prefix + body
+            with self.subTest(prefix=prefix):
+                self.assertEqual(decode_tool_text(text, SCHEMA), (text, []))
+                gate = ToolTextFilter()
+                self.assertEqual("".join(gate.feed(c) for c in text), text)
+
+    def test_unmatched_inline_marks_in_a_closed_block_do_not_hide_real_calls(self):
+        body = envelope('<｜DSML｜parameter name="prompt" string="true">real</｜DSML｜parameter>')
+        for prefix in ("```js\nconst tick = '`'\n```\n", "~~~js\n`\n~~~~\n", "escaped \\`\n"):
+            clean, calls = decode_tool_text(prefix + body, SCHEMA)
+            self.assertEqual(clean, prefix)
+            self.assertEqual(len(calls), 1)
+            gate = ToolTextFilter()
+            self.assertEqual("".join(gate.feed(c) for c in prefix + body), prefix)
+
     def test_old_history_does_not_present_unexecuted_markup_as_a_result(self):
         from xuloom.desktop.bridge import DesktopBridge
         text = "准备启动。\n" + envelope('<｜DSML｜parameter name="prompt" string="true">hello</｜DSML｜parameter>')

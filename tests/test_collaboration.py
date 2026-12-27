@@ -287,7 +287,7 @@ class ConversationPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(row["background"] for row in self.engine.subagent_registry))
         self.assertIn("WORKER_EVIDENCE", json.dumps(self.requests[-1]["messages"]))
         self.assertEqual(len(self.requests), 4, "Direct delegation and main work; no classification request or worker relaunch")
-        self.assertIn('agent_tool', {tool['function']['name'] for tool in self.requests[1]['tools']})
+        self.assertIn('ManageAgent', {tool['function']['name'] for tool in self.requests[1]['tools']})
 
     async def test_registered_role_enum_and_invalid_role_repair_precede_approval_or_execution(self):
         self.engine.activate_tools(["agent_tool"])
@@ -396,6 +396,7 @@ class ConversationPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('spawn_agent', names)
         self.assertTrue({'WebSearch', 'WebFetch', 'AskUserQuestion', 'Grep', 'Glob'} <= set(names))
         self.assertNotIn('agent_tool', names)
+        self.assertNotIn('ManageAgent', names)
         self.assertIn('agent_tool', self.engine.available_tools)
         self.assertEqual(before, (self.engine.reasoning_effort, self.engine.permission_manager.approval_policy.mode))
 

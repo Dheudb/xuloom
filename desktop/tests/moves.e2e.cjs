@@ -42,7 +42,7 @@ const server = http.createServer((req, res) => {
     const taskText = task ? textOf(task) : "";
     const after = task ? body.messages.slice(body.messages.indexOf(task) + 1) : [];
     const results = after.filter(actionReceipt);
-    if (taskText.startsWith("MOVE_SHELL") && requestTool(body, res, "bash_tool")) return;
+    if (taskText.startsWith("MOVE_SHELL") && requestTool(body, res, "RunBash")) return;
     const child = textOf(body.messages[0]).includes("SECOND_WORKER_DEFINITION");
     let tool;
     if (!results.length && taskText.startsWith("MOVE_WRITE")) tool = { name: "file_write_tool", arguments: { file_path: "move-proof.txt", content: "TARGET_DIRECTORY_WRITE" } };

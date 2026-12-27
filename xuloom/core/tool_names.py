@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import re
+import sys
 from collections import defaultdict
 from types import SimpleNamespace
 
@@ -16,6 +17,15 @@ PREFERRED = {
     "web_fetch_tool": "WebFetch", "tool_search_tool": "ToolSearch",
     "ask_user_question_tool": "AskUserQuestion", "spawn_agent": "Agent",
     "todo_write_tool": "TodoWrite", "skill_tool": "Skill", "send_message_tool": "SendMessage",
+    "agent_tool": "ManageAgent", "bash_tool": "RunBash", "brief_tool": "Brief",
+    "browser_tool": "Browser", "chat_read_tool": "ChatRead", "enter_plan_mode": "EnterPlan",
+    "exit_plan_mode": "ExitPlan", "goal_report_tool": "GoalReport", "notebook_tool": "Notebook",
+    "notebook_edit_tool": "NotebookEdit", "plan_tool": "Plan", "repl_tool": "REPL",
+    "sandbox_tool": "Sandbox", "schedule_tool": "Schedule", "task_create_tool": "JobStart",
+    "task_status_tool": "JobStatus", "task_read_tool": "JobRead", "task_kill_tool": "JobStop",
+    "task_list_tool": "JobList", "team_create_tool": "TeamCreate", "team_delete_tool": "TeamDelete",
+    "lsp_tool": "LSP", "media_tool": "Media", "computer_use_tool": "Computer",
+    "tool_sequence": "Sequence", "ultra_answer": "UltraAnswer", "ultra_prepare": "UltraPrepare",
 }
 COMPAT = {
     "command_tool": ("commandTool", "CommandTool"),
@@ -28,6 +38,13 @@ COMPAT = {
     "send_message_tool": ("send_message",), "skill_tool": ("skill",),
 }
 _COMMAND = "command_tool"
+# Optional modules can be absent in Core. Grant their names only to the
+# shipped implementation already loaded by the host, without importing it.
+_OPTIONAL = {
+    "lsp_tool": ("xuloom.tools.lsp_tool", "LspTool"),
+    "media_tool": ("xuloom.media.tool", "MediaTool"),
+    "computer_use_tool": ("xuloom.computer_use.tool", "ComputerUseTool"),
+}
 
 
 class Vocabulary:
@@ -39,14 +56,18 @@ class Vocabulary:
         self.signatures = []
         self.tasks = set()
         self.preferred = {**PREFERRED, _COMMAND: commands.shell_name(engine)}
-        builtins = engine.builtin_tool_names
+        self.first_party = engine.builtin_tool_names.union(
+            key for key, (module, cls) in _OPTIONAL.items()
+            if key in tools and type(tools[key]) is getattr(sys.modules.get(module), cls, None)
+        )
         # Reserve names even when a role hides a built-in. A plugin should never
         # silently inherit a familiar name after a permission or model change.
         owners = defaultdict(set)
         for key, label in self.preferred.items():
             for spelling in (key, label, *COMPAT.get(key, ())):
                 owners[spelling.casefold()].add(key)
-        for name in commands.TASK_NAMES:
+        # A restored session can move between hosts with different shells.
+        for name in (*commands.TASK_NAMES, "PowerShell", "Bash", "Cmd", "Sh", "Shell"):
             owners[name.casefold()].add(_COMMAND)
         # A discoverable extension must have the same spelling before and
         # after activation. Reserve its name without adding it to lookup.
@@ -60,7 +81,7 @@ class Vocabulary:
             return len(owners[label.casefold()]) == 1
 
         for key in tools:
-            builtin = key in builtins
+            builtin = key in self.first_party
             label = self.preferred.get(key, key) if builtin else key
             if not unique(label):
                 label = key
@@ -76,7 +97,7 @@ class Vocabulary:
                 for alias in (key, *COMPAT.get(key, ())):
                     if unique(alias):
                         self.lookup[alias] = key
-        if _COMMAND in tools and _COMMAND in builtins and self.names[_COMMAND] == self.preferred[_COMMAND]:
+        if _COMMAND in tools and _COMMAND in self.first_party and self.names[_COMMAND] == self.preferred[_COMMAND]:
             for name in commands.task_names(engine):
                 if unique(name):
                     self.lookup[name] = _COMMAND
@@ -86,7 +107,7 @@ class Vocabulary:
         """For harness-authored instructions only, never arbitrary outputs or user text."""
         def replace(match):
             name = match[0]
-            return self.names.get(name, name) if name in self.engine.builtin_tool_names else name
+            return self.names.get(name, name) if name in self.first_party else name
         return re.sub(r"\b[a-z][a-z0-9_]*\b", replace, text)
 
     def translate(self, name, payload, *, outbound=False):
@@ -116,7 +137,8 @@ class Vocabulary:
             for item in group:
                 if not isinstance(item, dict) or not isinstance(item.get("tool"), str) or not isinstance(item.get("arguments"), dict):
                     continue
-                if "__xuloom_continuation" in item["arguments"] or item["tool"] == "tool_sequence":
+                nested = item["tool"] if outbound else self.lookup.get(item["tool"])
+                if "__xuloom_continuation" in item["arguments"] or nested == "tool_sequence":
                     if not outbound:
                         raise ValueError("Recursive literal actions are unavailable.")
                     continue

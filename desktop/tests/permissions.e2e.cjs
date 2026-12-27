@@ -32,9 +32,9 @@ const server = http.createServer((req, res) => {
     let tool;
     if (match && !after.some(actionReceipt)) {
       const [_, kind, filename] = match;
-      if (kind === "CHILD" && !child && requestTool(body, res, "agent_tool")) return;
+      if (kind === "CHILD" && !child && requestTool(body, res, "ManageAgent")) return;
       if (kind === "CHILD" && !child) tool = { name: "agent_tool", arguments: { description: "Write test file", prompt: taskText, subagent_type: "writer", run_in_background: false } };
-      else if (kind === "SHELL" && requestTool(body, res, "bash_tool")) return;
+      else if (kind === "SHELL" && requestTool(body, res, "RunBash")) return;
       else if (kind === "SHELL") tool = { name: "bash_tool", arguments: { command: "echo permission-shell > " + filename } };
       else tool = { name: "file_write_tool", arguments: { file_path: path.join(filename === "outside.txt" ? fixture : project, filename), content: "permission-proof" } };
     }

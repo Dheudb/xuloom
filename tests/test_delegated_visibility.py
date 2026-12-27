@@ -114,8 +114,10 @@ class InheritedContextTests(AdapterFixture):
         async with self.engine(collaboration_mode="ultra") as engine:
             result = await engine.run("inspect", sys_print_callback=lambda _: None)
             self.assertTrue(result.ok, result)
+            self.assertNotIn("UltraPrepare", {t["name"] for t in self.adapter.requests[0].tools})
             self.assertNotIn("ultra_prepare", {t["name"] for t in self.adapter.requests[0].tools})
-            self.assertIn("ultra_prepare", {t["name"] for t in self.adapter.requests[1].tools})
+            self.assertIn("UltraPrepare", {t["name"] for t in self.adapter.requests[1].tools})
+            self.assertNotIn("UltraPrepare", {t["name"] for t in self.adapter.requests[2].tools})
             self.assertNotIn("ultra_prepare", {t["name"] for t in self.adapter.requests[2].tools})
             receipts = [block for row in self.adapter.requests[-1].messages for block in row["content"]
                         if block.get("type") == "tool_result"]

@@ -27,6 +27,42 @@ def _finite_float(raw):
     return value
 
 
+def _printable(value):
+    # Lone UTF-16 surrogates cannot cross JSON-lines RPC or the UTF-8 journal.
+    return value.encode("utf-8", errors="backslashreplace").decode("utf-8") if isinstance(value, str) else value
+
+
+def validate_arguments(value, raw=None):
+    # Bound container depth before recursive copies in hooks and checkpointing.
+    # The common shallow ASCII case needs no additional object traversal.
+    if isinstance(raw, str):
+        if not raw.isascii():
+            raw.encode("utf-8")
+        if "\\u" not in raw and (len(raw) < 512 or raw.count("[") + raw.count("{") <= 256):
+            return
+    stack = [(value, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if isinstance(current, str):
+            current.encode("utf-8")
+        elif isinstance(current, (list, dict)):
+            if depth >= 256:
+                raise ValueError("Tool arguments exceed 256 nested containers")
+            if isinstance(current, dict):
+                for key in current:
+                    if not isinstance(key, str):
+                        raise ValueError("Tool argument names must be strings")
+                    key.encode("utf-8")
+                current = current.values()
+            for item in current:
+                if isinstance(item, (list, dict)):
+                    stack.append((item, depth + 1))
+                elif isinstance(item, str):
+                    item.encode("utf-8")
+                elif not (item is None or isinstance(item, int) or isinstance(item, float) and math.isfinite(item)):
+                    raise ValueError("Tool arguments must be JSON values")
+
+
 def _decode_value(raw):
     def unique_object(pairs):
         result = {}
@@ -35,8 +71,10 @@ def _decode_value(raw):
                 raise ValueError("duplicate JSON key: " + key)
             result[key] = value
         return result
-    return json.loads(raw, parse_constant=invalid_json_constant, parse_float=_finite_float,
-                      object_pairs_hook=unique_object)
+    result = json.loads(raw, parse_constant=invalid_json_constant, parse_float=_finite_float,
+                        object_pairs_hook=unique_object)
+    validate_arguments(result, raw)
+    return result
 
 
 def parse_tool_arguments(raw):
@@ -47,21 +85,54 @@ def parse_tool_arguments(raw):
             raise ValueError("arguments must be a JSON object")
         return result
     except (ValueError, TypeError, RecursionError) as exc:
-        raise ToolProtocolError("Tool arguments must be one valid JSON object with unique keys: " + str(exc),
-                                code="invalid_json_arguments", raw_text=raw) from None
+        raise ToolProtocolError("Tool arguments must be one valid JSON object with unique keys: " + _printable(str(exc)),
+                                code="invalid_json_arguments", raw_text=_printable(raw)) from None
 
 
 def invalid_json_constant(value):
     raise ValueError("Invalid JSON constant")
 
 
+class _MarkerScan:
+    """Recognize a standalone envelope outside Markdown examples."""
+
+    def __init__(self):
+        self.fence = ""
+        self.inline = 0
+        self.tail = ""
+        self.offset = 0
+
+    def find(self, text):
+        lines = (self.tail + text).split("\n")
+        for index, line in enumerate(lines):
+            body = line.lstrip(" ")
+            indent = len(line) - len(body)
+            if not self.fence and not self.inline and indent <= 3 and body.startswith(STARTS):
+                return self.offset + indent
+            if index == len(lines) - 1:
+                self.tail = line
+                break
+            self.offset += len(line) + 1
+            if self.fence:
+                if indent <= 3 and body.startswith(self.fence) and not body.lstrip(self.fence[0]).strip():
+                    self.fence = ""
+                continue
+            opening = re.match(r"`{3,}|~{3,}", body) if indent <= 3 else None
+            if opening:
+                self.fence = opening[0]
+                self.inline = 0
+                continue
+            if "`" in line:
+                for run in re.finditer(r"\\.|`+", line):
+                    if run[0][0] == "`":
+                        size = len(run[0])
+                        self.inline = 0 if self.inline == size else self.inline or size
+        return None
+
+
 def marker_position(text):
-    positions = sorted(match.start() for marker in STARTS for match in re.finditer(re.escape(marker), text))
-    for position in positions:
-        prefix = text[:position]
-        line = prefix.rsplit("\n", 1)[-1]
-        if not line.strip() and prefix.count("`") % 2 == 0 and prefix.count("~~~") % 2 == 0:
-            return position
+    if any(marker in text for marker in STARTS):
+        return _MarkerScan().find(text)
     return None
 
 
@@ -72,6 +143,8 @@ class ToolTextFilter:
         self._chunks = []
         self._pending = ""
         self._holding = False
+        self._scanner = _MarkerScan()
+        self._scanned = 0
         self.emitted = 0
 
     @property
@@ -85,9 +158,9 @@ class ToolTextFilter:
         fresh = self._pending + delta
         end = len(fresh)
         if any(marker in fresh for marker in STARTS):
-            # Full prefix is needed only to distinguish a real envelope from
-            # documentation inside a code fence or an inline quote.
-            position = marker_position(self.text)
+            # Repeated examples should not repeatedly rescan the whole reply.
+            position = self._scanner.find("".join(self._chunks[self._scanned:]))
+            self._scanned = len(self._chunks)
             if position is not None:
                 self._holding = True
                 end = position - self.emitted

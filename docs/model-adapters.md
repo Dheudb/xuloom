@@ -59,7 +59,8 @@ engine = QueryEngine(EngineConfig(model="m1", model_provider="my-api", api_key="
 - 自定义适配器返回后，引擎才执行工具调用；权限检查、BeforeToolUse/AfterToolUse Hook、回执与持久化与内置协议相同。
 - 用户停止任务、或调用方取消 `engine.run()` 时，正在进行的 `stream_turn` 会被取消，并在返回前等待它结束。
 - 每个客户端固定使用创建它的适配器实例；之后重新注册同名适配器（例如另一个引擎再次加载同一插件）只影响新建的客户端。
-- 返回值不是 `model_response(...)` 时，本轮以 `api_error` 结束，已有记录保留。
+- 返回 `model_response(text=...)` 时提供完整正文。若已用 `emit_text` 发送开头，引擎只补发尚未显示的后缀。最终回执与已显示正文矛盾时，保留已显示部分，结束为 `stream_interrupted`，不执行该回执的工具。
+- 未发送正文就返回无效响应对象时，本轮以 `api_error` 结束。自定义适配器在输出正文后断开时，不会自动换模型或重放请求。
 - 提示缓存、原生思考摘要、Responses 原生压缩只属于内置适配器。
 - 已启用插件提供的自定义适配器也可在桌面“模型连接 → API 协议”选择；模型名手动填写，自动获取列表仅支持内置协议。
 - 默认 `complete_text()` 将 system 消息合并为 `request.system_prompt`，对话消息保留角色；公共 OpenAI 转换器保留 system / developer / user / assistant 角色。

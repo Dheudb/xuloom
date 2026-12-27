@@ -1,5 +1,7 @@
 """Bound model streams by useful progress, rather than socket keepalives."""
 import asyncio
+import inspect
+from types import SimpleNamespace
 import math
 import os
 import time
@@ -18,6 +20,14 @@ class StreamInterrupted(Exception):
         self.tool_results = []
         self.usage = None
         self.retry_truncated = False
+        self.resume_text = False
+
+
+def transport_lost(error):
+    import httpx
+    from openai import APIConnectionError
+    return isinstance(error, (ConnectionError, TimeoutError, APIConnectionError, httpx.NetworkError,
+                              httpx.TimeoutException, httpx.RemoteProtocolError))
 
 
 def stream_limits():
@@ -56,6 +66,19 @@ class StreamWatch:
             self.metrics.update(status=status, elapsedMs=self.ms())
             await self.emit(dict(self.metrics))
             self.last_emit, self.last_status = now, status
+
+    async def close(self, stream):
+        """A stalled socket shutdown must not invalidate a received answer."""
+        try:
+            close = getattr(stream, "close", None) or getattr(stream, "aclose", None)
+            if close:
+                result = close()
+                if inspect.isawaitable(result):
+                    await asyncio.wait_for(result, timeout=min(self.end_grace, 2.0))
+        except Exception:
+            # Preserve the receipt or the original error. Caller cancellation
+            # remains a BaseException and must propagate to the owning turn.
+            pass
 
     async def wait(self, awaitable):
         deadline = (self.terminal_at + self.end_grace if self.terminal_at is not None else
@@ -103,6 +126,18 @@ class StreamWatch:
             return {}
         import httpx
         return {"timeout": httpx.Timeout(read_limit, connect=10, write=600, pool=600)}
+
+    async def anthropic_block(self, event):
+        delta = getattr(event, "delta", None)
+        kind = getattr(delta, "type", "")
+        text = getattr(delta, "text", "") if kind == "text_delta" else ""
+        tool = (kind == "input_json_delta" and getattr(delta, "partial_json", "")
+                or getattr(getattr(event, "content_block", None), "type", "") == "tool_use")
+        progress = SimpleNamespace(content=text, tool_calls=bool(tool),
+                                   reasoning_content=kind == "thinking_delta" and bool(getattr(delta, "thinking", "")))
+        await self.chunk(SimpleNamespace(choices=[SimpleNamespace(delta=progress)]))
+        if text:
+            await self.visible()
 
     async def chunk(self, chunk):
         self.metrics["chunks"] += 1

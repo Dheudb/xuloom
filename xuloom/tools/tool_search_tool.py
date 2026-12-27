@@ -112,7 +112,7 @@ class ToolSearchTool(BaseAgenticTool):
             return view.names[name] if view else name
 
         def instructions(name, text):
-            if view and name in view.engine.builtin_tool_names:
+            if view and name in view.first_party:
                 return view.prose(text)
             return text
 

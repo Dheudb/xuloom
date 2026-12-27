@@ -134,7 +134,7 @@ async function choose(mode) {
     for (const name of ['Agent', 'Read', 'WebSearch', 'WebFetch']) assert(names.includes(name));
     assert(!names.some(name => ['spawn_agent', 'file_read_tool', 'web_search_tool', 'web_fetch_tool'].includes(name)));
     assert.equal(new Set(names.map(name => name.toLowerCase())).size, names.length);
-    assert(!names.includes('ultra_prepare'));
+    assert(!names.includes('ultra_prepare') && !names.includes('UltraPrepare'));
     assert(!names.includes('collaboration_decision'));
     assert.equal(requests[0].tool_choice || 'auto', 'auto', 'Ultra keeps automatic tool selection');
     assert.equal(requests[0].parallel_tool_calls, undefined);

@@ -27,7 +27,7 @@ class ComputerUseTests(AdapterFixture):
                 self.assertIn("computer_use_tool", engine.latent_tools)
                 self.assertNotIn("computer_use_tool", engine.available_tools)
                 found = await engine.available_tools["tool_search_tool"](query="移动鼠标光标")
-                self.assertIn("computer_use_tool [latent]", found["content"])
+                self.assertIn("Computer [latent]", found["content"])
         set_plugin_enabled("computer-use", False)
         self.assertNotIn("computer-use", default_plugin_names())
 

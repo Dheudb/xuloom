@@ -37,7 +37,7 @@ const server = http.createServer((req, res) => {
         assert(!names.includes('collaboration_decision'));
         assert(names.includes('Agent') && names.includes('Read'));
         for (const name of ['AskUserQuestion', 'Grep', 'Glob', 'WebSearch', 'WebFetch', 'Skill']) assert(names.includes(name), name);
-        assert(!names.includes('ultra_prepare'));
+        assert(!names.includes('ultra_prepare') && !names.includes('UltraPrepare'));
         return reply(res, 'SIMPLE_PASS');
       }
       if (task.startsWith('ULTRA_COMPLEX')) {
@@ -45,7 +45,7 @@ const server = http.createServer((req, res) => {
           case 1:
             assert.equal(body.tool_choice || 'auto','auto');
             assert(body.tools.some(t=>t.function.name==='Agent'));
-            assert(!body.tools.some(t=>t.function.name==='ultra_prepare'));
+            assert(!body.tools.some(t=>['ultra_prepare','UltraPrepare'].includes(t.function.name)));
             return reply(res, 'Independent supplied sources', [
               {name:'Agent',args:{description:'第一来源',prompt:'CHILD_FIRST: check source one'}},
               {name:'Agent',args:{description:'第二来源',prompt:'CHILD_SECOND: check source two'}}]);

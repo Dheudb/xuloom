@@ -36,6 +36,8 @@ class InitialLoopState(TypedDict):
 
 
 class LoopState(InitialLoopState, total=False):
+    answer_parts: list[str]
+    answer_only: bool
     observations: dict[tuple[str, str, str | None], None]
     main_stall_count: int
     worker_stall_count: int

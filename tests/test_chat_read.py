@@ -146,18 +146,19 @@ class ChatReadEngineTests(unittest.IsolatedAsyncioTestCase):
         file = folder/'sessions'/'other.json'
         atomic_json(file, {'messages': [{'role': 'assistant', 'content': 'TARGET_EVIDENCE'}], 'metadata': {}})
         before = file.read_bytes(); url = chat_link(target, 'other')
+        self.assertNotIn('ChatRead', {s.get('name') or s.get('function', {}).get('name') for s in self.engine._get_anthropic_tools_schema()})
         self.assertNotIn('chat_read_tool', {s.get('name') or s.get('function', {}).get('name') for s in self.engine._get_anthropic_tools_schema()})
         self.fixture([('chat_read_tool', json.dumps({'url': url})), 'Read and compared'])
         result = await self.engine.run('Read '+url, sys_print_callback=lambda _: None)
         self.assertTrue(result.ok, result.text)
-        self.assertIn('chat_read_tool', {s['function']['name'] for s in self.requests[0]['tools']})
+        self.assertIn('ChatRead', {s['function']['name'] for s in self.requests[0]['tools']})
         self.assertIn('TARGET_EVIDENCE', json.dumps(self.requests[-1]['messages']))
         self.assertEqual(self.engine.session_cwd, str(self.root))
         self.assertEqual(file.read_bytes(), before)
 
     async def test_history_discovery_uses_existing_tool_search(self):
         result = await self.engine.available_tools['tool_search_tool'].execute('读取其他项目的会话历史')
-        self.assertIn('chat_read_tool', result['content'])
+        self.assertIn('ChatRead', result['content'])
         self.assertNotIn('chat_read_tool', self.engine.activated_tools)
 
     async def test_link_cannot_bypass_disabled_or_role_denied_tools(self):
@@ -168,6 +169,7 @@ class ChatReadEngineTests(unittest.IsolatedAsyncioTestCase):
         result = await self.engine.run('Read xuloom://chat/v1/0000000000000000/saved', sys_print_callback=lambda _: None)
         self.assertTrue(result.ok)
         names = {item['function']['name'] for item in self.requests[0]['tools']}
+        self.assertNotIn('ChatRead', names)
         self.assertNotIn('chat_read_tool', names)
         self.engine.config = original
         self.engine.tool_context['activate_tool_filter'] = lambda name, tool: name != 'chat_read_tool'

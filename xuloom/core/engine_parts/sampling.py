@@ -6,6 +6,7 @@ import sys
 from xuloom.core.model_stream import AbortRequestedError, checked_calls, scheduled
 from xuloom.core.engine_parts.loop import _drain_cancelled
 from xuloom.core.engine_state import EngineState
+from xuloom.protocols.stream_watch import StreamInterrupted
 
 
 class ModelSamplingMixin(EngineState):
@@ -208,7 +209,6 @@ class ModelSamplingMixin(EngineState):
                 response = task.result()
             except Exception as exc:
                 from xuloom.core.run_result import PersistenceError
-                from xuloom.protocols.stream_watch import StreamInterrupted
                 if not streamed or isinstance(exc, (AbortRequestedError, PersistenceError)):
                     raise
                 if isinstance(exc, StreamInterrupted):
@@ -225,13 +225,24 @@ class ModelSamplingMixin(EngineState):
                 item.cancel()
             if pending:
                 await _drain_cancelled(pending)
-        if getattr(response, "stop_reason", None) not in STOP_REASONS or not isinstance(getattr(response, "content", None), list):
-            raise TypeError(f"Model adapter {adapter.name!r} must return xuloom.models.model_response(...)")
-        calls = checked_calls(response.content, getattr(response, "usage", None), stop_reason=response.stop_reason)
-        if not streamed:
-            text = "".join(getattr(block, "text", "") for block in response.content if getattr(block, "type", "") == "text")
-            if text:
-                await emit({"type": "text_delta", "turn": turn_count, "text": text})
+        prefix = "".join(streamed)
+        try:
+            if getattr(response, "stop_reason", None) not in STOP_REASONS or not isinstance(getattr(response, "content", None), list):
+                raise TypeError(f"Model adapter {adapter.name!r} must return xuloom.models.model_response(...)")
+            calls = checked_calls(response.content, getattr(response, "usage", None), stop_reason=response.stop_reason)
+            text = "\n".join(self._tb_get(block, "text") for block in response.content
+                             if self._tb_get(block, "type") == "text")
+            if not text.startswith(prefix):
+                raise ValueError("Adapter changed already streamed text.")
+        except (TypeError, ValueError) as exc:
+            if not prefix:
+                raise
+            error = StreamInterrupted("Invalid adapter receipt after visible text. Existing output retained.")
+            error.partial_text = prefix
+            error.usage = getattr(response, "usage", None)
+            raise error from exc
+        if len(text) > len(prefix):
+            await emit({"type": "text_delta", "turn": turn_count, "text": text[len(prefix):]})
         for block in calls:
             await emit(scheduled(self, block, turn_count))
         await emit({"type": "message_stop", "turn": turn_count, "stop_reason": response.stop_reason})

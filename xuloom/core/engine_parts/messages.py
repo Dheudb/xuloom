@@ -151,9 +151,9 @@ class MessageNormalizationMixin(EngineState):
                 label = item["name"]
                 if view.lookup.get(label) != key:
                     continue
-                if key in self.activated_tools and not self.tool_context.get("review_scope"):
+                if key != "tool_sequence" and key in self.activated_tools and not self.tool_context.get("review_scope"):
                     item = schema(item)
-                if key in self.builtin_tool_names:
+                if key in view.first_party:
                     item["description"] = view.prose(item["description"])
                 body = item["input_schema"]
                 fields = body.get("required") or [field for field in body.get("properties", {}) if field != "__xuloom_continuation"][:2]

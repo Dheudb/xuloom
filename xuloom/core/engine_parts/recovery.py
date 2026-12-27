@@ -110,7 +110,7 @@ class TurnRecoveryMixin(EngineState):
             loop_state["max_tokens"] = min(loop_state["max_tokens"], remaining_output_budget)
         self.messages.append(create_user_message(
             self._build_continuation_prompt(),
-            is_continuation=True,
+            is_meta=True, is_continuation=True,
             origin="system_continuation",
         ))
         self._sync_message_context()
@@ -126,6 +126,25 @@ class TurnRecoveryMixin(EngineState):
         sys_print_callback(
             f"[dim yellow]↳ Continuing after max_tokens stop ({transition_reason}, budget={loop_state['max_tokens']}).[/dim yellow]"
         )
+        return _CONTINUE
+
+    async def _resume_text(self, prefix, loop_state, counters, turn_count, event_callback):
+        """Continue one dropped text stream from a durable prefix, never replay a tool batch."""
+        counters["text_resume"] = 1
+        loop_state["answer_only"] = True
+        loop_state.setdefault("answer_parts", []).append(prefix)
+        self.messages.append(create_assistant_message(prefix, model=loop_state["active_model"], stop_reason="stream_resume"))
+        self.messages.append(create_user_message(
+            "The connection broke during your answer. Return only the remaining text immediately after the previous "
+            "assistant message. Do not repeat it, restart the task, or call tools.",
+            is_meta=True, is_continuation=True, origin="system_continuation"))
+        self._sync_message_context()
+        await self._confirm_checkpoint()
+        await self._emit_stream_event(event_callback, {"type": "message_stop", "turn": turn_count,
+                                                        "stop_reason": "stream_resume"})
+        await self._record_loop_transition("stream_resume", turn=turn_count, event_callback=event_callback)
+        await self._emit_stream_event(event_callback, {"type": "model_retry", "turn": turn_count,
+            "message": "网络中断，正在从已保存的正文继续。续写期间禁用工具。"})
         return _CONTINUE
 
     async def _handle_turn_exception(self, e, assistant_message, request, tools_schema, loop_state, counters,
@@ -146,6 +165,11 @@ class TurnRecoveryMixin(EngineState):
             cause = cause.__cause__ or cause.__context__
         if isinstance(e, (ExternalExecutionError, ModelBudgetError)):
             return await finish_run_async(self, str(e), e.reason if isinstance(e, ExternalExecutionError) else "budget_exhausted")
+        if loop_state.get("answer_only") and not isinstance(
+                e, (StreamInterrupted, AbortRequestedError, PersistenceError)):
+            # Failure to open the one continuation must not select a fallback
+            # model or enter ordinary tool-protocol repair.
+            e = StreamInterrupted("正文续写失败，已保存先前内容。")
         if isinstance(e, ToolProtocolError):
             return await self._repair_tool_protocol(e, request, tools_schema, loop_state, counters,
                                                     turn_count, sys_print_callback, event_callback)
@@ -162,8 +186,9 @@ class TurnRecoveryMixin(EngineState):
             return await finish_run_async(self, ("[bold yellow]Turn aborted.[/bold yellow] "
                 "The current agent turn was interrupted and cleanup has completed."), 'cancelled')
         if isinstance(e, StreamInterrupted):
-            if e.usage is not None and request is not None:
-                self._record_token_usage(SimpleNamespace(usage=e.usage, content=[]), loop_state, turn_count,
+            if (e.usage is not None or e.partial_text) and request is not None:
+                blocks = [self._make_text_block(e.partial_text)] if e.partial_text else []
+                self._record_token_usage(SimpleNamespace(usage=e.usage, content=blocks), loop_state, turn_count,
                     system_prompt=request["system_prompt"], api_messages=request["api_messages"], tools_schema=tools_schema,
                     thinking_config=request["thinking_config"])
             if e.retry_truncated and not e.tool_results and not self.abort_event.is_set():
@@ -187,6 +212,14 @@ class TurnRecoveryMixin(EngineState):
                     await self._emit_stream_event(event_callback, {"type": "model_retry", "turn": turn_count,
                         "message": f"模型输出达到上限，未执行本批工具。正在请求分步生成（{attempt}/2）。"})
                     return _CONTINUE
+            if (e.resume_text and e.partial_text.strip() and not e.tool_results and not counters.get("text_resume")
+                    and not self.abort_event.is_set() and not self.user_inbox and self.vcr_manager.mode == "off"
+                    and (loop_state["max_turns"] is None or turn_count < loop_state["max_turns"])
+                    and self._remaining_output_budget(loop_state) != 0):
+                workers = self.tool_context["subagent_tasks"]
+                if (not any(not task.done() for task in workers.tasks.values())
+                        and not set(workers.results) - workers.delivered):
+                    return await self._resume_text(e.partial_text, loop_state, counters, turn_count, event_callback)
             partial = create_assistant_message(e.partial_text or str(e), model=loop_state["active_model"], stop_reason="stream_interrupted")
             if not e.partial_text:
                 partial["_is_meta"] = True

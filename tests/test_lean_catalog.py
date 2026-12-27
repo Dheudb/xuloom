@@ -30,17 +30,18 @@ class LeanCatalogTests(unittest.IsolatedAsyncioTestCase):
         schemas = json.dumps(self.engine._get_anthropic_tools_schema(), ensure_ascii=False, separators=(',', ':'))
         self.assertLess(len(schemas), 11000)
         result = await self.engine.available_tools['tool_search_tool'].execute('notebook', activate=['notebook_tool'])
-        self.assertIn('notebook_tool', result['metadata']['activated'])
-        self.assertIn('notebook_tool', self.names())
+        self.assertIn('Notebook', result['metadata']['activated'])
+        self.assertIn('Notebook', self.names())
         self.assertTrue(self.engine.persist_session_state())
         self.engine.session_manager.release_writer()
         restored = self.make_engine()
         self.assertTrue(restored.load_session(self.engine.session_id))
-        self.assertIn('notebook_tool', {row.get('function', row)['name'] for row in restored._get_anthropic_tools_schema()})
+        self.assertIn('Notebook', {row.get('function', row)['name'] for row in restored._get_anthropic_tools_schema()})
 
     async def test_ultra_plan_and_custom_tools_remain_visible(self):
         self.engine.set_collaboration_mode('ultra', persist=False)
         self.assertTrue({'Agent', 'WebSearch', 'WebFetch', 'Read'} <= self.names())
+        self.assertNotIn('UltraPrepare', self.names())
         self.assertNotIn('ultra_prepare', self.names())
         self.assertIn('ultra_answer', self.engine.available_tools, 'Saved legacy calls remain executable, but are not advertised for greetings')
         self.engine.tool_context['collaboration_run']['assessment']={'kind':'work'}
@@ -48,7 +49,7 @@ class LeanCatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue({'WebSearch', 'WebFetch'} <= self.names())
         self.engine.set_mode('plan')
         self.assertNotIn('bash_tool', self.names())
-        self.assertIn('exit_plan_mode', self.names())
+        self.assertIn('ExitPlan', self.names())
         self.engine.set_mode('normal')
         try:
             from tests.test_tool_recovery import RecordTool

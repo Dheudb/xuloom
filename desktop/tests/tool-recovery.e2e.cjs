@@ -70,7 +70,7 @@ const server = http.createServer((req, res) => {
         }
       }
       if (taskName === "CHILD_RECOVER") {
-        if (!body.tools.some(t => t.function.name === "agent_tool")) return reply(res, null, "tool_search_tool", { query: "agent_tool", activate: ["agent_tool"] });
+        if (!body.tools.some(t => t.function.name === "ManageAgent")) return reply(res, null, "tool_search_tool", { query: "agent_tool", activate: ["agent_tool"] });
         const result = body.messages.slice(body.messages.indexOf(task) + 1).find((m) => m.role === "tool" && m.content.includes("CHILD_PASS"));
         if (!result) return reply(res, null, "agent_tool", { prompt: "CHILD_TEST", response_format: "json", run_in_background: false });
         assert(result.content.includes("CHILD_PASS")); return reply(res, "CHILD_PARENT_PASS");

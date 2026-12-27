@@ -35,6 +35,103 @@ class StreamIntegrityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([b.id for b in result.content], [r["tool_use_id"] for r in receipts])
         return result.content
 
+    def test_native_receipts_cannot_introduce_unpersistable_arguments_or_identity(self):
+        from xuloom.core.model_stream import checked_calls
+        base = dict(type="tool_use", id="id", name="record_tool", input={})
+        deep = []
+        for _ in range(530):
+            deep = [deep]
+        for change in (dict(id=chr(0xdc00)), dict(name=chr(0xd800)), dict(input={"x": chr(0xdfff)}),
+                       dict(input={"x": deep}), dict(input={"x": float("inf")})):
+            with self.subTest(field=list(change)):
+                with self.assertRaises(ToolProtocolError) as bad:
+                    checked_calls([NS(**{**base, **change})], stop_reason="tool_use")
+                (str(bad.exception) + bad.exception.tool_name).encode("utf-8")
+
+    async def test_raw_chat_call_id_and_name_must_be_safe_for_json_lines(self):
+        for identity, name in ((chr(0xdc00), "record_tool"), ("safe", chr(0xd800))):
+            with self.subTest(identity=ascii(identity)), self.assertRaises(ToolProtocolError):
+                await self.stream([(0, identity, name, '{"value":"unsafe"}')])
+        self.assertFalse(self.tool.calls)
+
+    async def test_delayed_json_whitespace_does_not_interrupt_a_dispatched_tool(self):
+        await self.stream([(0, "a", "record_tool", '{"value":"a"}'), (1, "b", "record_tool", '{"value":"b"}'),
+                           (0, None, None, " \t\n"), (1, None, None, "\r")])
+        self.assertEqual(self.tool.calls, ["a", "b"])
+
+    async def test_unconfirmed_write_and_followers_wait_for_final_batch(self):
+        for stop in ("content_filter", "length", None, "tool_calls"):
+            scheduled = []
+            async def chunks():
+                for i in range(3):
+                    fn = NS(name="record_tool", arguments='{"value":"' + str(i) + '"}')
+                    yield NS(choices=[NS(delta=NS(tool_calls=[NS(index=i, id=str(i), function=fn)]),
+                                         finish_reason=None)], usage=None)
+                await asyncio.sleep(0)
+                scheduled.extend(e["tool_use_id"] for e in self.events if e["type"] == "tool_scheduled")
+                if stop:
+                    yield NS(choices=[NS(delta=NS(), finish_reason=stop)], usage=NS())
+            self.engine.client.chat.completions.create = AsyncMock(return_value=chunks())
+            self.events.clear()
+            with self.subTest(stop=stop), patch.object(self.engine, "_is_concurrency_safe",
+                    side_effect=lambda name, args: args["value"] != "0"):
+                task = self.engine._receive_model_response(system_prompt="", api_messages=[], tools_schema=[],
+                    turn_count=1, model_name="fixture", max_tokens=128, sys_print_callback=lambda _: None,
+                    event_callback=self.events.append)
+                if stop == "tool_calls":
+                    _, entries, _ = await task
+                    await asyncio.gather(*(e["task"] for e in entries))
+                    self.assertEqual(self.tool.calls, ["0", "1", "2"])
+                else:
+                    with self.assertRaises(StreamInterrupted):
+                        await task
+                    self.assertFalse(self.tool.calls)
+                self.assertFalse(scheduled)
+            self.tool.calls.clear()
+
+    async def test_anthropic_unconfirmed_writes_do_not_start(self):
+        block = NS(type="tool_use", id="write", name="record_tool", input={"value": "never"})
+
+        async def events():
+            yield NS(type="content_block_stop", index=0, content_block=block)
+            await asyncio.sleep(0.1)
+
+        class Stream:
+            __anext__ = events().__anext__
+
+        @asynccontextmanager
+        async def context(**kw):
+            yield Stream()
+
+        with patch.object(self.engine, "model_provider", "anthropic"), \
+                patch.object(self.engine, "client", NS(messages=NS(stream=context))), \
+                patch.object(self.engine, "_is_concurrency_safe", return_value=False):
+            with self.assertRaises(StreamInterrupted):
+                await self.engine._receive_model_response(system_prompt="", api_messages=[], tools_schema=[],
+                    turn_count=1, model_name="fixture", max_tokens=128, sys_print_callback=lambda _: None,
+                    event_callback=self.events.append)
+        self.assertFalse(self.tool.calls)
+        self.assertFalse(any(e["type"] == "tool_scheduled" for e in self.events))
+
+    async def test_unknown_finish_or_refusal_never_confirms_a_call(self):
+        for reason, refusal in (("error", None), ("cancelled", None), ("safety", None),
+                                ("stop", "refused"), ("tool_calls", "refused"), (" LENGTH ", None)):
+            self.tool.calls.clear()
+
+            async def chunks():
+                fn = NS(name="record_tool", arguments='{"value":"bad"}')
+                delta = NS(tool_calls=[NS(index=0, id="x", function=fn)], refusal=refusal)
+                yield NS(choices=[NS(delta=delta, finish_reason=reason)], usage=NS())
+
+            with self.subTest(reason=reason, refusal=refusal):
+                self.engine.client.chat.completions.create = AsyncMock(return_value=chunks())
+                with self.assertRaises(StreamInterrupted):
+                    _, entries, _ = await self.engine._receive_model_response(system_prompt="", api_messages=[],
+                        tools_schema=[], turn_count=1, model_name="fixture", max_tokens=128,
+                        sys_print_callback=lambda _: None, event_callback=self.events.append)
+                    await asyncio.gather(*(e["task"] for e in entries))
+                self.assertFalse(self.tool.calls)
+
     async def test_interleaved_function_name_is_complete_at_dispatch_and_in_history(self):
         blocks = await self.stream([(0, "first", "rec", ""),
                                     (1, "second", "record_tool", '{"value":"B"}'),
@@ -122,6 +219,103 @@ class StreamIntegrityTests(unittest.IsolatedAsyncioTestCase):
             return await self.engine._receive_model_response(system_prompt="", api_messages=[], tools_schema=[],
                 turn_count=1, model_name="fixture", max_tokens=128, sys_print_callback=lambda _: None,
                 event_callback=self.events.append)
+
+    async def test_anthropic_terminal_receipt_returns_without_waiting_for_disconnect(self):
+        import anthropic
+        import json
+
+        done = asyncio.Event()
+        requests = []
+
+        async def server(reader, writer):
+            try:
+                headers = await reader.readuntil(b"\r\n\r\n")
+                for line in headers.splitlines():
+                    if line.lower().startswith(b"content-length:"):
+                        await reader.readexactly(int(line.partition(b":")[2]))
+                requests.append(True)
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+                start = dict(id="msg", role="assistant", type="message", content=[], model="fixture", stop_reason=None,
+                             stop_sequence=None, usage=dict(input_tokens=1, output_tokens=0))
+                rows = [dict(type="message_start", message=start),
+                        dict(type="content_block_start", index=0, content_block=dict(type="text", text="")),
+                        dict(type="content_block_delta", index=0, delta=dict(type="text_delta", text="confirmed")),
+                        dict(type="content_block_stop", index=0),
+                        dict(type="message_delta", delta=dict(stop_reason="end_turn", stop_sequence=None),
+                             usage=dict(output_tokens=4)), dict(type="message_stop")]
+                for row in rows:
+                    data = ("event: " + row["type"] + "\ndata: " + json.dumps(row) + "\n\n").encode()
+                    writer.write(b"%x\r\n" % len(data) + data + b"\r\n")
+                await writer.drain()
+                await done.wait()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        host = await asyncio.start_server(server, "127.0.0.1", 0)
+        async with host, anthropic.AsyncAnthropic(api_key="fixture", max_retries=0, timeout=5,
+                base_url=f"http://127.0.0.1:{host.sockets[0].getsockname()[1]}") as client:
+            try:
+                with patch.object(self.engine, "model_provider", "anthropic"), patch.object(self.engine, "client", client):
+                    response, _, _ = await asyncio.wait_for(self.engine._receive_model_response(
+                        system_prompt="", api_messages=[], tools_schema=[], turn_count=1, model_name="fixture",
+                        max_tokens=128, event_callback=self.events.append), timeout=2)
+                self.assertEqual(response.content[0].text, "confirmed")
+                self.assertEqual(requests, [True])
+            finally:
+                done.set()
+
+    async def test_anthropic_stalled_headers_and_idle_content_obey_stream_limits(self):
+        for first in (True, False):
+            closed = asyncio.Event()
+
+            async def events():
+                yield NS(type="content_block_delta", delta=NS(type="text_delta", text="visible"))
+                await asyncio.Event().wait()
+
+            @asynccontextmanager
+            async def stream(**kwargs):
+                try:
+                    if first:
+                        await asyncio.Event().wait()
+                    yield NS(__anext__=events().__anext__)
+                finally:
+                    closed.set()
+
+            with self.subTest(first=first), patch("xuloom.protocols.stream_watch.stream_limits", return_value=(.05, .05, .02)):
+                with self.assertRaises(StreamInterrupted) as interrupted:
+                    await asyncio.wait_for(self.anthropic(stream), timeout=1)
+                self.assertEqual(interrupted.exception.partial_text, "" if first else "visible")
+                self.assertTrue(closed.is_set())
+                self.assertIsNone(self.engine.active_stream)
+
+    async def test_anthropic_missing_suffix_is_emitted_once_and_contradiction_blocks_write(self):
+        for value in ("visible end", "changed"):
+            self.events.clear()
+            self.tool.calls.clear()
+            block = NS(type="tool_use", id="c", name="record_tool", input={"value":"checked"})
+            final = NS(content=[NS(type="text", text=value), block], stop_reason="tool_use", usage=NS())
+
+            async def events():
+                yield NS(type="content_block_delta", delta=NS(type="text_delta", text="visible"))
+                yield NS(type="content_block_stop", index=1, content_block=block)
+                yield NS(type="message_stop")
+
+            @asynccontextmanager
+            async def stream(**kwargs):
+                yield NS(current_message_snapshot=final, get_final_message=AsyncMock(return_value=final),
+                         __anext__=events().__anext__)
+
+            with self.subTest(value=value), patch.object(self.engine, "_is_concurrency_safe", return_value=False):
+                if value == "changed":
+                    with self.assertRaises(StreamInterrupted):
+                        await self.anthropic(stream)
+                    self.assertFalse(self.tool.calls)
+                else:
+                    _, entries, _ = await self.anthropic(stream)
+                    await asyncio.gather(*(e["task"] for e in entries))
+                    self.assertEqual(self.tool.calls, ["checked"])
+                    self.assertEqual("".join(e["text"] for e in self.events if e["type"]=="text_delta"), value)
 
     async def test_anthropic_partial_sdk_object_is_not_a_complete_argument(self):
         # The SDK provides a best-effort parsed object even for partial JSON.

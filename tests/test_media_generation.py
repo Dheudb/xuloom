@@ -273,7 +273,7 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discovery_input_validation_and_api_boundaries(self):
         search = await self.engine.available_tools["tool_search_tool"].execute(query="生成图片 视频 音乐")
-        self.assertIn("media_tool", str(search))
+        self.assertIn("Media [active]", search["content"])
         for value in ({"action": "submit"}, {"action": "status"}, {"action": "list", "prompt": "bad"}, {"action": "submit", "connection": "media", "model": "image", "prompt": "ok", "wait_ms": 120001}):
             with self.assertRaises(ValueError): MediaInput(**value)
         for url in ("https://user:password@example.com", "https://example.com/#fragment", "javascript:alert(1)", "http://example.com\\host",

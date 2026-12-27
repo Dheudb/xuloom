@@ -249,17 +249,17 @@ class DelegationTests(unittest.IsolatedAsyncioTestCase):
         self.engine.activate_tools(["spawn_agent", "agent_tool"])
         self.engine.set_collaboration_mode("solo", persist=False)
         names = {tool["function"]["name"] for tool in self.engine._get_anthropic_tools_schema()}
-        self.assertFalse(names & {"Agent", "spawn_agent", "agent_tool"})
+        self.assertFalse(names & {"Agent", "ManageAgent", "spawn_agent", "agent_tool"})
         self.assertFalse(set(discovery(self.engine).tools) & {"spawn_agent", "agent_tool"})
         self.engine.set_collaboration_mode("auto", persist=False)
         names = {tool["function"]["name"] for tool in self.engine._get_anthropic_tools_schema()}
-        self.assertTrue({"Agent", "agent_tool"} <= names)
+        self.assertTrue({"Agent", "ManageAgent"} <= names)
 
     async def test_solo_with_history_still_exposes_worker_inspection(self):
         self.engine.subagent_registry.append({"agent_id": "retained", "status": "completed"})
         self.engine.set_collaboration_mode("solo", persist=False)
         definitions = {tool["function"]["name"]: tool for tool in self.engine._get_anthropic_tools_schema()}
-        actions = definitions["agent_tool"]["function"]["parameters"]["properties"]["action"]
+        actions = definitions["ManageAgent"]["function"]["parameters"]["properties"]["action"]
         self.assertTrue({"result", "list", "wait", "close"} <= set(actions["enum"]))
         self.assertFalse(set(actions["enum"]) & {"spawn", "resume_queue", "pipeline", "followup"})
         self.assertNotEqual(actions.get("default"), "spawn")

@@ -2,6 +2,7 @@
 import copy
 import json
 import re
+import os
 import time
 import uuid
 
@@ -9,7 +10,7 @@ from xuloom.desktop.activity import timestamp, transcript_activity
 from xuloom.features.receipt_view import activity_status
 from xuloom.protocols.dsml import marker_position
 from xuloom.features.file_changes import describe_change, legacy_changes
-import os
+from xuloom.core.messages import ANSWER_SEGMENTS
 
 
 def resumable_stream(trace):
@@ -32,7 +33,9 @@ class TurnRecorder:
         self.elapsed_before_resume = 0
         self.stream_offset = 0
         self.answer_prefix = ""
+        self.segment_start = 0
         self.first_resumed_message = bool(previous)
+        self.continuing_answer = False
         if previous:
             self.record = copy.deepcopy(previous)
             self.elapsed_before_resume = previous.get("elapsedMs", 0)
@@ -63,6 +66,7 @@ class TurnRecorder:
             self.record["steps"].append({"kind": "text", "text": self.record["pendingText"],
                                          **({"provisional": True} if provisional else {})})
         self.record["pendingText"] = ""
+        self.continuing_answer = False
         self.answer_prefix = ""
 
     def accept(self, event):
@@ -79,9 +83,14 @@ class TurnRecorder:
                 "message": event.get("reason", ""), "detail": event.get("main_task", "")}
             record["steps"] = [s for s in record["steps"] if s.get("notice", {}).get("id") != identity] + [{"kind": "notice", "notice": notice}]
             return True
+        if kind == "user_input_applied" and event.get("inputs") and not event.get("agent_id"):
+            self.first_resumed_message = False
+            self.flush()
+            return False  # Bridge sends the new trace on user_input_applied itself.
         if kind == "context_compaction":
             if event.get("agent_id"): return False
-            self.flush()
+            if not self.continuing_answer:
+                self.flush()
             step = next((step for step in record["steps"] if step.get("kind") == "compaction" and step["compaction"].get("id") == event["id"]), None)
             if step is None:
                 step = {"kind": "compaction", "compaction": {"id": event["id"]}}
@@ -150,10 +159,14 @@ class TurnRecorder:
         if kind in {"message_start", "turn_started"}:
             if self.first_resumed_message:
                 if kind == "message_start": self.first_resumed_message = False
-            else:
+            elif not self.continuing_answer:
                 self.flush()
+            self.segment_start = len(record["pendingText"])
             record["outputChannel"] = event.get("channel", "answer")
         elif kind == "message_stop":
+            empty = not record["pendingText"][self.segment_start:].strip()
+            self.continuing_answer = record.get("outputChannel") != "commentary" and (
+                event.get("stop_reason") in ANSWER_SEGMENTS or (empty and self.continuing_answer))
             if event.get("stop_reason") == "tool_use":
                 self.flush()
         elif kind in {"tool_scheduled", "tool_started", "tool_result"}:
@@ -187,7 +200,8 @@ class TurnRecorder:
             if text.startswith("上下文已压缩：") and any(step.get("kind") == "compaction" for step in record["steps"]): return False
             if not re.search(r"compaction complete|Context collapse applied|上下文.*压缩", text, re.I):
                 return False
-            self.flush()
+            if not self.continuing_answer:
+                self.flush()
             record["steps"].append({"kind": "text", "text": text.strip()})
         elif kind == "model_error":
             if event.get("agent_id"): return False
@@ -197,7 +211,8 @@ class TurnRecorder:
                 "detail": json.dumps(event.get("diagnostic", {}), ensure_ascii=False)}})
         elif kind in {"tool_protocol_error", "model_retry", "workflow_incomplete"}:
             if event.get("agent_id"): return False
-            self.flush()
+            if kind != "model_retry" or not self.continuing_answer:
+                self.flush()
             retrying = event.get("retrying", kind == "model_retry")
             record["steps"].append({"kind": "notice", "notice": {
                 "status": "retrying" if retrying else "error", "reason": kind,
@@ -240,7 +255,11 @@ class TurnRecorder:
         elif kind == "final":
             self.progress("completed")
             record["outputChannel"] = "answer"
-            record["answer"] = self.answer_prefix + event["text"] if event.get("text") else record["pendingText"]
+            # A resumed engine may already include the saved prefix. Older
+            # bridges publish the new suffix alone.
+            text = event.get("text")
+            record["answer"] = (self.answer_prefix + text if text and text != record["pendingText"]
+                                else record["pendingText"])
             record["pendingText"] = ""
         elif kind in {"turn_finished", "turn_error", "turn_cancelled"}:
             if kind != "turn_finished":
@@ -294,7 +313,8 @@ def conversation_history(messages, traces=(), *, boundaries=False):
         if not group and not saved.get((user or {}).get("_uuid")):
             return
         trace = copy.deepcopy(saved.get((user or {}).get("_uuid")))
-        assistants = [m for m in group if m.get("role") == "assistant"]
+        assistants = [m for m in group if m.get("role") == "assistant"
+                      and not (m.get("_stop_reason") == "empty_response" and not visible_text(m).strip())]
         answer = visible_text(assistants[-1]) if assistants else ""
         if trace:
             if resumable_stream(trace):
@@ -309,7 +329,15 @@ def conversation_history(messages, traces=(), *, boundaries=False):
             tools = iter(transcript_activity(group))
             steps = []
             final = assistants[-1]
+            # CLI histories may predate trace recording. Join only explicitly
+            # continued answers, never arbitrary adjacent assistant messages.
+            first = len(assistants) - 1
+            while first and assistants[first - 1].get("_stop_reason") in ANSWER_SEGMENTS:
+                first -= 1
             has_calls = any(b.get("type") == "tool_use" for b in final.get("content", []) if isinstance(b, dict))
+            if not has_calls and first < len(assistants) - 1:
+                answer = "".join(visible_text(m) for m in assistants[first:])
+                assistants = assistants[:first] + [final]
             for m in assistants:
                 text = visible_text(m)
                 if text.strip() and (m is not final or has_calls):
@@ -333,7 +361,7 @@ def conversation_history(messages, traces=(), *, boundaries=False):
                           **({"_messageEnd": end, "_userId": (user or {}).get("_uuid")} if boundaries else {})})
 
     for index, message in enumerate(messages):
-        if message.get("_is_meta") or message.get("_origin") in {"team", "subagent"}:
+        if message.get("_is_meta") or message.get("_origin") in {"team", "subagent", "system_continuation"}:
             continue
         content = message.get("content", "")
         human = message.get("role") == "user" and (isinstance(content, str) or

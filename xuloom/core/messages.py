@@ -65,6 +65,35 @@ def create_assistant_message(
     }
 
 
+ANSWER_SEGMENTS = frozenset({"max_tokens", "stream_resume", "stream_interrupted"})
+
+
+def unfinished_answer(messages):
+    """Recover only the trailing text chain on an explicit task resume."""
+    parts = []
+    for message in reversed(messages):
+        if message.get("_origin") == "stream_interrupted":
+            break  # Saved tool effects require reconciliation, not concatenation.
+        if message.get("_is_meta") or message.get("_origin") == "system_continuation":
+            continue
+        if message.get("role") != "assistant":
+            break
+        reason = message.get("_stop_reason")
+        if reason == "empty_response" and message.get("_empty_response_retryable", True):
+            continue
+        if reason not in ANSWER_SEGMENTS:
+            break
+        content = message.get("content", "")
+        if isinstance(content, list):
+            if any(isinstance(row, dict) and row.get("type") == "tool_use" for row in content):
+                break
+            content = "\n".join(row.get("text", "") for row in content
+                                if isinstance(row, dict) and row.get("type") == "text")
+        if isinstance(content, str) and content:
+            parts.append(content)
+    return list(reversed(parts))
+
+
 def create_tool_result_message(
     tool_results: list,
     *,

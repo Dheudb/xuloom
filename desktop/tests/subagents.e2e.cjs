@@ -18,11 +18,11 @@ function reply(res, text, tools) {
   res.writeHead(200, { "Content-Type": "text/event-stream" });
   const chunk = (delta, finish_reason = null) => res.write("data: " + JSON.stringify({ id: "fixture", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] }) + "\n\n");
   if (tools && process.env.XULOOM_TEST_DSML === "1") {
-    const wire = encodeDSML(tools.map((input) => ({ name: "agent_tool", input })));
+    const wire = encodeDSML(tools.map((input) => ({ name: "ManageAgent", input })));
     for (let offset = 0; offset < wire.length; offset += 17) chunk({ content: wire.slice(offset, offset + 17) });
     chunk({}, "stop");
   } else if (tools) {
-    chunk({ role: "assistant", tool_calls: tools.map((arguments_, index) => ({ index, id: `call_${batch}_${index}`, type: "function", function: { name: "agent_tool", arguments: JSON.stringify(arguments_) } })) });
+    chunk({ role: "assistant", tool_calls: tools.map((arguments_, index) => ({ index, id: `call_${batch}_${index}`, type: "function", function: { name: "ManageAgent", arguments: JSON.stringify(arguments_) } })) });
     chunk({}, "tool_calls");
   } else { chunk({ role: "assistant", content: text }); chunk({}, "stop"); }
   res.end("data: [DONE]\n\n");
@@ -48,12 +48,12 @@ const server = http.createServer((req, res) => {
         }
         return;
       }
-      if (requestTool(body, res, "agent_tool")) return;
+      if (requestTool(body, res, "ManageAgent")) return;
       const task = [...body.messages].reverse().find((message) => message.role === "user" && String(message.content).startsWith("启动10个"));
       const afterTask = task ? body.messages.slice(body.messages.indexOf(task) + 1) : [];
       if (typeof task?.content === "string" && task.content.startsWith("启动10个") && !afterTask.some(actionReceipt)) {
         batch++;
-        const schema = (body.tools || []).find((tool) => tool.function?.name === "agent_tool")?.function.parameters;
+        const schema = (body.tools || []).find((tool) => tool.function?.name === "ManageAgent")?.function.parameters;
         assert.equal(schema.properties.count.maximum, 10);
         const background = task.content.includes("后台");
         reply(res, null, task.content.includes("单次")

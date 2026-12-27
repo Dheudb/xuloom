@@ -25,8 +25,8 @@ const server = http.createServer((req, res) => {
       const task = [...body.messages].reverse().find(message => message.role === "user" && typeof message.content === "string" && /^SEQUENCE_(APP|DEFER|CLI)$/.test(message.content));
       assert(task, "Expected an owned sequence task");
       const name = task.content; counts[name] = (counts[name] || 0) + 1; counts.current = name + counts[name];
-      const active = body.tools.some(tool => tool.function?.name === "tool_sequence");
-      if (!active) return reply(res, null, "tool_search_tool", { query: "literal tool sequence", activate: ["tool_sequence"] });
+      const active = body.tools.some(tool => tool.function?.name === "Sequence");
+      if (!active) return reply(res, null, "tool_search_tool", { query: "literal tool sequence", activate: ["Sequence"] });
       const after = body.messages.slice(body.messages.indexOf(task) + 1);
       if (!after.some(message => message.role === "tool" && String(message.content).includes("sequence_id:"))) {
         const directory = name === "SEQUENCE_CLI" ? project : currentWorkspace;
@@ -34,7 +34,7 @@ const server = http.createServer((req, res) => {
           { id: "first", tool: "file_write_tool", arguments: { file_path: path.join(directory, name + "-first.txt"), content: "FIRST" } },
           { id: "second", tool: "file_write_tool", arguments: { file_path: path.join(directory, name + "-second.txt"), content: "SECOND" }, when: [{ step: "first", path: ["ok"], equals: name !== "SEQUENCE_DEFER" }] },
         ];
-        return reply(res, null, "tool_sequence", { steps });
+        return reply(res, null, "Sequence", { steps });
       }
       return reply(res, name + "_PASS");
     } catch (error) { failures.push(error.stack); res.writeHead(500).end("Owned fixture failed"); }

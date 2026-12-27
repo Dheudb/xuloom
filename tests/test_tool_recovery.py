@@ -421,6 +421,32 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Execution may have begun", result["content"])
         self.assertEqual(self.tool.calls, ["started"])
 
+    async def test_invalid_unicode_arguments_are_repairable_and_do_not_poison_checkpoints(self):
+        corrupt = r'{"value":"\ud800"}'
+        self.fixture([("record_tool", corrupt), ("record_tool", r'{"value":"\ud83c\udf3f"}'), "done"])
+        result = await self.run_task()
+        self.assertEqual(result, "done")
+        self.assertEqual(self.tool.calls, ["🌿"])
+        self.assertEqual(len(self.requests), 3)
+        self.assertTrue(self.engine.load_session(self.engine.session_id))
+        self.assertEqual(self.engine.last_run_result["text"], "done")
+        json.dumps(self.engine.messages, ensure_ascii=False).encode("utf-8")
+
+    def test_lone_surrogate_keys_and_values_are_not_valid_wire_arguments(self):
+        for value in (r'{"\ud800":0}', r'{"args":[{"x":"\udfff"}]}', '{"value":"' + chr(0xd800) + '"}'):
+            with self.subTest(value=ascii(value)):
+                with self.assertRaises(ToolProtocolError) as rejected:
+                    parse_tool_arguments(value)
+                str(rejected.exception).encode("utf-8")
+        self.assertEqual(parse_tool_arguments(r'{"x":"\\ud800"}'), {"x": r"\ud800"})
+
+    async def test_deeply_nested_invalid_input_does_not_crash_turn(self):
+        invalid = '{"value":' + "[" * 555 + "0" + "]" * 555 + "}"
+        self.fixture([("record_tool", invalid), ("record_tool", '{"value":"ok"}'), "done"])
+        result = await self.run_task()
+        self.assertEqual(result, "done")
+        self.assertEqual(self.tool.calls, ["ok"])
+
     def test_json_validation_and_nested_tool_schema_are_complete(self):
         for value in ['', 'null', '[]', '{"value":NaN}', '{"value":"first","value":"second"}']:
             with self.subTest(value=value), self.assertRaises(ToolProtocolError):
@@ -561,7 +587,37 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                                      (1, 'second', 'record_tool', '{"value":"second"}')])
         self.assertEqual(self.tool.calls, ['first', 'second'])
 
-    async def test_cancellation_during_stream_settles_already_dispatched_tool(self):
+    async def test_cancel_before_confirmation_never_starts_a_write(self):
+        pending, release = asyncio.Event(), asyncio.Event()
+
+        async def stream():
+            for i in range(2):
+                fn = NS(name="record_tool", arguments='{"value":"unsafe"}')
+                delta = NS(tool_calls=[NS(index=i, id=str(i), function=fn)])
+                yield NS(choices=[NS(delta=delta, finish_reason=None)], usage=None)
+            pending.set()
+            await release.wait()
+
+        async def create(**request):
+            return stream()
+
+        self.tool.is_read_only = False
+        self.engine.permission_manager.approval_policy.set_mode("full")
+        self.engine.client.chat.completions.create = create
+        task = asyncio.create_task(self.run_task())
+        try:
+            await asyncio.wait_for(pending.wait(), 4)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertFalse(self.tool.calls)
+            self.assertFalse(self.engine.in_progress_tools)
+            self.assertFalse([e for e in self.events if e["type"] == "tool_scheduled"])
+        finally:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_cancellation_after_confirmation_settles_already_dispatched_tool(self):
         entered, release, settled = asyncio.Event(), asyncio.Event(), asyncio.Event()
         async def slow(**kwargs):
             try:
@@ -574,7 +630,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 for i in range(2):
                     delta = NS(content=None, tool_calls=[NS(index=i, id=str(i), function=NS(name='record_tool', arguments='{}'))])
                     yield NS(choices=[NS(delta=delta, finish_reason=None)], usage=None)
-                await release.wait()
+                yield NS(choices=[NS(delta=NS(), finish_reason="tool_calls")], usage=NS())
             return stream()
         # Exercise a genuinely mutating handler so interruption must retain its guard.
         self.tool.is_read_only = False

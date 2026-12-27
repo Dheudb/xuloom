@@ -37,6 +37,22 @@ const server = http.createServer((req, res) => {
       chunk({ content: "RETAIN_THIS_PARTIAL" });
       const timer = setInterval(() => res.write('data: {"id":"fixture","choices":[]}\n\n: keepalive\n\n'), 60);
       res.on("close", () => clearInterval(timer));
+    } else if (task === "STREAM_RESET" || task === "STREAM_LIMIT") {
+      const reset = task === "STREAM_RESET";
+      const prefix = reset ? "断线前的正文" : "达到上限前的正文";
+      if (calls[task] === 1) {
+        chunk({ content: prefix });
+        if (reset) return setTimeout(() => res.destroy(), 140);
+        chunk({}, "length");
+      } else {
+        if (calls[task] !== 2 || (reset && body.tools?.length)) failures.push("Unexpected recovery request " + task);
+        if (!body.messages.some(m => m.role === "assistant" && JSON.stringify(m.content).includes(prefix))) {
+          failures.push("Missing saved prefix " + task);
+        }
+        chunk({ content: "接着写完。" });
+        chunk({}, "stop");
+      }
+      res.end("data: [DONE]\n\n");
     } else if (task === "STREAM_DROPPED") {
       chunk({ content: "DROPPED_PARTIAL" }); res.end();
     } else { failures.push("Unexpected task " + task); res.end(); }
@@ -68,6 +84,12 @@ async function idle() { await page.waitForFunction(() => !document.querySelector
     await send("STREAM_REASONING"); await page.locator('.turn-process').filter({ hasText: "模型正在思考" }).waitFor();
     await page.getByText("REASONING_DONE", { exact: true }).waitFor(); await idle();
     assert(!(await page.locator("body").innerText()).includes("PRIVATE_REASONING"));
+    for (const [task, answer] of [["STREAM_LIMIT", "达到上限前的正文接着写完。"], ["STREAM_RESET", "断线前的正文接着写完。"]]) {
+      await send(task);
+      await page.getByText(answer, { exact: true }).waitFor();
+      await idle();
+      assert.equal(calls[task], 2);
+    }
     await send("STREAM_IDLE"); await page.getByText("RETAIN_THIS_PARTIAL", { exact: true }).waitFor();
     await page.getByRole("alert").filter({ hasText: /连续 2 秒没有新的文本/ }).waitFor(); await idle();
     assert.equal(await page.locator(".turn-process").last().getAttribute("data-turn-status"), "error");
@@ -86,6 +108,10 @@ async function idle() { await page.waitForFunction(() => !document.querySelector
     assert(await stop.isEnabled()); await stop.click({ force: true }); await idle();
     assert.equal(await page.locator(".turn-process").last().getAttribute("data-turn-status"), "cancelled");
     await app.close(); app = null; await launch();
+    for (const text of ["达到上限前的正文接着写完。", "断线前的正文接着写完。"]) {
+      await page.getByText(text, { exact: true }).waitFor();
+      assert.equal(await page.getByText(text, { exact: true }).count(), 1);
+    }
     await page.getByText("RETAIN_THIS_PARTIAL", { exact: true }).waitFor();
     await page.getByText("DROPPED_PARTIAL", { exact: true }).waitFor();
     assert((await page.locator('[title*="首个文本"]').count()) >= 1);

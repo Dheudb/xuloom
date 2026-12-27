@@ -1,4 +1,4 @@
-# 0.3.0 模型工具接口与迁移
+# 模型工具接口与迁移
 
 模型按本次请求的 `tools` 选择名称。宿主继续用内部 ID 配置 `EngineConfig.disabled_tools`、角色、权限、Hook 与插件。旧会话直接加载即可。声明、工具发现、流式和普通返回、DSML、子代理、条件续跑与历史回放共用同一套映射。
 
@@ -11,8 +11,20 @@
 | Agent / SendMessage | spawn_agent / send_message_tool |
 | TodoWrite / Skill | todo_write_tool / skill_tool |
 | Bash、PowerShell、Cmd、Sh 或 Shell | command_tool |
+| ManageAgent / Brief | agent_tool / brief_tool |
+| ChatRead / Browser | chat_read_tool / browser_tool |
+| EnterPlan / ExitPlan / Plan | enter_plan_mode / exit_plan_mode / plan_tool |
+| GoalReport / Schedule | goal_report_tool / schedule_tool |
+| Notebook / NotebookEdit | notebook_tool / notebook_edit_tool |
+| RunBash / REPL / Sandbox | bash_tool / repl_tool / sandbox_tool |
+| JobStart / JobStatus / JobRead | task_create_tool / task_status_tool / task_read_tool |
+| JobStop / JobList | task_kill_tool / task_list_tool |
+| TeamCreate / TeamDelete | team_create_tool / team_delete_tool |
+| Sequence | tool_sequence |
+| UltraPrepare / UltraAnswer | ultra_prepare / ultra_answer |
+| Media / Computer / LSP | media_tool / computer_use_tool / lsp_tool |
 
-可见性因版本、角色、权限、已激活工具和会话状态而异。Solo 不提供委派。Auto 可选择独立调查、分模块实现或独立复核，仍受既有并发、深度、开关和预算约束。已有代理的管理操作继续使用 `agent_tool`。
+可见性因版本、角色、权限、已激活工具和会话状态而异。Solo 不提供委派。Auto 可选择独立调查、分模块实现或独立复核，仍受既有并发、深度、开关和预算约束。已有代理的管理操作使用 `ManageAgent`。随附的可选工具只在对应实现已加载且获准时可见。后台作业使用 `Job` 系列名称，命令会话控制使用下方的 `Task` 系列名称。
 
 ## 调用与纠错
 
@@ -20,6 +32,14 @@
 - `ToolSearch(query="TodoWrite", activate=["TodoWrite"])` 可请求激活可用的待办工具。等下一轮声明更新后再调用。激活不会授予执行权限。审批后仍检查当前角色与工具身份。
 - 活动记录可核对 `requested_name`、`tool_name` 和 `tool_use_id`。持久化保留原始回执。请求副本才转换旧名称、缩短已解决的相同错误。请求名与错误类别的复发记录限定于同一用户任务、代理和权限范围，最多保留 256 条。中间成功清零连续重试次数，同任务的复发次数保留。
 - 重复观察与失败可触发换策略提示。分页、版本变化和正常状态轮询单独处理。独立安全读取可在并发上限内并行，写操作、任意命令和依赖步骤保持屏障。取消或断线后先核对已有回执与产物，避免重做写入。
+
+### 流式执行
+
+独立的只读调用可以在接收后续分片时启动。写入、启动子代理、依赖前一操作的步骤等待整批确认。模型明确拒绝、过滤、截断或给出未确认的结束状态时，不启动待执行的写操作。已经执行的读取保留回执。
+
+参数必须能作为 UTF-8 JSON 保存。对象键须唯一，数值须有限，容器最多嵌套 256 层。非法 Unicode、未配对的代理字符和过深的参数会在执行前被拒绝。键值中的字面转义文本和配对的 Unicode 转义仍按 JSON 规则解码。
+
+DSML 兼容格式仅识别单独起行的调用。用 Markdown 围栏展示示例，缩进代码块、未闭合的围栏和跨行的反引号引用不会触发执行。原生接口与文本兼容格式同时返回调用时，以原生接口为准。
 
 ## 命令
 
