@@ -1,5 +1,7 @@
 """Malformed extension settings must fail before opening an execution transport."""
+import asyncio
 import json
+import threading
 import shutil
 import subprocess
 import sys
@@ -152,6 +154,93 @@ class MCPBoundaryTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(method=method, params=params), self.assertRaises(ValueError):
                 await desktop.dispatch(method, params)
             self.assertEqual(self.store.path.read_bytes(), before)
+
+    async def test_cleanup_during_config_read_cannot_start_a_late_connection(self):
+        bridge = MCPBridge(str(self.store.path))
+        entered, release = threading.Event(), threading.Event()
+
+        def settings(**kwargs):
+            entered.set()
+            release.wait(5)
+            return {"mcpServers": {"late": {"command": "fixture"}}}
+
+        async def connect(name, config, ready, stop):
+            ready.set_result({})
+
+        with patch.object(bridge.store, "read", settings), patch.object(
+                bridge, "_connection", side_effect=connect) as connection, patch(
+                "xuloom.protocols.mcp_bridge.MCP_AVAILABLE", True):
+            opening = asyncio.create_task(bridge.load_and_connect())
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                await bridge.cleanup()
+                release.set()
+                self.assertEqual(await opening, {})
+                connection.assert_not_called()
+                self.assertFalse(bridge.connections)
+            finally:
+                release.set()
+                await bridge.cleanup()
+
+    async def test_cancelled_discovery_releases_partial_connections(self):
+        bridge = MCPBridge(str(self.store.path))
+        self.store.write({"mcpServers": {name: {"command": "fixture"} for name in ("first", "second")}})
+        waiting = asyncio.Event()
+        exited = []
+
+        async def connect(name, config, ready, stop):
+            try:
+                if name == "first":
+                    ready.set_result({"first_lookup": object()})
+                    await stop.wait()
+                else:
+                    waiting.set()
+                    await asyncio.Event().wait()
+            finally:
+                exited.append(name)
+
+        with patch.object(bridge, "_connection", side_effect=connect), patch(
+                "xuloom.protocols.mcp_bridge.MCP_AVAILABLE", True):
+            opening = asyncio.create_task(bridge.load_and_connect())
+            try:
+                await asyncio.wait_for(waiting.wait(), 2)
+                opening.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(opening, 2)
+                self.assertCountEqual(exited, ["first", "second"])
+                self.assertFalse(bridge.connections)
+            finally:
+                for task, _ in bridge.connections:
+                    task.cancel()
+                await bridge.cleanup()
+
+    @unittest.skipUnless(MCP_AVAILABLE and shutil.which("node"), "Requires MCP SDK and Node")
+    async def test_close_interrupts_stalled_stdio_handshake_and_allows_reopen(self):
+        bridge = MCPBridge(str(self.store.path))
+        marker = self.root / "ready"
+        program = 'import pathlib, sys; sys.stdin.readline(); pathlib.Path(sys.argv[1]).touch(); sys.stdin.read()'
+        self.store.write({"mcpServers": {"fixture": {"command": sys.executable,
+                          "args": ["-IB", "-c", program, str(marker)]}}})
+        opening = asyncio.create_task(bridge.load_and_connect())
+        try:
+            for _ in range(200):
+                if marker.is_file():
+                    break
+                await asyncio.sleep(.025)
+            self.assertTrue(marker.is_file())
+            owners = [task for task, _ in bridge.connections]
+            await asyncio.wait_for(bridge.cleanup(), 3)
+            self.assertEqual(await asyncio.wait_for(opening, 2), {})
+            self.assertTrue(all(task.done() for task in owners))
+            self.assertFalse(bridge.sessions)
+            fixture = str(Path(__file__).parent / "fixtures/mcp-server.cjs")
+            self.store.write({"mcpServers": {"fixture": {"command": shutil.which("node"), "args": [fixture]}}})
+            tools = await bridge.load_and_connect()
+            self.assertIn("fixture_search", tools)
+        finally:
+            opening.cancel()
+            await asyncio.gather(opening, return_exceptions=True)
+            await bridge.cleanup()
 
     async def test_include_disabled_flag_never_accepts_a_truthy_string(self):
         bridge = MCPBridge(str(self.store.path))

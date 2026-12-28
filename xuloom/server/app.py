@@ -12,6 +12,7 @@ import json
 import logging
 import secrets
 import uuid
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -44,10 +45,24 @@ class _Request:
     def json(self) -> dict:
         if not self.body:
             return {}
+
+        def unique(pairs):
+            fields = dict(pairs)
+            if len(fields) != len(pairs):
+                raise ValueError("Duplicate JSON field")
+            return fields
+
+        def invalid_constant(_):
+            raise ValueError("Invalid JSON number")
+
         try:
-            value = json.loads(self.body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise HttpError(400, f"Body is not valid JSON: {error}") from None
+            value = json.loads(self.body.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid_constant)
+            # Escaped, unpaired surrogates decode in Python but cannot be saved
+            # to the UTF-8 session. Reject them before the engine takes ownership.
+            if b"\\u" in self.body:
+                json.dumps(value, ensure_ascii=False).encode("utf-8")
+        except (ValueError, RecursionError):
+            raise HttpError(400, "Body must be valid UTF-8 JSON with unique fields") from None
         if not isinstance(value, dict):
             raise HttpError(400, "Body must be a JSON object")
         return value
@@ -58,7 +73,7 @@ class _Session:
     id: str
     engine: Any
     cwd: Path
-    events: "asyncio.Queue[dict]" = field(default_factory=asyncio.Queue)
+    events: "asyncio.Queue[dict]" = field(default_factory=lambda: asyncio.Queue(maxsize=128))
     run: Optional[asyncio.Task] = None
     response: Optional[asyncio.Task] = None
     close_task: Optional[asyncio.Task] = None
@@ -258,7 +273,10 @@ class XuloomServer:
             return self.root
         if not isinstance(relative, str):
             raise HttpError(400, "'cwd' must be a path relative to the server root")
-        target = (self.root / relative).resolve()
+        try:
+            target = (self.root / relative).resolve()
+        except (ValueError, OSError, RuntimeError):
+            raise HttpError(400, "Invalid workspace path") from None
         if target != self.root and self.root not in target.parents:
             raise HttpError(400, "'cwd' must stay inside the server root")
         if not target.is_dir():
@@ -271,10 +289,13 @@ class XuloomServer:
         unknown = set(body) - {"cwd", "session_id", "permission", "collaboration_mode"}
         if unknown:
             raise HttpError(400, "Unknown field(s): " + ", ".join(sorted(unknown)))
+        identity = body.get("session_id")
+        if identity is not None and (not isinstance(identity, str) or not identity.strip() or "\0" in identity):
+            raise HttpError(400, "'session_id' must identify a saved session")
         cwd = self._workspace(body.get("cwd"))
         changes: Dict[str, Any] = {"cwd": str(cwd)}
         if body.get("permission") is not None:
-            if body["permission"] not in {"ask", "full"}:
+            if body["permission"] not in ("ask", "full"):
                 raise HttpError(400, "'permission' is 'ask' or 'full'")
             changes["approval_policy"] = ApprovalPolicy(body["permission"])
         if body.get("collaboration_mode") is not None:
@@ -319,9 +340,9 @@ class XuloomServer:
         future = asyncio.get_running_loop().create_future()
         session.futures[request_id] = future
         session.pending[request_id] = {"request_id": request_id, "kind": kind, **details}
-        await session.events.put({"type": "approval_required" if kind == "approval" else "input_required",
-                                  "request_id": request_id, **details})
         try:
+            await session.events.put({"type": "approval_required" if kind == "approval" else "input_required",
+                                      "request_id": request_id, **details})
             return await asyncio.wait_for(future, self.approval_timeout)
         except asyncio.TimeoutError:
             await session.events.put({"type": "request_expired", "request_id": request_id})
@@ -350,24 +371,35 @@ class XuloomServer:
             future.set_result(body["answer"])
         return {"resolved": request_id}
 
-    async def _next_event(self, session: _Session, reader) -> Optional[dict]:
-        """The next event, or ``None`` once the client closed its connection (checked while waiting)."""
-        if reader is None:
-            return await session.events.get()
-        getter = asyncio.ensure_future(session.events.get())
-        closed = asyncio.ensure_future(reader.read(1))
+    async def _next_event(self, session: _Session, closed) -> Optional[dict]:
+        """Wake on output, peer disconnect or producer termination without a final event."""
+        if closed is not None and closed.done():
+            return None
+        if not session.events.empty():
+            return session.events.get_nowait()
+        run = session.run
+        if run is None:
+            raise RuntimeError("No active message producer")
+        getter = asyncio.create_task(session.events.get())
         try:
-            done, _ = await asyncio.wait({getter, closed}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({getter, run, closed} if closed is not None else {getter, run},
+                               return_when=asyncio.FIRST_COMPLETED)
+            if closed is not None and closed.done():
+                return None
+            if getter.done():
+                return getter.result()
+            if not session.events.empty():
+                return session.events.get_nowait()
+            if run.cancelled():
+                return {"type": "final", "text": "Execution was cancelled.",
+                        "result": {"ok": False, "reason": "cancelled"}}
+            run.exception()
+            return {"type": "final", "text": "Execution ended without a final result.",
+                    "result": {"ok": False, "reason": "error"}}
         finally:
-            for task in (getter, closed):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(getter, closed, return_exceptions=True)
-        if getter in done and not getter.cancelled():
-            return getter.result()
-        # A request is fully read before the run starts, so any read completing here means
-        # EOF/reset: the client is gone. (Extra bytes from a misbehaving client count as gone too.)
-        return None
+            if not getter.done():
+                getter.cancel()
+            await asyncio.gather(getter, return_exceptions=True)
 
     async def _abandon(self, session: _Session) -> None:
         """Stop the run of a client that went away, even one that has not started yet.
@@ -387,20 +419,28 @@ class XuloomServer:
             raise HttpError(409, "A task is running or this session is closing")
         owner = asyncio.current_task()
         session.response = owner
+        closed = asyncio.create_task(reader.read(1)) if reader is not None else None
         try:
-            await self._deliver_message(session, request, writer, reader)
+            await self._deliver_message(session, request, writer, closed)
         except (OSError, asyncio.CancelledError):
             await self._abandon(session)
             raise
         finally:
             if session.response is owner:
                 session.response = None
+            if closed is not None:
+                closed.cancel()
+                await asyncio.gather(closed, return_exceptions=True)
 
-    async def _deliver_message(self, session: _Session, request: _Request, writer, reader=None) -> None:
+    async def _deliver_message(self, session: _Session, request: _Request, writer, closed=None) -> None:
         body = request.json()
+        if body.keys() - {"text", "stream"}:
+            raise HttpError(400, "Messages accept only 'text' and optional 'stream'")
         text = body.get("text")
         if not isinstance(text, str) or not text.strip():
             raise HttpError(400, "'text' is required")
+        if "stream" in body and not isinstance(body["stream"], bool):
+            raise HttpError(400, "'stream' must be a boolean")
         stream = bool(body.get("stream")) or "text/event-stream" in request.headers.get("accept", "")
         while not session.events.empty():
             session.events.get_nowait()
@@ -408,7 +448,7 @@ class XuloomServer:
         if not stream:
             final = None
             while final is None:
-                event = await self._next_event(session, reader)
+                event = await self._next_event(session, closed)
                 if event is None:
                     return await self._abandon(session)
                 if event.get("type") == "final":
@@ -419,7 +459,7 @@ class XuloomServer:
                          b"Cache-Control: no-store\r\nConnection: close\r\n\r\n")
             await writer.drain()
             while True:
-                event = await self._next_event(session, reader)
+                event = await self._next_event(session, closed)
                 if event is None:
                     return await self._abandon(session)
                 data = json.dumps(event, ensure_ascii=False, default=str)
@@ -435,8 +475,9 @@ class XuloomServer:
 
     async def _drive(self, session: _Session, text: str) -> None:
         try:
-            async for event in session.engine.submit_message(text, sys_print_callback=lambda *_: None):
-                await session.events.put(event)
+            async with aclosing(session.engine.submit_message(text, sys_print_callback=lambda *_: None)) as events:
+                async for event in events:
+                    await session.events.put(event)
         except Exception as error:
             _logger.exception("Session %s failed", session.id)
             await session.events.put({"type": "final", "text": f"{type(error).__name__}: {error}",

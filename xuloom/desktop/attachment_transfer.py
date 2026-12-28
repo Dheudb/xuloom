@@ -28,7 +28,9 @@ def begin(cwd, session_id, identity, name, size):
         raise ValueError("Attachment exceeds the image/file size limit")
     extension = extension if re.fullmatch(r"\.[a-z0-9_-]{1,19}", extension) else ".bin"
     directory = attachment_directory(cwd, session_id, create=True)
-    file = directory / (identity + extension)
+    # Keep payloads distinct from the manifest and the in-progress upload.
+    suffix = ".data" + extension if extension in {".json", ".part"} else extension
+    file = directory / (identity + suffix)
     manifest, part = directory / (identity + ".json"), directory / (identity + ".part")
     if any(p.exists() or p.is_symlink() for p in (file, manifest, part)):
         raise ValueError("Attachment ID already exists; inspect its state instead of replaying")

@@ -44,3 +44,22 @@ class WorkerProtocolTests(unittest.TestCase):
         for patch in ({"read_only": "true"}, {"allowed_tools": "*"}, {"skills": [False]}, {"reasoning_effort": "invented"}):
             value = copy.deepcopy(self.value); value["role"].update(patch)
             with self.assertRaises(ValueError): protocol.open_request(value)
+
+
+class WorkerStopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_confirmation_between_stop_and_cancel_is_not_lost(self):
+        from unittest.mock import AsyncMock, Mock
+        from xuloom.agents.remote_worker import RemoteWorker
+
+        worker = RemoteWorker(Mock(), "child")
+        worker.run_id = "run-id"
+        snapshot = {"cleanup_confirmed": True, "run": {"id": worker.run_id}}
+        worker.snapshot = Mock(return_value=snapshot)
+        worker.client = Mock(closed=False, request=AsyncMock(side_effect=[
+            {"stopped": False, "outcome_unknown": True},
+            {"requested": False, "stopped": True, "worker": snapshot, "outcome_unknown": False},
+        ]))
+        response = await worker.stop()
+        self.assertTrue(response["stopped"])
+        self.assertFalse(response["outcome_unknown"])
+        worker.snapshot.assert_called_once_with(snapshot)

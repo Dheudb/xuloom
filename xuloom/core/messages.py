@@ -68,8 +68,8 @@ def create_assistant_message(
 ANSWER_SEGMENTS = frozenset({"max_tokens", "stream_resume", "stream_interrupted"})
 
 
-def unfinished_answer(messages):
-    """Recover only the trailing text chain on an explicit task resume."""
+def unfinished_segments(messages):
+    """Pair each unfinished message with its text, stopping at a new task or tool."""
     parts = []
     for message in reversed(messages):
         if message.get("_origin") == "stream_interrupted":
@@ -90,8 +90,13 @@ def unfinished_answer(messages):
             content = "\n".join(row.get("text", "") for row in content
                                 if isinstance(row, dict) and row.get("type") == "text")
         if isinstance(content, str) and content:
-            parts.append(content)
+            parts.append((message, content))
     return list(reversed(parts))
+
+
+def unfinished_answer(messages):
+    """Recover only the trailing text chain on an explicit task resume."""
+    return [text for _, text in unfinished_segments(messages)]
 
 
 def create_tool_result_message(

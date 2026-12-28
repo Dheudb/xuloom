@@ -74,10 +74,10 @@ async def main():
                 handler.send_response(200); handler.send_header("Content-Type", "application/json"); handler.send_header("Content-Length", str(len(raw)))
                 handler.end_headers(); handler.wfile.write(raw)
                 return True
-            if not any(tool.get("name") == "agent_tool" for tool in body.get("tools", [])): return False
+            if not any(tool.get("name") == "ManageAgent" for tool in body.get("tools", [])): return False
             parent_requests.append(body)
             final = len(parent_requests) > 1
-            block = {"type": "text", "text": ""} if final else {"type": "tool_use", "id": "toolu_cli_followup", "name": "agent_tool", "input": {}}
+            block = {"type": "text", "text": ""} if final else {"type": "tool_use", "id": "toolu_cli_followup", "name": "ManageAgent", "input": {}}
             arguments = {"action": "followup", "agent_id": confirmed["agent_id"], "prompt": "Continue from the confirmed stop"}
             delta = {"type": "text_delta", "text": "CLI_CONFIRMED_RESUMED"} if final else {"type": "input_json_delta", "partial_json": json.dumps(arguments)}
             events = [{"type": "message_start", "message": {"id": "cli_fixture", "type": "message", "role": "assistant", "model": body["model"], "content": [],

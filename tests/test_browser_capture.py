@@ -105,10 +105,10 @@ class BrowserCaptureTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_host_cancellation_and_late_replies_release_requests(self):
         # Exercise the real RPC control path without constructing a model engine.
-        bridge = object.__new__(DesktopBridge)
-        bridge.capture_pending = {}
+        fixture = tempfile.TemporaryDirectory()
+        self.addCleanup(fixture.cleanup)
         events = []
-        bridge.output = events.append
+        bridge = DesktopBridge(events.append, fixture.name)
         task = asyncio.create_task(bridge.capture({"url": "http://localhost"}))
         await asyncio.sleep(0)
         request = events[0]["requestId"]

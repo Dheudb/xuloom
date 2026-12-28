@@ -44,6 +44,9 @@ def run(action, params):
 
 def handler(action):
     async def invoke(params, context):
+        field = {"backup": "output", "diagnose": "output", "inspect": "archive"}.get(action)
+        if field and (not isinstance(params.get(field), str) or not params[field].strip()):
+            raise ValueError(f"maintenance.{action} requires a {field} path")
         if action in {'backup', 'importSettings'}:
             context.require_idle()
         return await asyncio.to_thread(run, action, params)

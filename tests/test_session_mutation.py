@@ -48,6 +48,22 @@ class SessionMutationTests(unittest.TestCase):
         self.managers.append(manager)
         return manager
 
+    def test_binary_artifacts_are_streamed_for_both_planning_and_publication(self):
+        from xuloom.core.storage import IOPath
+        read_bytes = IOPath.read_bytes
+
+        def guarded(path):
+            if path.name == "result.txt":
+                self.fail("Session storage buffered a whole attachment")
+            return read_bytes(path)
+
+        with patch.object(IOPath, "read_bytes", guarded):
+            actor.mutate({**self.spec, "action": "fork", "new_id": "branch"})
+            actor.mutate(self.spec)
+        for sid in ("branch", "shared"):
+            restored = self.destination / "tool-results" / sid / "result.txt"
+            self.assertEqual(restored.read_bytes(), b"complete output")
+
     def test_large_session_history_fork_move_and_delete_follow_journal(self):
         from xuloom.features.agent_history import record
         writer = self.manager(self.source)
@@ -153,12 +169,12 @@ class SessionMutationTests(unittest.TestCase):
         self.assertTrue((self.destination / "sessions/copy.json").exists())
 
     def test_partial_copy_recovers_before_another_writer_proceeds(self):
-        original = actor.atomic_bytes
-        def fail(path, content):
-            original(path, content)
+        original = actor.atomic_copy
+        def fail(path, source, expected):
+            original(path, source, expected)
             if Path(path).name == "result.txt":
                 raise OSError("injected crash after output commit")
-        with patch.object(actor, "atomic_bytes", side_effect=fail):
+        with patch.object(actor, "atomic_copy", side_effect=fail):
             with self.assertRaisesRegex(OSError, "injected crash"):
                 actor.mutate(self.spec)
         self.assertTrue(self.checkpoint.exists())
@@ -276,11 +292,11 @@ class SessionMutationTests(unittest.TestCase):
                 self.seed()
 
     def test_changed_destination_is_preserved_and_blocks_recovery(self):
-        original = actor.atomic_bytes
-        def fail(path, content):
-            original(path, content)
+        original = actor.atomic_copy
+        def fail(path, source, expected):
+            original(path, source, expected)
             if Path(path).name == "result.txt": raise OSError("interrupt")
-        with patch.object(actor, "atomic_bytes", side_effect=fail):
+        with patch.object(actor, "atomic_copy", side_effect=fail):
             with self.assertRaises(OSError): actor.mutate(self.spec)
         target = self.destination / "tool-results/shared/result.txt"
         target.write_text("external edit", encoding="utf-8")
@@ -386,11 +402,11 @@ class SessionMutationTests(unittest.TestCase):
         self.assertNotIn("shared", json.loads((self.destination / "index.json").read_bytes())["sessions"])
 
     def test_metadata_recovers_pending_move_before_merging_new_fields(self):
-        original = actor.atomic_bytes
-        def fail(path, content):
-            original(path, content)
+        original = actor.atomic_copy
+        def fail(path, source, expected):
+            original(path, source, expected)
             if Path(path).name == "result.txt": raise OSError("interrupted move")
-        with patch.object(actor, "atomic_bytes", side_effect=fail):
+        with patch.object(actor, "atomic_copy", side_effect=fail):
             with self.assertRaises(OSError): actor.mutate(self.spec)
         actor.mutate({"action": "metadata", "project": str(self.target), "session_id": "shared", "patch": {"title": "new title"}})
         row = json.loads((self.destination / "index.json").read_bytes())["sessions"]["shared"]

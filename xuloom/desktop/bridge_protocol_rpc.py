@@ -269,8 +269,7 @@ async def dispatch_protocol_rpc(bridge, method: str, params: dict):
             else {"runs": []}
         )
     if method == "agents.pipeline":
-        bridge.require_idle()
-        engine = await bridge.ensure_engine(write=True)
+        engine = await bridge.prepare_turn()
         engine.abort_event.clear()
         bridge.turn_task = asyncio.create_task(bridge.pipeline_control(engine, params))
         return True, {"started": True}

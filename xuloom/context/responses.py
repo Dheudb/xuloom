@@ -4,7 +4,7 @@ import copy
 import json
 from types import SimpleNamespace
 
-from xuloom.context.response_stream import ResponseFragments
+from xuloom.context.response_stream import ResponseFragments, checked_text
 from xuloom.context.compaction import ContextLimitError, route
 from xuloom.core.messages import create_user_message, for_model, get_msg_uuid
 from xuloom.core.output_limits import model_reservation
@@ -96,7 +96,7 @@ def dump(value):
 def validate_output(items, *, compaction=False):
     if not isinstance(items, list) or not items: raise ContextLimitError("Provider returned no canonical Responses output")
     for item in items:
-        if not isinstance(item, dict) or item.get("type") not in {"message", "reasoning", "function_call", "function_call_output", "compaction"}:
+        if not isinstance(item, dict) or item.get("type") not in ("message", "reasoning", "function_call", "function_call_output", "compaction"):
             raise ContextLimitError("Provider returned an undeclared hosted tool or invalid Responses item")
         if item["type"] == "compaction" and (not compaction or not isinstance(item.get("encrypted_content"), str) or not item["encrypted_content"]):
             raise ContextLimitError("Invalid opaque compaction item")
@@ -139,6 +139,22 @@ async def compact_native(engine, messages, spec, focus):
         return copy.deepcopy(engine.messages) + [anchor], state
 
 
+def _receipt_usage(receipt):
+    usage = receipt.get("usage")
+    if usage is None:
+        return {}
+    if not isinstance(usage, dict):
+        raise StreamInterrupted("Invalid Responses usage.")
+    for field in ("input_tokens", "output_tokens"):
+        count = usage.get(field)
+        if count is not None and (type(count) is not int or count < 0):
+            raise StreamInterrupted("Invalid Responses token count.")
+        details = usage.get(field + "_details")
+        if details is not None and not isinstance(details, dict):
+            raise StreamInterrupted("Invalid Responses usage details.")
+    return usage
+
+
 async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_count, model_name, max_tokens,
         thinking_config=None, sys_print_callback=print, event_callback=None, answer_only=False):
     if model_name != engine.primary_model: raise ContextLimitError("Native Responses routing cannot silently switch models")
@@ -171,6 +187,7 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
     async def reconcile(text):
         # A final receipt may contain a suffix never sent as a delta. A
         # contradiction is not permission to drop already published output.
+        checked_text(text)
         prefix = "".join(visible)
         if not text.startswith(prefix):
             raise StreamInterrupted("Responses receipt disagrees with streamed output. Existing output retained.")
@@ -182,11 +199,11 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
             await emit({"type": "text_delta", "turn": turn_count, "text": tail})
 
     from xuloom.core.engine_parts.usage import openai_usage
-    response, stream = None, None
+    response = None
     try:
         await watch.status("waiting", force=True)
-        stream = await watch.wait(engine.client.responses.create(**options, **watch.request_options()))
-        engine.active_stream = stream
+        stream = await watch.open(engine.client.responses.create(**options, **watch.request_options()))
+        engine.active_stream = watch
         await watch.connected()
         await emit({"type": "message_start", "turn": turn_count})
         iterator = stream.__aiter__()
@@ -204,7 +221,7 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
             if not isinstance(item, dict) or not isinstance(item.get("type"), str):
                 raise StreamInterrupted("Invalid Responses event.")
             kind = item["type"]
-            output_item = item.get("item") or {}
+            output_item = item.get("item", {})
             if not isinstance(output_item, dict) or not isinstance(item.get("response") or {}, dict):
                 raise StreamInterrupted("Invalid Responses item or receipt.")
             # An opaque reasoning item proves activity, not access to its contents.
@@ -216,13 +233,11 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
                     raise StreamInterrupted("Function request during text recovery. No call dispatched.")
                 saw_call = True
                 fragments.track_call(item, output_item)
-            fragments.refusal |= kind in {"response.refusal.delta", "response.refusal.done"}
             finished = (item.get("response") or {}) if kind == "response.completed" else {}
             if finished and (not isinstance(finished.get("output"), list)
                              or any(not isinstance(row, dict) or not row.get("type") for row in finished["output"])):
                 raise StreamInterrupted("Invalid Responses completion receipt.")
-            text = (fragments.text_tail(item) if kind in {"response.output_text.delta", "response.output_text.done",
-                                                          "response.refusal.delta", "response.refusal.done"} else "")
+            text = fragments.text_tail(item)
             delta = SimpleNamespace(content=text,
                 reasoning_content=item.get("delta") if kind == "response.reasoning_summary_text.delta" else reasoning_started,
                 tool_calls=[item] if kind == "response.function_call_arguments.delta" or tool_done else [])
@@ -233,16 +248,19 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
                 await watch.visible()
                 await emit({"type": "text_delta", "turn": turn_count, "text": text})
             elif kind == "response.reasoning_summary_text.delta":
-                await emit({"type": "thinking_delta", "turn": turn_count, "text": item.get("delta", "")})
+                await emit({"type": "thinking_delta", "turn": turn_count, "text": checked_text(item.get("delta", ""))})
             elif kind == "response.completed": response = item.get("response"); break
             elif kind in {"response.failed", "response.incomplete", "error"}:
                 # Some gateways supply partial assistant text only in the
                 # incomplete receipt. Never recover reasoning or calls here.
                 receipt = item.get("response") or {}
                 partial = receipt.get("output") or []
-                usage = openai_usage(engine, receipt.get("usage") or {})
+                usage = openai_usage(engine, _receipt_usage(receipt))
+                details = receipt.get("incomplete_details")
+                if details is not None and not isinstance(details, dict):
+                    raise StreamInterrupted("Invalid Responses incomplete details.")
                 limited = (kind == "response.incomplete" and receipt.get("status") == "incomplete"
-                           and (receipt.get("incomplete_details") or {}).get("reason") == "max_output_tokens")
+                           and (details or {}).get("reason") == "max_output_tokens")
                 text_parts = []
                 valid = isinstance(partial, list) and not fragments.refusal
                 for row in partial if valid else ():
@@ -251,7 +269,10 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
                     elif row.get("type") == "function_call":
                         saw_call = True
                     elif row.get("type") == "message" and row.get("role") == "assistant":
-                        for block in row.get("content") or ():
+                        if not isinstance(row.get("content"), list):
+                            valid = False
+                            continue
+                        for block in row["content"]:
                             if isinstance(block, dict) and block.get("type") == "output_text" and isinstance(block.get("text"), str):
                                 text_parts.append(block["text"])
                             else:
@@ -288,7 +309,7 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
                         or not isinstance(item.get("content"), list)):
                     raise StreamInterrupted("Invalid or unfinished Responses message.")
                 for block in item["content"]:
-                    if not isinstance(block, dict) or block.get("type") not in {"output_text", "refusal"}:
+                    if not isinstance(block, dict) or block.get("type") not in ("output_text", "refusal"):
                         raise StreamInterrupted("Undeclared Responses output content.")
                     refused = block["type"] == "refusal"
                     fragments.refusal |= refused
@@ -318,7 +339,7 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
             if visible:
                 raise StreamInterrupted("Responses omitted all visible text from the final receipt.")
             raise ContextLimitError("Responses returned no visible answer or callable tool; history retained")
-        usage = response.get("usage") or {}
+        usage = _receipt_usage(response)
         from xuloom.core.model_stream import checked_calls, scheduled
         await reconcile("".join(block.text for block in content if block.type == "text"))
         token_usage = openai_usage(engine, usage)
@@ -351,5 +372,4 @@ async def receive(engine, *, system_prompt, api_messages, tools_schema, turn_cou
         raise
     finally:
         engine.active_stream = None
-        if stream is not None:
-            await watch.close(stream)
+        await watch.close()

@@ -39,3 +39,42 @@ test("attachments own immutable copies, survive drafts/moves/forks and clean up 
   const [largePaper] = await store.import(copy, [{ path: paper }]);
   assert.equal(largePaper.size, 27 * 1024 * 1024);
 });
+
+test("JSON and part files keep their original contents, not an attachment manifest", async t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "xuloom-attachment-extensions-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const store = new Attachments({ dataRoot: base, artifacts: () => base });
+  const row = { sessionId: "example" };
+  for (const ext of [".json", ".JSON", ".part", ".PART"]) {
+    const original = path.join(base, "用户配置" + Number(ext === ext.toUpperCase()) + ext);
+    const content = JSON.stringify({ example: ext });
+    fs.writeFileSync(original, content);
+    const [item] = await store.import(row, [{ path: original }]);
+    assert.equal(fs.readFileSync(store.get(row, item.id).path, "utf8"), content);
+    assert.equal(path.extname(item.path), ext.toLowerCase());
+    assert(![item.id + ".part", item.id + ".json"].includes(path.basename(item.path)));
+    assert.equal(item.name, path.basename(original));
+    const manifest = path.join(path.dirname(item.path), item.id + ".json");
+    atomicJSON(manifest, { ...item, file: item.id + ".json" });
+    assert.throws(() => store.get(row, item.id));
+  }
+});
+
+test("incomplete or damaged attachment metadata cannot masquerade as a ready file", async t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "xuloom-attachment-state-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const store = new Attachments({ dataRoot: base, artifacts: () => base });
+  const row = { sessionId: "example" };
+  const original = path.join(base, "example.txt");
+  fs.writeFileSync(original, "contents");
+  const [item] = await store.import(row, [{ path: original }]);
+  const pathToManifest = path.join(store.directory(row), item.id + ".json");
+  const saved = JSON.parse(fs.readFileSync(pathToManifest, "utf8"));
+  for (const patch of [{ state: "uploading" }, { state: "interrupted" }, { size: 0 }, { preview: "x".repeat(300000) }]) {
+    fs.writeFileSync(pathToManifest, JSON.stringify({ ...saved, ...patch }));
+    assert.throws(() => store.get(row, item.id));
+  }
+  fs.writeFileSync(pathToManifest, JSON.stringify(saved));
+  fs.truncateSync(item.path, 1);
+  assert.throws(() => store.get(row, item.id));
+});

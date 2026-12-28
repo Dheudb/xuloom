@@ -158,6 +158,73 @@ class EngineTests(AdapterFixture):
             self.assertIs(one.context, first.tool_context)
             self.assertIs(two.context, second.tool_context)
 
+    async def test_shared_tool_instance_keeps_each_engine_workspace_and_session(self):
+        from pathlib import Path
+
+        @tool(read_only=True, workspace_paths={"file_path": False})
+        def locate(file_path: str, context=None) -> str:
+            """Show the bound session and the path used for this invocation."""
+            return context["session_cwd"] + "|" + file_path
+
+        instance = locate()
+        for registration in ("config", "plugin", "late"):
+            def plugin(api):
+                api.add_tool(instance, latent=True)
+
+            options = {"config": {"extra_tools": (instance,)}, "plugin": {"plugins": (plugin,)}, "late": {}}[registration]
+            async with self.engine(**options) as first, self.engine(cwd=str(self.root), **options) as second:
+                if registration == "late":
+                    first.register_tool(instance)
+                    second.register_tool(instance)
+                if registration == "plugin":
+                    second.activate_tools(["locate"])
+                    first.activate_tools(["locate"])
+                with self.subTest(registration=registration):
+                    for engine in (first, second):
+                        bound = engine.available_tools["locate"]
+                        payload = bound.prepare_input({"file_path": "common.txt"})
+                        expected = str(Path(engine.session_cwd) / "common.txt")
+                        self.assertEqual(await bound(**payload), engine.session_cwd + "|" + expected)
+                        self.assertIs(bound.context, engine.tool_context)
+                    self.assertIsNot(first.available_tools["locate"], second.available_tools["locate"])
+
+    async def test_nonisolating_copy_cannot_rebind_parent_context(self):
+        from xuloom.agents.role_runtime import filter_tools
+
+        class Singleton(lookup_ticket):
+            def __copy__(self):
+                return self
+
+        instance = Singleton()
+        async with self.engine(extra_tools=[instance]) as first, self.engine() as sibling:
+            with self.assertRaisesRegex(TypeError, "independent"):
+                sibling.register_tool(instance)
+            with self.assertRaisesRegex(TypeError, "independent"):
+                filter_tools({instance.name: instance}, None)
+            self.assertIs(instance.context, first.tool_context)
+            self.assertNotIn(instance.name, sibling.available_tools)
+
+    async def test_closed_or_rejected_engine_does_not_pin_custom_context(self):
+        first, second = lookup_ticket(), lookup_ticket()
+        with self.assertRaisesRegex(ValueError, "already registered"):
+            self.engine(extra_tools=(first, second))
+        self.assertNotIn("session_cwd", first.context)
+        external = lookup_ticket()
+        async with self.engine(extra_tools=(external,)) as engine:
+            self.assertIs(external.context, engine.tool_context)
+        self.assertNotIn("session_cwd", external.context)
+
+    async def test_rolled_back_plugin_releases_its_tool_context(self):
+        external = lookup_ticket()
+
+        def install(api):
+            api.add_tool(external)
+            api.add_tool(lookup_ticket)
+
+        with self.assertRaisesRegex(ValueError, "already registered"):
+            self.engine(plugins=(install,))
+        self.assertNotIn("session_cwd", external.context)
+
     async def test_plugins_can_add_decorated_tools(self):
         def register(api: PluginAPI):
             api.add_tool(count_words, latent=True)

@@ -13,6 +13,19 @@ from unittest.mock import patch, AsyncMock, Mock
 
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_initialize_accepts_existing_maximum_length_core_id(self):
+        from xuloom.core.storage import session_directory
+        sid = "a" * 160
+        directory = session_directory(self.root)
+        directory.mkdir(exist_ok=True, parents=True)
+        (directory / (sid + ".json")).write_text('{"messages":[]}', encoding="utf-8")
+        await self.bridge.dispatch("initialize", {"sessionId": sid})
+        self.assertEqual(self.bridge.resume_id, sid)
+        status = await self.bridge.dispatch("session.status", {"sessionId": sid})
+        self.assertEqual(status["sessionId"], sid)
+        with self.assertRaises(ValueError):
+            await self.bridge.dispatch("initialize", {"sessionId": sid + "a"})
+
     async def test_new_chats_inherit_last_explicit_preferences_and_old_chats_keep_theirs(self):
         from xuloom.core.config import update_config,load_config
         from xuloom.core.model_catalog import save_connection
@@ -115,6 +128,23 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(types.index("turn_error"), types.index("turn_finished"))
         self.assertEqual(engine.turn_traces[-1]["status"], "error")
 
+    async def test_raised_final_save_error_does_not_strand_the_stream(self):
+        from types import SimpleNamespace
+
+        async def submit(text, **kwargs):
+            yield {"type": "final", "text": "answer", "result": {"ok": True}}
+
+        engine = SimpleNamespace(messages=[], turn_traces=[], set_mode=Mock(), submit_message=submit,
+            session_id="fixture", active_turn_trace=None, session_manager=SimpleNamespace(owns_writer=Mock(return_value=True)),
+            persist_session_state=Mock(side_effect=OSError("no space")))
+        self.bridge.engine = engine
+        self.bridge.ensure_engine = AsyncMock(return_value=engine)
+        result = await self.bridge.turn("task", [], "normal")
+        self.assertEqual(result, {"ok": False, "reason": "persistence_error"})
+        self.assertEqual(self.events[-1]["type"], "turn_finished")
+        self.assertEqual(engine.turn_traces[-1]["answer"], "answer")
+        self.assertIsNone(self.bridge.recorder)
+
     async def test_resume_dispatch_only_accepts_latest_stopped_task(self):
         from types import SimpleNamespace
         original = {"role": "user", "_uuid": "original", "content": "task"}
@@ -158,6 +188,23 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(definition["allowed_tools"], ["file_read_tool", "skill_tool"])
         with self.assertRaises(ValueError): await self.bridge.dispatch("capabilities.create", {**agent, "name": "bad-skill", "skills": "does-not-exist"})
         self.assertFalse((self.root / ".xuloom/agents/bad-skill.md").exists())
+
+    async def test_goal_save_failure_finishes_once_and_preserves_the_answer(self):
+        from types import SimpleNamespace
+        for failure in (False, OSError("no space")):
+            with self.subTest(failure=type(failure)):
+                self.events.clear()
+                goal = {"objective": "test", "status": "completed", "last_result": {"text": "answer"}}
+                engine = SimpleNamespace(goal=goal, turn_traces=[], persist_session_state=Mock(side_effect=[failure]))
+                with patch("xuloom.features.goals.run", AsyncMock(return_value=goal)):
+                    await self.bridge.goal_turn(engine)
+                types = [event["type"] for event in self.events]
+                self.assertEqual(types.count("turn_finished"), 1)
+                self.assertLess(types.index("turn_error"), types.index("turn_finished"))
+                self.assertEqual(engine.turn_traces[-1]["failureReason"], "persistence_error")
+                self.assertEqual(engine.turn_traces[-1]["answer"], "answer")
+                self.assertIsNone(self.bridge.recorder)
+                self.assertIsNone(engine.active_turn_trace)
 
     async def test_goal_review_is_not_an_error_and_pause_is_cancelled(self):
         from types import SimpleNamespace
@@ -337,6 +384,65 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         await self.bridge.dispatch("stop", {})
         await asyncio.gather(approval, return_exceptions=True)
         self.assertEqual(self.bridge.pending, {})
+
+    async def test_rejected_open_does_not_change_the_current_permissions_or_session(self):
+        self.bridge.resume_id = "original"
+        self.bridge.model_selection = {"model": "still owned"}
+        with self.assertRaises(ValueError):
+            await self.bridge.dispatch("initialize", {"sessionId": "invalid.", "permissionMode": "full"})
+        self.assertEqual(self.bridge.approval_policy.mode, "ask")
+        self.assertEqual(self.bridge.approval_policy.revision, 0)
+        with patch("xuloom.desktop.bridge_workspace_rpc.read_checkpoint", return_value={"metadata": {"collaboration_mode": "ultra"}}), \
+                patch.object(self.bridge, "sessions", side_effect=OSError("unavailable")):
+            with self.assertRaises(OSError):
+                await self.bridge.dispatch("initialize", {"sessionId": "next", "permissionMode": "full"})
+        self.assertEqual(self.bridge.resume_id, "original")
+        self.assertEqual(self.bridge.model_selection, {"model": "still owned"})
+        self.assertEqual(self.bridge.collaboration_mode, "auto")
+        self.assertEqual(self.bridge.approval_policy.mode, "ask")
+        self.assertEqual(self.bridge.approval_policy.revision, 0)
+
+    async def test_late_open_cannot_replace_a_session_after_stop(self):
+        self.bridge.resume_id = "original"
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def read(*args):
+            started.set()
+            await release.wait()
+            return {"metadata": {"collaboration_mode": "solo"}}
+
+        with patch("xuloom.desktop.bridge_workspace_rpc.asyncio.to_thread", side_effect=read):
+            opening = asyncio.create_task(self.bridge.dispatch("initialize", {"sessionId": "next", "permissionMode": "full"}))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                self.assertEqual(self.bridge.resume_id, "original")
+                self.assertEqual(self.bridge.approval_policy.mode, "ask")
+                with self.assertRaises(ValueError):
+                    await self.bridge.dispatch("permissions.set", {"mode": "full"})
+                await self.bridge.dispatch("stop", {})
+                release.set()
+                with self.assertRaises(ValueError):
+                    await opening
+            finally:
+                release.set()
+                await asyncio.gather(opening, return_exceptions=True)
+        self.assertEqual(self.bridge.resume_id, "original")
+        self.assertEqual(self.bridge.approval_policy.mode, "ask")
+
+    async def test_missing_or_invalid_neighbour_does_not_hide_readable_history(self):
+        from xuloom.core.storage import session_directory
+        directory = Path(session_directory(self.root))
+        directory.mkdir(exist_ok=True, parents=True)
+        good = directory / "good.json"
+        good.write_text('{"messages": []}', encoding="utf-8")
+        broken = directory / "broken.json"
+        missing = directory / "gone.json"
+        for content in ('{"messages": null}', '[' * 3000 + ']' * 3000, '{"messages": 12}'):
+            with self.subTest(value=content[:20]):
+                broken.write_text(content, encoding="utf-8")
+                self.assertIn("good", [r["id"] for r in self.bridge.sessions()])
+        with patch.object(type(directory), "glob", return_value=iter((missing, good))):
+            self.assertEqual([r["id"] for r in self.bridge.sessions()], ["good"])
 
     async def test_invalid_resume_id_cannot_escape_session_directory(self):
         with self.assertRaises(ValueError):

@@ -55,6 +55,7 @@ class _PluginRpcContext:
 
     def __init__(self, bridge):
         self._bridge = bridge
+        self._generation = bridge._stop_generation
         self.cwd = str(bridge.cwd)
         self.session_id = bridge.engine.session_id if bridge.engine else bridge.resume_id
 
@@ -69,7 +70,7 @@ class _PluginRpcContext:
 
     def start_operation(self, name, work):
         # Preparation may await; claim the slot only after checking its current owner.
-        self._bridge.require_idle()
+        self._bridge.check_start(self._generation)
         self._bridge.turn_task = asyncio.create_task(work())
 
 
@@ -82,6 +83,9 @@ class DesktopBridge:
         self.agents = AgentRegistry(self.cwd)
         self.engine = None
         self.engine_initialization = asyncio.Lock()
+        self._stop_generation = 0
+        self._stopping = 0
+        self._initializing = False
         self.turn_task = None
         self.stop_requested = False
         self.pending = {}
@@ -194,7 +198,12 @@ class DesktopBridge:
             servers.append({**server, "connection": state, "status": "invalid" if server.get("error") else "disabled" if server.get("enabled") is False else state.get("status", "pending")})
         return {"servers": servers, "configurationIssues": issues, "runtime": runtime_info(), "needsReload": changed, "builtinSearch": "DDGS 多搜索源", "project": str(self.cwd)}
 
+    def _check_open(self):
+        if self.protocol_shutdown.is_set():
+            raise ValueError("Session is closing or closed")
+
     async def reload_mcp(self):
+        self._check_open()
         if self.protocol_task is None:
             return
         if self.protocol_task.done():
@@ -287,7 +296,16 @@ class DesktopBridge:
         items = []
         if not root.exists():
             return items
-        for path in sorted(root.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:50]:
+        def recent():
+            for path in root.glob("*.json"):
+                try:
+                    yield path.stat().st_mtime, path
+                except OSError:
+                    # Another tab can move or delete a session after enumeration.
+                    continue
+
+        from heapq import nlargest
+        for updated, path in nlargest(50, recent(), key=lambda row: row[0]):
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 messages = raw if isinstance(raw, list) else raw.get("messages", [])
@@ -296,8 +314,11 @@ class DesktopBridge:
                 else:
                     history = self.history(messages)
                     title = next((m["text"][:65] for m in history if m["role"] == "user"), "Untitled session")
-                items.append({"id": path.stem, "title": title, "updated": path.stat().st_mtime})
-            except (OSError, ValueError, AttributeError):
+                if not isinstance(title, str):
+                    continue
+                title.encode("utf-8")
+                items.append({"id": path.stem, "title": title, "updated": updated})
+            except (OSError, ValueError, AttributeError, TypeError, LookupError, RecursionError):
                 continue
         return items
 
@@ -337,8 +358,26 @@ class DesktopBridge:
             self.capture_pending.pop(request_id, None)
             self.output({"type": "browser_capture_cancel", "requestId": request_id})
 
+    def check_start(self, generation, *, idle=True):
+        if generation != self._stop_generation or self._stopping or self.protocol_shutdown.is_set():
+            raise ValueError("Task stopped before startup completed")
+        if self.attachment_guard.locked() or self.attachment_upload is not None or self.mcp_testing or self.busy():
+            raise ValueError("A turn, attachment transfer or MCP operation is already running")
+        if idle:
+            self.require_idle()
+
+    async def prepare_turn(self, *, idle=True):
+        # Opening a session or connecting MCP may yield for seconds. A stop
+        # invalidates every outstanding start, even if it had no turn_task yet.
+        generation = self._stop_generation
+        self.check_start(generation, idle=idle)
+        engine = await self.ensure_engine(write=True)
+        self.check_start(generation, idle=idle)
+        return engine
+
     async def ensure_engine(self, write=False):
         async with self.engine_initialization:
+            self._check_open()
             prepared = None
             if write and not getattr(self, "owned_worker_controller", False) and self.resume_id:
                 if self.engine is not None:
@@ -352,6 +391,7 @@ class DesktopBridge:
                     delegation = prepared.state["metadata"].get("delegation", {})
                 if delegation.get("authority_required"):
                     raise ValueError("此会话由原主代理控制，只能查看或创建独立分支；请返回主会话继续执行。")
+            self._check_open()
             return await self._ensure_engine(write, prepared)
 
     def _create_engine(self):
@@ -371,8 +411,10 @@ class DesktopBridge:
             if write:
                 self.engine.require_writer()
             await self.sync_model(self.engine)
+            self._check_open()
             if self.protocol_ready is not None:
                 await asyncio.shield(self.protocol_ready)
+            self._check_open()
             if self.config_stamp() != self.mcp_stamp:
                 await self.reload_mcp()
             self._configure_engine(self.engine)
@@ -393,6 +435,7 @@ class DesktopBridge:
             # Resolve this conversation's choice against the current credential
             # catalog. Another tab's selected model must not change this one.
             await self.sync_model(engine, force=True)
+            self._check_open()
             for record in engine.subagent_registry:
                 if record.get("status") == "running":
                     record["status"] = "interrupted"
@@ -402,7 +445,7 @@ class DesktopBridge:
             engine.browser_manager.capture_callback = None if os.environ.get("XULOOM_REMOTE") == "1" else self.capture
             engine.tool_context.update(skill_registry=self.skills, agent_registry=self.agents, capability_event=self.emit, ask_user_callback=lambda questions: self.ask("questions", {"questions": questions}), plan_approval_callback=lambda content: self.ask("plan_approval", {"content": content}))
             lsp = LspTool()
-            engine.lsp_manager = LSPManager()
+            engine.lsp_manager = LSPManager(engine.session_cwd)
             engine.tool_context["lsp_manager"] = engine.lsp_manager
             lsp.context = engine.tool_context
             engine.latent_tools[lsp.name] = lsp
@@ -414,6 +457,7 @@ class DesktopBridge:
         self.protocol_ready = asyncio.get_running_loop().create_future()
         self.protocol_task = asyncio.create_task(self.protocol_lifetime(engine))
         await asyncio.shield(self.protocol_ready)
+        self._check_open()
         self._configure_engine(engine)
         self.emit({"type": "session_started", "sessionId": engine.session_id, "model": engine.primary_model})
         return engine
@@ -450,6 +494,12 @@ class DesktopBridge:
                 if ready is None:
                     break
         finally:
+            if ready is not None and not ready.done():
+                ready.cancel()
+            while not self.mcp_requests.empty():
+                queued = self.mcp_requests.get_nowait()
+                if queued is not None:
+                    queued.cancel()
             if getattr(engine, "mcp_bridge", None):
                 await engine.mcp_bridge.cleanup()
 
@@ -508,19 +558,30 @@ class DesktopBridge:
                         self.engine.messages.append(create_assistant_message(partial, stop_reason="interrupted"))
                         self.engine._sync_message_context()
                 self.emit({"type": "turn_cancelled"})
-            # Settle the trace before saving, but publish completion only after
-            # that final save. JSONL callers must not miss a late storage error.
-            finished = {"type": "turn_finished"}
+            owner = self.engine if self.engine and self.engine.session_manager.owns_writer(self.engine.session_id) else None
+            receipt = self._finish_turn(owner) or receipt
+        return receipt or {"ok": False, "reason": "cancelled" if self.stop_requested else "error"}
+
+    def _finish_turn(self, owner):
+        """Publish completion only once the final trace has been checkpointed."""
+        finished = {"type": "turn_finished"}
+        failure = None
+        try:
             self.recorder.accept(finished)
-            if self.engine and self.engine.session_manager.owns_writer(self.engine.session_id):
-                self.engine.active_turn_trace = None
-                if not self.engine.persist_session_state():
-                    receipt = {"ok": False, "reason": "persistence_error"}
-                    self.emit({"type": "turn_error", "message": "本轮过程记录保存失败；请检查存储空间和权限。", "result": {"ok": False, "reason": "persistence_error"}})
+            if owner is not None:
+                owner.active_turn_trace = None
+                try:
+                    saved = owner.persist_session_state()
+                except Exception:
+                    saved = False
+                if not saved:
+                    failure = {"ok": False, "reason": "persistence_error"}
+                    self.emit({"type": "turn_error", "message": "本轮过程记录保存失败；请检查存储空间和权限。", "result": failure})
             self.output({"type": "turn_trace", "trace": copy.deepcopy(self.recorder.record)})
             self.output(finished)
+            return failure
+        finally:
             self.recorder = None
-        return receipt or {"ok": False, "reason": "cancelled" if self.stop_requested else "error"}
 
     def pricing(self, method, params):
         """Model prices and the task cost cap kept in ~/.xuloom/pricing.json (shared with the CLI)."""
@@ -559,8 +620,22 @@ class DesktopBridge:
         from xuloom.editions import edition, require_method
         from xuloom.desktop.bridge_protocol_rpc import dispatch_protocol_rpc
         from xuloom.desktop.bridge_workspace_rpc import dispatch_workspace_rpc
+        from xuloom.desktop.rpc_params import validate_controls
 
         require_method(method)
+        validate_controls(method, params)
+        if self._initializing and method not in {"stop", "shutdown", "respond", "browser.capture_result"}:
+            raise ValueError("Wait for the current session to finish opening")
+        if method == "initialize":
+            if self.engine_initialization.locked() or self.attachment_guard.locked() or self.pending:
+                raise ValueError("Session operation already in progress")
+            self.check_start(self._stop_generation)
+            self._initializing = True
+            try:
+                _, value = await dispatch_workspace_rpc(self, method, params)
+                return value
+            finally:
+                self._initializing = False
         if edition() == "core" and method in {"computerUse.get", "computerUse.set", "agents.pipeline", "task.readiness"}:
             raise ValueError("This capability is not included in Xuloom Core")
 
@@ -585,8 +660,7 @@ class DesktopBridge:
             from xuloom.core.steering import withdraw
             return withdraw(engine, params.get("requestId"))
         if method == "prompt.resume":
-            self.require_idle()
-            engine = await self.ensure_engine(write=True)
+            engine = await self.prepare_turn()
             if getattr(engine, "goal", None) and engine.goal["status"] not in {"completed", "cancelled", "budget_exhausted"}:
                 raise ValueError("请使用目标条的恢复操作继续当前目标")
             from xuloom.core.messages import original_user_message
@@ -606,7 +680,7 @@ class DesktopBridge:
             if self.busy() or self.mcp_testing:
                 raise ValueError("A turn or MCP connection operation is already running")
             attachment_ids = params.get("attachments", [])
-            text = str(params.get("text", "")).strip() or ("请查看这些附件。" if attachment_ids else "")
+            text = params.get("text", "").strip() or ("请查看这些附件。" if attachment_ids else "")
             if not text:
                 raise ValueError("Message is empty")
             if params.get("mode", "normal") not in {"normal", "plan"}:
@@ -614,15 +688,11 @@ class DesktopBridge:
             selections = [(name, self.skills.read(name)) for name in params.get("skills", [])]
             from xuloom.desktop.attachments import prepare_attachments
             prepared_attachments = prepare_attachments(self.cwd, self.resume_id or (self.engine.session_id if self.engine else ""), attachment_ids)
+            engine = await self.prepare_turn(idle=bool(params.get("replaceMessageId")))
             if params.get("replaceMessageId"):
-                self.require_idle()
-                engine = await self.ensure_engine(write=True)
                 from xuloom.desktop.prompt_edit import replace_latest_turn
                 replace_latest_turn(engine, params["replaceMessageId"])
                 self.emit({"type": "turn_restarted", "history": self.history(engine.messages, engine.turn_traces), "text": text, "attachments": prepared_attachments[1]})
-            await self.ensure_engine(write=True)
-            if self.busy():
-                raise ValueError("A turn is already running")
             self.stop_requested = False
             self.turn_task = asyncio.create_task(self.turn(text, params.get("skills", []), params.get("mode", "normal"), attachment_ids, (selections, prepared_attachments)))
             return {"started": True}
@@ -677,6 +747,14 @@ class DesktopBridge:
             self._taking_over = False
 
     async def stop_turn(self):
+        self._stop_generation += 1
+        self._stopping += 1
+        try:
+            return await self._stop_turn()
+        finally:
+            self._stopping -= 1
+
+    async def _stop_turn(self):
         from xuloom.desktop import attachment_transfer
         await attachment_transfer.cancel(self)
         self.stop_requested = self.busy()
@@ -753,25 +831,27 @@ class DesktopBridge:
             self.emit({"type": "turn_error", "message": str(error)})
         finally:
             self.emit({"type": "goal_changed", "goal": copy.deepcopy(engine.goal)})
-            self.emit({"type": "turn_finished"})
-            engine.active_turn_trace = None
-            from xuloom.features.goals import save
-            save(engine)
-            self.recorder = None
+            self._finish_turn(engine)
 
     async def close(self):
+        self.protocol_shutdown.set()
         if self.oauth_task and not self.oauth_task.done():
             self.oauth_task.cancel()
             await asyncio.gather(self.oauth_task,return_exceptions=True)
         try:
             await self.dispatch("stop", {})
         finally:
-            self.protocol_shutdown.set()
             try:
                 if self.protocol_task:
-                    await self.mcp_requests.put(None)
-                    if self.protocol_ready is not None and not self.protocol_ready.done():
+                    starting = self.protocol_ready is not None and not self.protocol_ready.done()
+                    if starting or self.mcp_testing:
+                        # Cancellation may arrive before the owner coroutine has
+                        # even entered its try/finally. Wake its first waiter too.
+                        if starting:
+                            self.protocol_ready.cancel()
                         self.protocol_task.cancel()
+                    elif not self.protocol_task.done():
+                        self.mcp_requests.put_nowait(None)
                     results = await asyncio.gather(self.protocol_task, return_exceptions=True)
                     for result in results:
                         if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError): raise result
@@ -780,53 +860,114 @@ class DesktopBridge:
                     await self.engine.aclose()
 
 
+def _wire_json(value):
+    # Electron's JSON.parse rejects non-finite numbers. The text pipe also
+    # cannot carry isolated UTF-16 surrogates from a split clipboard string.
+    encoded = json.dumps(value, ensure_ascii=False, default=str, allow_nan=False)
+    if not encoded.isascii():
+        encoded.encode("utf-8")
+    return encoded + "\n"
+
+
 async def serve(bridge_factory=DesktopBridge):
     wire = sys.stdout
     sys.stdout = sys.stderr
+    disconnected = False
+
+    def send(line):
+        nonlocal disconnected
+        if disconnected:
+            return
+        try:
+            wire.write(line)
+            wire.flush()
+        except (OSError, ValueError):
+            # A broken transport must not interrupt cancellation or checkpointing.
+            disconnected = True
+
     def emit(payload):
-        wire.write(json.dumps({"event": payload}, ensure_ascii=False, default=str) + "\n")
-        wire.flush()
+        if disconnected:
+            return
+        try:
+            line = _wire_json({"event": payload})
+        except Exception:
+            line = _wire_json({"event": {"type": "protocol_error", "message": "Invalid engine event"}})
+        send(line)
     bridge = bridge_factory(emit)
     requests = set()
     stdin_fd = sys.stdin.fileno()
     read_chunk = pipe_reader(stdin_fd)
-    buffered = b""
+    buffered = bytearray()
     async def handle(request):
         try:
-            result = await bridge.dispatch(request["method"], request.get("params") or {})
+            if not isinstance(request.get("method"), str):
+                raise ValueError("Invalid RPC method")
+            params = request.get("params")
+            if params is not None and not isinstance(params, dict):
+                raise ValueError("RPC parameters must be an object")
+            try:
+                _wire_json(request)
+            except (ValueError, TypeError, RecursionError):
+                raise ValueError("Invalid RPC text or number") from None
+            result = await bridge.dispatch(request["method"], params or {})
             response = {"id": request["id"], "result": result}
+        except asyncio.CancelledError:
+            response = {"id": request["id"], "error": "Request cancelled", "errorCode": "cancelled"}
         except Exception as exc:
             from xuloom.core.session_lock import SessionBusyError, SessionConflictError
             from xuloom.core.run_result import PersistenceError
             code = "session_busy" if isinstance(exc, SessionBusyError) else "session_conflict" if isinstance(exc, SessionConflictError) else "persistence_error" if isinstance(exc, PersistenceError) else "invalid_request" if isinstance(exc, ValueError) else "error"
-            if getattr(exc, "code", None) in {"session_busy", "session_conflict", "persistence_error", "invalid_request"}: code = exc.code
-            response = {"id": request.get("id"), "error": str(exc), "errorCode": code}
-        wire.write(json.dumps(response, ensure_ascii=False, default=str) + "\n")
-        wire.flush()
+            try:
+                detail = str(exc)
+                custom = getattr(exc, "code", None)
+                if custom in {"session_busy", "session_conflict", "persistence_error", "invalid_request"}:
+                    code = custom
+            except Exception:
+                detail = ""
+            response = {"id": request["id"], "error": detail or type(exc).__name__, "errorCode": code}
+        try:
+            line = _wire_json(response)
+        except Exception:
+            line = _wire_json({"id": request["id"], "error": "Invalid engine response", "errorCode": "error"})
+        send(line)
     try:
-        while True:
+        while not disconnected:
             # TextIOWrapper.readline holds its buffer lock while idle. Library
             # imports checking stdin.isatty() would then deadlock the agent loop.
             chunk = await asyncio.to_thread(read_chunk)
-            if not chunk:
+            if not chunk or disconnected:
                 break
-            buffered += chunk
-            while b"\n" in buffered:
-                line, buffered = buffered.split(b"\n", 1)
+            # Scan only newly read bytes. Large attachment frames may span
+            # hundreds of short pipe reads, including partial UTF-8 characters.
+            offset = len(buffered)
+            buffered.extend(chunk)
+            start = 0
+            while (end := buffered.find(b"\n", offset)) != -1:
+                line = buffered[start:end]
+                start = offset = end + 1
                 try:
                     request = json.loads(line.decode("utf-8"))
-                    if not isinstance(request, dict) or "id" not in request or not isinstance(request.get("method"), str):
-                        raise ValueError("Invalid RPC request")
+                    if not isinstance(request, dict) or type(request.get("id")) not in (str, int):
+                        raise ValueError("Invalid RPC identity")
+                    if isinstance(request["id"], str):
+                        request["id"].encode("utf-8")
                     task = asyncio.create_task(handle(request))
                     requests.add(task)
                     task.add_done_callback(requests.discard)
-                except (ValueError, UnicodeError) as exc:
-                    emit({"type": "protocol_error", "message": str(exc)})
+                except (ValueError, RecursionError):
+                    emit({"type": "protocol_error", "message": "Invalid RPC request"})
+            if start:
+                del buffered[:start]
     finally:
-        await bridge.close()
-        for task in requests:
-            task.cancel()
-        await asyncio.gather(*requests, return_exceptions=True)
+        # SSH can stop draining stdout as soon as stdin reaches EOF. A final
+        # trace can fill the pipe and prevent the worker from releasing its lease.
+        disconnected = True
+        try:
+            await bridge.close()
+        finally:
+            for task in requests:
+                task.cancel()
+            await asyncio.gather(*requests, return_exceptions=True)
 
 
 if __name__ == "__main__":

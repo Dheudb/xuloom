@@ -25,6 +25,107 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
         for manager in getattr(self, "other_managers", []): manager.release_writer()
         await lifecycle.LifecycleTests.asyncTearDown(self)
 
+    async def test_shutdown_while_opening_does_not_publish_or_leak_a_new_engine(self):
+        other = self.own()
+        bridge = DesktopBridge(lambda _: None, self.root)
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def sync(*args, **kwargs):
+            started.set()
+            await release.wait()
+
+        with patch.object(bridge, "_create_engine", return_value=self.engine), \
+                patch.object(bridge, "sync_model", sync), \
+                patch.object(bridge, "_connect_mcp", AsyncMock(return_value={})):
+            opening = asyncio.create_task(bridge.ensure_engine(write=True))
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                await asyncio.wait_for(bridge.close(), 5)
+                release.set()
+                with self.assertRaises(ValueError):
+                    await opening
+                self.assertIsNone(bridge.engine)
+                self.assertIsNone(bridge.protocol_task)
+                other.acquire_writer(self.engine.session_id)
+                with self.assertRaises(ValueError):
+                    await bridge.ensure_engine()
+            finally:
+                release.set()
+                await asyncio.gather(opening, return_exceptions=True)
+                await bridge.close()
+
+    @unittest.skipUnless(MCP_AVAILABLE and shutil.which("node"), "MCP and Node required")
+    async def test_repeated_start_owns_one_connection_and_preserves_activation(self):
+        from xuloom.protocols.mcp_bridge import MCPBridge
+        from xuloom.protocols.mcp_config import MCPConfigStore
+
+        config = self.root / "mcp_servers.json"
+        fixture = Path(__file__).with_name("fixtures") / "mcp-server.cjs"
+        MCPConfigStore(config).save("fixture", {"command": shutil.which("node"), "args": [str(fixture)]})
+        created = []
+
+        def tracked(path):
+            created.append(MCPBridge(path))
+            return created[-1]
+
+        async def start():
+            await self.engine.start_protocols(lambda _: None)
+
+        try:
+            with patch("xuloom.core.engine.configuration_file", return_value=config), patch(
+                    "xuloom.core.engine.MCPBridge", side_effect=tracked):
+                await asyncio.wait_for(asyncio.gather(start(), start(), start()), 20)
+                self.assertEqual(len(created), 1)
+                tools = ["fixture_search", "lsp_tool"]
+                self.engine.activate_tools(tools)
+                active = [self.engine.available_tools[key] for key in tools]
+                await start()
+                self.assertEqual(len(created), 1)
+                for key, tool in zip(tools, active):
+                    self.assertIs(self.engine.available_tools[key], tool)
+                    self.assertNotIn(key, self.engine.latent_tools)
+            await asyncio.wait_for(self.engine.aclose(), 10)
+            self.assertFalse(created[0].connections)
+            self.assertFalse(created[0].sessions)
+        finally:
+            await asyncio.gather(*(bridge.cleanup() for bridge in created))
+
+    async def test_shutdown_releases_mcp_start_and_reload_waiters(self):
+        for reloading in (False, True):
+            with self.subTest(reloading=reloading):
+                bridge = DesktopBridge(lambda _: None, self.root)
+                entered, release = asyncio.Event(), asyncio.Event()
+                calls = 0
+
+                async def connect(engine):
+                    nonlocal calls
+                    calls += 1
+                    if not reloading or calls > 1:
+                        entered.set()
+                        await release.wait()
+                    return {}
+
+                bridge._connect_mcp = connect
+                bridge.sync_model = AsyncMock()
+                bridge._create_engine = lambda: self.make_engine()
+                task = asyncio.create_task(bridge.ensure_engine())
+                try:
+                    if reloading:
+                        await asyncio.wait_for(task, 5)
+                        task = asyncio.create_task(bridge.reload_mcp())
+                    await asyncio.wait_for(entered.wait(), 5)
+                    await asyncio.wait_for(bridge.close(), 2)
+                    await asyncio.sleep(0)
+                    self.assertTrue(task.done())
+                    self.assertTrue(bridge.protocol_task.done())
+                    self.assertTrue(bridge.protocol_ready.done())
+                    self.assertFalse(bridge.mcp_testing)
+                finally:
+                    release.set()
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    await bridge.close()
+
     def own(self):
         self.engine.require_writer()
         self.assertTrue(self.engine.persist_session_state())

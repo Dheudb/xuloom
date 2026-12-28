@@ -89,6 +89,13 @@ class ToolOrchestrationMixin(EngineState):
             raise ValueError("Invalid custom tool name")
         if tool.name in self.available_tools or tool.name in self.latent_tools:
             raise ValueError("Tool name already registered: " + tool.name)
+        # A caller may reuse EngineConfig or a plugin may return a singleton.
+        # Claim a fresh instance in place so the first host can observe its
+        # state. Never overwrite the workspace of an already bound instance.
+        if tool.__dict__.setdefault("_context", self.tool_context) is not self.tool_context:
+            from xuloom.tools.base import copy_for_binding
+            tool = copy_for_binding(tool)
+        self._tool_bindings.append(tool)
         tool.context = self.tool_context
         if latent:
             self.latent_tools[tool.name] = tool
@@ -96,6 +103,14 @@ class ToolOrchestrationMixin(EngineState):
         self.available_tools[tool.name] = tool
         self.activated_tools.add(tool.name)
         return tool.name
+
+    def _release_tool_bindings(self, start: int = 0):
+        # A host may retain its config, tool, or plugin after the session ends.
+        # Detach only this owner's binding, and only after its work is drained.
+        while len(self._tool_bindings) > start:
+            tool = self._tool_bindings.pop()
+            if tool.__dict__.get("_context") is self.tool_context:
+                del tool.__dict__["_context"]
 
     def set_event_handler(self, handler):
         """Set the existing synchronous capability listener; streaming uses submit_message."""

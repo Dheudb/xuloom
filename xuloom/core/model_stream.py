@@ -236,8 +236,8 @@ class ModelStream(EngineState):
 
                 watch = StreamWatch(self.abort_event, stream_status)
                 await watch.status("waiting", force=True)
-                stream = await watch.wait(self.client.chat.completions.create(**create_kwargs, **watch.request_options()))
-                self.active_stream = stream
+                stream = await watch.open(self.client.chat.completions.create(**create_kwargs, **watch.request_options()))
+                self.active_stream = watch
                 await watch.connected()
                 await self._emit_stream_event(event_callback, {
                     "type": "message_start",
@@ -440,7 +440,8 @@ class ModelStream(EngineState):
                 watch = StreamWatch(self.abort_event, stream_status)
                 await watch.status("waiting", force=True)
                 async with _managed_stream(self.client.messages.stream(**stream_kwargs), watch) as stream:
-                    self.active_stream = stream
+                    # The context manager owns closing this stream on abort.
+                    self.active_stream = watch
                     anthropic_phase = "connected"
                     await self._emit_stream_event(event_callback, {"type": "model_status", "status": "connected", "turn": turn_count})
                     while True:
@@ -623,9 +624,9 @@ class ModelStream(EngineState):
             raise
         finally:
             try:
-                if self.model_provider == "openai" and watch is not None and self.active_stream is not None:
+                if self.model_provider == "openai" and watch is not None:
                     try:
-                        await watch.close(self.active_stream)
+                        await watch.close()
                     except asyncio.CancelledError:
                         await self._cancel_streaming_tool_tasks(tool_entries)
                         raise

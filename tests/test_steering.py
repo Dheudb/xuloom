@@ -65,6 +65,49 @@ class SteeringTests(unittest.IsolatedAsyncioTestCase):
             release.set()
             await asyncio.gather(bridge.turn_task, return_exceptions=True)
 
+    async def test_equivalent_uuid_spellings_cannot_apply_an_instruction_twice(self):
+        entered, release = self.held_model()
+        task = asyncio.create_task(self.execute())
+        await asyncio.wait_for(entered.wait(), 5)
+        try:
+            identity = uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+            receipt = self.engine.queue_input("ONLY_ONCE", str(identity))
+            self.assertEqual(self.engine.queue_input("ONLY_ONCE", identity.hex.upper()), receipt)
+            with self.assertRaises(ValueError):
+                self.engine.queue_input("CONFLICT", str(identity).upper())
+            self.assertTrue(withdraw(self.engine, identity.hex))
+            self.engine.queue_input("ONLY_ONCE", identity.hex)
+        finally:
+            release.set()
+            await task
+        self.assertEqual(self.engine.queue_input("ONLY_ONCE", str(identity))["status"], "applied")
+        self.assertEqual(json.dumps(self.requests[-1]["messages"]).count("ONLY_ONCE"), 1)
+
+    async def test_invalid_request_id_must_not_be_replaced_by_a_new_delivery(self):
+        entered, release = self.held_model()
+        task = asyncio.create_task(self.execute())
+        await asyncio.wait_for(entered.wait(), 5)
+        try:
+            for value in ("", [], False, 0, {}):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    self.engine.queue_input("do not queue", value)
+            self.assertEqual(self.engine.user_inbox, [])
+        finally:
+            release.set()
+            await task
+
+    def test_legacy_receipts_match_canonical_ids_and_reject_conflicting_aliases(self):
+        from xuloom.core.steering import input_digest, restore, restore_applied
+        key = uuid.uuid4()
+        pending = restore([{"id": key.hex, "text": "one"}])
+        self.assertEqual(pending[0]["id"], str(key))
+        self.assertEqual(restore_applied({key.hex: input_digest("one")}, [], pending),
+                         {str(key): input_digest("one")})
+        with self.assertRaises(ValueError):
+            restore_applied({key.hex: input_digest("one"), str(key): input_digest("two")}, [])
+        with self.assertRaises(ValueError):
+            restore([{"id": 0, "text": "bad"}])
+
     async def test_stream_input_is_durable_fifo_idempotent_and_cannot_finish_early(self):
         entered,release=self.held_model();task=asyncio.create_task(self.execute());await entered.wait()
         identity=str(uuid.uuid4());first=self.engine.queue_input('CHANGE A',identity)

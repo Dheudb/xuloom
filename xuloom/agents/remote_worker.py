@@ -179,6 +179,11 @@ class RemoteWorker:
         if stopped.get("stopped"):
             return stopped
         response = await self.client.request("worker.cancel", {"run_id": self.run_id})
+        # The owner can finish cleanup between the initial probe and cancel.
+        if response.get("stopped") is True:
+            snapshot = self.snapshot(response.get("worker"))
+            if snapshot.get("cleanup_confirmed") is True:
+                return {"stopped": True, "outcome_unknown": False, "worker": snapshot}
         deadline = asyncio.get_running_loop().time() + 25
         while response.get("requested") and asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(.5)

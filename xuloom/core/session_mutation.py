@@ -181,14 +181,13 @@ def _apply(journal):
             if file_hash(target) != entry["target_hash"]:
                 raise SessionConflictError("Destination changed during a session operation; both records were preserved")
             continue
-        if workspace:
+        if workspace or (source is not None and content is None):
             atomic_copy(target, source, entry["source_hash"])
             os.utime(target, ns=(entry["mtime_ns"], entry["mtime_ns"]))
             continue
-        original = source.read_bytes() if source is not None else b""
-        if _hash(original) != entry["source_hash"]:
+        if (file_hash(source) if source is not None else _hash(b"")) != entry["source_hash"]:
             raise SessionConflictError("Source changed during a session operation; records were preserved")
-        atomic_bytes(target, original if content is None else content)
+        atomic_bytes(target, b"" if content is None else content)
         os.utime(target, ns=(entry["mtime_ns"], entry["mtime_ns"]))
     for entry in journal["removes"]:
         path = _safe(entry["path"])
@@ -293,8 +292,7 @@ def _plan(spec, identities):
             source, target = _safe(source) if source is not None else None, _safe(target)
         if target.exists():
             raise ValueError("目标项目存在同名会话资源，原记录保留")
-        original = source.read_bytes() if source is not None and not workspace else b""
-        source_hash = file_hash(source) if workspace else _hash(original)
+        source_hash = file_hash(source) if source is not None else _hash(b"")
         text = json.dumps(payload, ensure_ascii=False, indent=2) if payload is not None else None
         plan["copies"].append({"source": str(source) if source is not None else None, "target": str(target), "source_hash": source_hash,
             "target_hash": _hash(text.encode("utf-8")) if text is not None else source_hash, "content": text,

@@ -61,7 +61,8 @@ async def _jobs_rpc(params, context):
 
 async def _control_rpc(params, context):
     context.require_idle()
-    if params.get("action") not in {"status", "cancel"} or not context.session_id:
+    if (params.get("action") not in ("status", "cancel") or not context.session_id
+            or not isinstance(params.get("jobId"), str) or not params["jobId"].strip()):
         raise ValueError("请打开已有会话，并选择查询或取消已有媒体任务")
     engine = await context.engine(write=True)
     from xuloom.media.jobs import load

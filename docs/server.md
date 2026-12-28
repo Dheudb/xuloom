@@ -36,6 +36,8 @@ xuloom serve --root ~/work --port 8765            # 默认只监听 127.0.0.1
 
 发送任务时：
 
+消息请求只接受字符串 `text` 和可选布尔值 `stream`。重复字段、无法保存为 UTF-8 的文本、错误的控制字段和未知的消息参数会在任务启动前返回 400。服务端的待发送队列最多保存 128 条事件，客户端读取缓慢时会向上游施加背压。生产任务在最终事件前取消时，仍在线的客户端会收到标记为取消的结束事件。
+
 - **流式**：`"stream": true` 或 `Accept: text/event-stream`。每个事件是一条 `event: <type>` 加 `data: <JSON>` 的 SSE 消息，事件类型与 `engine.submit_message` 相同，另有 `approval_required`、`input_required` 和 `request_expired`。流以 `final` 事件结束。客户端在 `final` 之前断开连接会停止该任务，与关闭 `submit_message` 消费者的行为一致；服务在等待下一个事件时就会察觉连接关闭（例如模型仍在生成时），不必等到下一次写入失败。阻塞模式的客户端断开时同样停止任务。发送 SSE 响应头时连接就已重置的情况也一样：任务即使还没开始执行也会被取消，取消结果照常保存。
 - **阻塞**：其他情况下，服务等任务结束后返回 `{"text", "result"}`。这期间如果出现审批请求，需要另一个连接通过 `GET /v1/sessions/{id}` 的 `pending` 发现并答复。
 

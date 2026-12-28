@@ -12,16 +12,28 @@ def pending(engine):
         any(item.get('kind') != 'settle' for item in mailbox()))
 
 
+def _input_id(value):
+    if not isinstance(value, str):
+        raise ValueError("Use a UUID request_id")
+    try:
+        return str(uuid.UUID(value))
+    except ValueError:
+        raise ValueError("Use a UUID request_id") from None
+
+
 def restore(items):
     if not isinstance(items, list): raise ValueError('Invalid saved user inbox')
     seen = set()
+    restored = []
     for item in items:
         if not isinstance(item, dict) or set(item) != {'id','text'} or not isinstance(item['text'],str) or not item['text'].strip():
             raise ValueError('Invalid saved user input')
-        uuid.UUID(item['id'])
-        if item['id'] in seen: raise ValueError('Duplicate saved user input')
-        seen.add(item['id'])
-    return copy.deepcopy(items)
+        identity = _input_id(item["id"])
+        if identity in seen:
+            raise ValueError("Duplicate saved user input")
+        seen.add(identity)
+        restored.append({"id": identity, "text": item["text"]})
+    return restored
 
 
 
@@ -32,24 +44,26 @@ def input_digest(text):
 def restore_applied(value, messages, inbox=()):
     """Delivery identities outlive model-visible history, without retaining text twice."""
     if not isinstance(value, dict): raise ValueError('Invalid applied user input receipts')
-    result = dict(value)
-    for identity, digest in result.items():
-        try: uuid.UUID(identity)
-        except (ValueError, TypeError, AttributeError): raise ValueError('Invalid applied user input ID') from None
+    result = {}
+    for key, digest in value.items():
+        identity = _input_id(key)
+        if identity in result and result[identity] != digest:
+            raise ValueError("Conflicting applied user input receipts")
         if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
             raise ValueError('Invalid applied user input digest')
+        result[identity] = digest
     for message in messages:
         identity = message.get('_steering_id')
         if identity is None: continue
         text = message.get('content')
         if not isinstance(text, str): raise ValueError('Invalid applied user input text')
-        try: uuid.UUID(identity)
-        except (ValueError, TypeError, AttributeError): raise ValueError('Invalid applied user input ID') from None
+        identity = _input_id(identity)
         digest = input_digest(text)
         if identity in result and result[identity] != digest: raise ValueError('Applied user input conflicts with saved receipt')
         result[identity] = digest
     for item in inbox:
-        if item['id'] in result and result[item['id']] != input_digest(item['text']):
+        identity = _input_id(item["id"])
+        if identity in result and result[identity] != input_digest(item["text"]):
             raise ValueError('Pending user input conflicts with saved receipt')
     return result
 
@@ -97,14 +111,26 @@ def archived_histories(metadata, *, cwd, session_id):
             logging.getLogger(__name__).warning('Some legacy input receipts could not be recovered from a compaction archive')
 
 
+def _checkpoint(engine, detail):
+    try:
+        saved = engine.persist_session_state()
+    except Exception as error:
+        raise PersistenceError(detail) from error
+    if not saved:
+        raise PersistenceError(detail)
+
+
 def withdraw(engine, identity):
     engine._assert_open();engine.require_writer()
+    identity = _input_id(identity)
     before = engine.user_inbox
     engine.user_inbox = [item for item in before if item['id'] != identity]
     if len(before) == len(engine.user_inbox): return False
-    if not engine.persist_session_state():
+    try:
+        _checkpoint(engine, "Could not confirm withdrawal; the input may still be pending")
+    except PersistenceError:
         engine.user_inbox = before
-        raise PersistenceError('Could not confirm withdrawal; the input may still be pending')
+        raise
     if not engine.user_inbox: engine.user_input_event.clear()
     notify(engine, {'type':'user_input_withdrawn','id':identity})
     return True
@@ -124,16 +150,14 @@ def enqueue(engine, text, request_id=None):
         raise ValueError('Send instructions through the original parent controller')
     if not isinstance(text, str) or not text.strip() or len(text) > 200000:
         raise ValueError('Supply a nonempty supplemental instruction (at most 200000 characters)')
-    identity = request_id or str(uuid.uuid4())
-    try: uuid.UUID(identity)
-    except (ValueError, TypeError, AttributeError): raise ValueError('Use a UUID request_id') from None
+    identity = str(uuid.uuid4()) if request_id is None else _input_id(request_id)
     text = text.strip()
     recorded = engine.applied_user_inputs.get(identity)
     if recorded is not None:
         if recorded != input_digest(text): raise ValueError('Input ID belongs to different text')
         return {'id': identity, 'text': text, 'status': 'applied'}
     for message in engine.messages:
-        if message.get('_steering_id') == identity:
+        if message.get('_steering_id') is not None and _input_id(message["_steering_id"]) == identity:
             if message['content'] != text: raise ValueError('Input ID belongs to different text')
             return {'id': identity, 'text': text, 'status': 'applied'}
     for item in engine.user_inbox:
@@ -145,10 +169,12 @@ def enqueue(engine, text, request_id=None):
     engine.require_writer()
     item = {'id': identity, 'text': text}
     engine.user_inbox.append(item)
-    if not engine.persist_session_state():
+    try:
+        _checkpoint(engine, "Supplemental input was not confirmed saved; existing execution is stopping")
+    except PersistenceError:
         engine.user_inbox.remove(item)
         engine.abort_event.set()
-        raise PersistenceError('Supplemental input was not confirmed saved; existing execution is stopping')
+        raise
     engine.user_input_event.set()
     receipt = {**item, 'status': 'queued'}
     notify(engine, {'type': 'user_input_queued', 'input': receipt})
@@ -171,13 +197,15 @@ async def consume(engine, event_callback=None):
         applied.append(item)
     engine.user_inbox = []
     engine.applied_user_inputs = receipts
-    engine._sync_message_context()
-    if not engine.persist_session_state():
+    try:
+        engine._sync_message_context()
+        _checkpoint(engine, "Supplemental input delivery could not be saved; no new model request was started")
+    except Exception:
         engine.messages = original
         engine.user_inbox = items
         engine.applied_user_inputs = previous_receipts
         engine._sync_message_context()
-        raise PersistenceError('Supplemental input delivery could not be saved; no new model request was started')
+        raise
     engine.user_input_event.clear()
     from xuloom.observability.metrics import record_steering
     record_steering(engine, len(applied))

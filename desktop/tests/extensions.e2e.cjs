@@ -52,7 +52,7 @@ async function inspectInstructions(name, text) {
  await inspected.preview.evaluate(element=>{element.scrollTop=element.scrollHeight;});
  assert(await inspected.preview.evaluate(element=>element.scrollTop>0));
  await page.getByRole('tab',{name:'Subagents',exact:true}).click();
- await inspectInstructions('general-purpose','You are a delegated Xuloom assistant.');
+ await inspectInstructions('general-purpose','Use tools, planning and domain skills only when the assignment requires them.');
  inspected=await inspectInstructions('explore','Investigate the assigned question');
  assert.equal(await page.locator('.extension-row').filter({has:page.locator('strong',{hasText:/^general-purpose$/})}).getByRole('button',{name:'查看指令',exact:true}).getAttribute('aria-expanded'),'false');
  await inspected.row.getByRole('button',{name:'收起指令',exact:true}).click();

@@ -45,6 +45,7 @@ def stream_limits():
 class StreamWatch:
     def __init__(self, abort_event, emit):
         self.abort = abort_event
+        self._opening = None
         self.emit = emit
         self.first_limit, self.idle_limit, self.end_grace = stream_limits()
         self.started = time.monotonic()
@@ -67,14 +68,28 @@ class StreamWatch:
             await self.emit(dict(self.metrics))
             self.last_emit, self.last_status = now, status
 
-    async def close(self, stream):
-        """A stalled socket shutdown must not invalidate a received answer."""
+    async def open(self, awaitable):
+        # The provider may return a live socket on the same tick that abort
+        # wins. Keep the completed future until close() has claimed its result.
+        self._opening = asyncio.ensure_future(awaitable)
+        return await self.wait(self._opening)
+
+    async def close(self, stream=None):
+        """Claim a provider stream once across stop and normal turn cleanup."""
+        if stream is None:
+            opening, self._opening = self._opening, None
+            if opening is None or opening.cancelled() or opening.exception() is not None:
+                return
+            stream = opening.result()
         try:
             close = getattr(stream, "close", None) or getattr(stream, "aclose", None)
             if close:
                 result = close()
                 if inspect.isawaitable(result):
-                    await asyncio.wait_for(result, timeout=min(self.end_grace, 2.0))
+                    # A provider may cancel its own shutdown after a good receipt.
+                    # Cancelling our caller still cancels and drains this gather.
+                    cleanup = asyncio.gather(result, return_exceptions=True)
+                    await asyncio.wait_for(cleanup, timeout=min(self.end_grace, 2.0))
         except Exception:
             # Preserve the receipt or the original error. Caller cancellation
             # remains a BaseException and must propagate to the owning turn.

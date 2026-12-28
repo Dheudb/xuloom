@@ -26,13 +26,13 @@ class CaptureModel:
         names={tool['function']['name'] for tool in body.get('tools',[])}
         identity='capture-'+mode.lower()
         tools=[row for row in after if row['role']=='tool']
-        if 'browser_tool' not in names:
-            return self.reply(handler,body,name='tool_search_tool',values={'query':'browser render screenshot','activate':['browser_tool']},identity='discover-'+mode.lower())
+        if 'Browser' not in names:
+            return self.reply(handler,body,name='ToolSearch',values={'query':'browser render screenshot','activate':['Browser']},identity='discover-'+mode.lower())
         if not any(row.get('tool_call_id')==identity for row in tools):
             values={'action':'render','width':800,'height':600,'wait_ms':10000 if mode=='WAIT' else 0,'full_page':False}
             if mode in {'URL','WAIT'}:values['url']=self.url+'/page'
             else:values['file_path']='missing.html' if mode=='MISSING' else 'page.html'
-            return self.reply(handler,body,name='browser_tool',values=values,identity=identity)
+            return self.reply(handler,body,name='Browser',values=values,identity=identity)
         images=[part for row in after if isinstance(row.get('content'),list) for part in row['content'] if isinstance(part,dict) and part.get('type')=='image_url']
         if mode in {'FILE','URL'}:
             assert images, 'The remote screenshot did not reach the configured vision input: ' + str(tools[-1].get('content', ''))[:2000]

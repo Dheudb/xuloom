@@ -172,14 +172,36 @@ class MCPBridge:
         self.connections = []
         self.statuses = {}
         self.configuration_issues = []
+        self._generation = 0
+        self._load_lock = asyncio.Lock()
+        self._opening = {}
+        self._closing = None
 
     async def load_and_connect(self, only=None, include_disabled=False):
         if type(include_disabled) is not bool:
             raise ValueError("include_disabled must be a boolean")
+        generation = self._generation
+        async with self._load_lock:
+            if self._closing is not None:
+                await asyncio.shield(self._closing)
+            if generation != self._generation:
+                return {}
+            owned = []
+            try:
+                return await self._discover(only, include_disabled, generation, owned)
+            except BaseException:
+                # Only dispose the connections this call created. A worker may
+                # have loaded other servers on the same bridge before this call.
+                await self._release(owned)
+                raise
+
+    async def _discover(self, only, include_disabled, generation, owned):
         discovered = {}
         self.configuration_issues = []
-        settings=await asyncio.to_thread(self.store.read,include_skills=True,issues=self.configuration_issues)
+        settings = await asyncio.to_thread(self.store.read, include_skills=True, issues=self.configuration_issues)
         for name, raw in settings["mcpServers"].items():
+            if generation != self._generation:
+                return {}
             if only is not None and name != only:
                 continue
             if isinstance(raw, dict) and raw.get("enabled", True) is False and not include_disabled:
@@ -191,15 +213,26 @@ class MCPBridge:
             ready = asyncio.get_running_loop().create_future()
             stop = asyncio.Event()
             task = asyncio.create_task(self._connection(name, raw, ready, stop))
+            self._opening[task] = ready
+            task.add_done_callback(self._finished)
+            owned.append((task, stop))
             self.connections.append((task, stop))
             tools = await asyncio.shield(ready)
+            if generation != self._generation:
+                return {}
             if any(key in discovered for key in tools):
                 self.statuses[name] = {"status": "error", "error": "MCP tool name collision", "tools": []}
                 stop.set()
                 await task
             else:
                 discovered.update(tools)
-        return discovered
+        return discovered if generation == self._generation else {}
+
+    def _finished(self, task):
+        # A cancelled task may never have entered its connection coroutine.
+        ready = self._opening.pop(task, None)
+        if ready is not None and not ready.done():
+            ready.set_result({})
 
     async def _connection(self, name, raw, ready, stop):
         # A disconnected transport can cancel its AnyIO scope. Keep each
@@ -262,9 +295,22 @@ class MCPBridge:
             if not ready.done():
                 ready.set_result({})
 
-    async def cleanup(self):
-        for task, stop in self.connections:
+    async def _release(self, connections):
+        for task, stop in connections:
+            if stop.is_set():
+                continue
             stop.set()
-        await asyncio.gather(*(task for task, _ in self.connections), return_exceptions=True)
-        self.connections.clear()
-        self.sessions.clear()
+            ready = self._opening.get(task)
+            if ready is not None and not ready.done():
+                # The initialization call hasn't reached stop.wait() yet.
+                # Cancellation unwinds the AnyIO stack in its owning task.
+                task.cancel()
+        await asyncio.gather(*(task for task, _ in connections), return_exceptions=True)
+        released = {task for task, _ in connections}
+        self.connections[:] = [pair for pair in self.connections if pair[0] not in released]
+
+    async def cleanup(self):
+        self._generation += 1
+        if self._closing is None or self._closing.done():
+            self._closing = asyncio.create_task(self._release(tuple(self.connections)))
+        await asyncio.shield(self._closing)

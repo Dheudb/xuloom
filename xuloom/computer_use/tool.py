@@ -37,6 +37,7 @@ class ComputerInput(BaseModel):
 POINTER = {"move", "click", "double_click", "right_click", "middle_click", "drag", "scroll"}
 NATIVE_STREAM_LIMIT = 16 * 1024 * 1024
 NATIVE_STDERR_LIMIT = 4096
+NATIVE_CLOSE_TIMEOUT = 2
 logger = logging.getLogger(__name__)
 
 
@@ -58,7 +59,48 @@ async def collect_stderr(stream):
     return bytes(diagnostic)
 
 
-async def native(request, abort=None):
+async def _close_helper(process, io, errors, stop, sent):
+    if stop:
+        stop.cancel()
+    if sent and not io.done():
+        # Allow a cancelled drag to release the held button. The pipe may itself
+        # be blocked, so the grace period includes flushing the cancel message.
+        async def release():
+            process.stdin.write(b'{"cancel":true}\n')
+            await process.stdin.drain()
+            await asyncio.shield(io)
+        try:
+            await asyncio.wait_for(release(), timeout=NATIVE_CLOSE_TIMEOUT)
+        except (OSError, ValueError, asyncio.TimeoutError):
+            pass
+    process.stdin.close()
+    waiter = asyncio.create_task(process.wait())
+    tasks = {task for task in (io, errors, stop, waiter) if task is not None}
+    try:
+        if not sent or io.done():
+            _, pending = await asyncio.wait(tasks, timeout=NATIVE_CLOSE_TIMEOUT)
+        else:
+            pending = tasks
+        if pending:
+            if process.returncode is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+            await asyncio.wait(tasks, timeout=NATIVE_CLOSE_TIMEOUT)
+            return False
+        return True
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def native(request, abort=None, before_send=None):
+    if abort is not None and abort.is_set():
+        raise asyncio.CancelledError
+    payload = json.dumps(request).encode() + b"\n"
     try:
         process = await asyncio.create_subprocess_exec(
             sys.executable, "-I", "-B", str(Path(__file__).with_name("windows.py")),
@@ -68,55 +110,48 @@ async def native(request, abort=None):
     except OSError as error:
         raise NativeError("Windows desktop helper could not start. Check the local installation before retrying.",
                           "helper_exit") from error
-    process.stdin.write(json.dumps(request).encode() + b"\n")
-    await process.stdin.drain()
-    io = asyncio.create_task(process.stdout.readline())
+    sent = False
+
+    async def exchange():
+        nonlocal sent
+        if abort is not None and abort.is_set():
+            raise asyncio.CancelledError
+        if before_send:
+            before_send()
+        try:
+            process.stdin.write(payload)
+            sent = True
+            await process.stdin.drain()
+        except (OSError, ValueError) as error:
+            raise NativeError("Windows desktop helper input pipe closed. Verify the window before retrying.",
+                              "helper_exit") from error
+        try:
+            return await process.stdout.readline()
+        except (OSError, ValueError) as error:
+            raise NativeError("Windows desktop helper returned an unreadable response.", "protocol") from error
+
+    io = asyncio.create_task(exchange())
     errors = asyncio.create_task(collect_stderr(process.stderr)) if process.stderr else None
     stop = asyncio.create_task(abort.wait()) if abort is not None else None
-    cancel_sent = False
-
-    async def release_input():
-        nonlocal cancel_sent
-        if cancel_sent:
-            return
-        cancel_sent = True
-        try:
-            process.stdin.write(b'{"cancel":true}\n')
-            await process.stdin.drain()
-            # A cancelled drag gets a bounded chance to release its held button before process teardown.
-            await asyncio.wait_for(asyncio.shield(io), timeout=2)
-        except (BrokenPipeError, ConnectionResetError, asyncio.TimeoutError, ProcessLookupError):
-            pass
-
     try:
         done, _ = await asyncio.wait({io, stop} if stop else {io}, timeout=8,
                                      return_when=asyncio.FIRST_COMPLETED)
         if stop in done:
-            await release_input()
             raise asyncio.CancelledError
         if io not in done:
             raise NativeError("Desktop operation timed out. Observe the window before any further input.", "timeout")
-        try:
-            output = io.result()
-        except (OSError, ValueError) as error:
-            raise NativeError("Windows desktop helper returned an unreadable response.", "protocol") from error
-    except asyncio.CancelledError:
-        await release_input()
-        raise
+        output = io.result()
     finally:
-        if stop:
-            stop.cancel()
-        if not io.done():
-            await release_input()
-        if process.stdin:
-            process.stdin.close()
-        if not io.done() and process.returncode is None:
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-        await asyncio.gather(io, *([stop] if stop else []), return_exceptions=True)
-        await process.wait()
+        if not sent and not io.done():
+            io.cancel()
+        cleanup = asyncio.create_task(_close_helper(process, io, errors, stop, sent))
+        try:
+            closed = await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            await cleanup
+            raise
+    if not closed:
+        raise NativeError("Windows desktop helper did not exit. Observe the window before retrying.", "timeout")
     diagnostic = b""
     if errors is not None:
         try:
@@ -142,6 +177,24 @@ async def native(request, abort=None):
     return result
 
 
+def _valid_response(action, result):
+    if not isinstance(result, dict):
+        return False
+    if action == "list":
+        windows = result.get("windows")
+        return isinstance(windows, list) and all(
+            isinstance(item, dict) and type(item.get("pid")) is int and isinstance(item.get("title"), str)
+            for item in windows)
+    if action == "observe":
+        size, bounds = result.get("size"), result.get("bounds")
+        return (isinstance(size, list) and len(size) == 2 and
+                isinstance(bounds, list) and len(bounds) == 4 and
+                all(type(value) is int for value in size + bounds) and min(size + bounds[2:]) > 0 and
+                "focus" in result and (result["focus"] is None or type(result["focus"]) is int) and
+                isinstance(result.get("png"), str) and bool(result["png"]))
+    return True
+
+
 class ComputerUseTool(BaseAgenticTool):
     name = "computer_use_tool"
     description = (
@@ -157,6 +210,7 @@ class ComputerUseTool(BaseAgenticTool):
         self._lock = asyncio.Lock()
 
     def reset(self, _event=None):
+        self._generation = object()
         self._windows = {}
         self._target = None
         self._snapshot = None
@@ -213,8 +267,11 @@ class ComputerUseTool(BaseAgenticTool):
         return None
 
     async def execute(self, action, window=None, snapshot=None, **params):
+        generation = self._generation
         async with self._lock:
             try:
+                if generation is not self._generation:
+                    raise ValueError("The desktop task changed. List windows again.")
                 error = self.unavailable()
                 if error:
                     raise ValueError(error)
@@ -235,9 +292,26 @@ class ComputerUseTool(BaseAgenticTool):
             category = next(stored[1] for stored in pending if self._native_failures[stored] >= 2)
             raise NativeError(f"Desktop {action} paused after two consecutive {category} failures. "
                               "Ask the user to inspect the window or local log before retrying.", category)
+        generation = self._generation
+
+        def check_current():
+            if generation is not self._generation:
+                raise ValueError("The desktop task changed. List windows again.")
+            if abort is not None and abort.is_set():
+                raise asyncio.CancelledError
+            error = self.unavailable()
+            if error:
+                self.reset()
+                raise ValueError(error)
+
         try:
-            result = await native(request, abort)
+            result = await native(request, abort, check_current)
+            check_current()
+            if not _valid_response(action, result):
+                raise NativeError("Windows desktop helper returned an incomplete response.", "protocol")
         except NativeError as error:
+            if generation is not self._generation:
+                raise
             key = (action, error.category)
             previous = self._native_failures.get(key, 0)
             self._native_failures = {stored: count for stored, count in self._native_failures.items()

@@ -26,8 +26,6 @@ def write_bytes(path, value):
     path = Path(path)
     if phase == "workspace" and path.name == "capabilities.json":
         os._exit(87)
-    if phase == "output" and path.name == "result.txt":
-        os._exit(87)
     if phase == "checkpoint" and path.name == spec.get("new_id", spec["session_id"]) + ".json":
         os._exit(87)
 
@@ -41,6 +39,8 @@ def unlink(path, *args, **kwargs):
 
 def copy(path, source, expected):
     original_copy(path, source, expected)
+    if phase == "output" and Path(path).name == "result.txt":
+        os._exit(87)
     if phase == "workspace_output":
         os._exit(87)
 

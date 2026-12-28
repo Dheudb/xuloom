@@ -209,6 +209,89 @@ class ComputerUseTests(AdapterFixture):
             request = {"input_payload": {"action": "activate", "window": window}}
             self.assertEqual(failed.check_permissions(request)["behavior"], "ask")
 
+    async def test_stop_during_startup_does_not_dispatch_input(self):
+        abort = asyncio.Event()
+        process = self.native_process(b'{}\n')
+
+        async def spawn(*args, **kwargs):
+            abort.set()
+            return process
+
+        with patch("xuloom.computer_use.tool.asyncio.create_subprocess_exec", new=spawn):
+            with self.assertRaises(asyncio.CancelledError):
+                await native({"action": "click"}, abort)
+        process.stdin.write.assert_not_called()
+        process.stdin.close.assert_called_once()
+        process.wait.assert_awaited_once()
+
+    async def test_helper_exit_stall_is_bounded_even_after_reply(self):
+        process = self.native_process(b'{}\n', returncode=None)
+        killed = asyncio.Event()
+        process.kill.side_effect = killed.set
+        process.wait.side_effect = killed.wait
+        with patch("xuloom.computer_use.tool.asyncio.create_subprocess_exec", new=AsyncMock(return_value=process)), \
+                patch("xuloom.computer_use.tool.NATIVE_CLOSE_TIMEOUT", 0.02, create=True):
+            with self.assertRaises(NativeError) as caught:
+                await asyncio.wait_for(native({"action": "drag"}), timeout=1)
+        self.assertEqual(caught.exception.category, "timeout")
+        process.kill.assert_called_once()
+
+    async def test_disable_during_spawn_discards_pending_input(self):
+        process = self.native_process(b'{}\n')
+        tool = ComputerUseTool()
+        tool._windows = {"a": {"title": "fixture", "pid": 42}}
+        with patch("xuloom.computer_use.tool.enabled", return_value=True) as available:
+            async def spawn(*args, **kwargs):
+                available.return_value = False
+                return process
+            with patch("xuloom.computer_use.tool.asyncio.create_subprocess_exec", new=spawn):
+                result = await tool(action="activate", window="a")
+                self.assertTrue(result["is_error"])
+        process.stdin.write.assert_not_called()
+        process.stdin.close.assert_called_once()
+        self.assertIsNone(tool._target)
+
+    async def test_broken_initial_pipe_reaps_helper_and_reports_error(self):
+        for operation in ("write", "drain"):
+            with self.subTest(operation=operation):
+                process = self.native_process(b"", returncode=1)
+                getattr(process.stdin, operation).side_effect = BrokenPipeError()
+                with patch("xuloom.computer_use.tool.asyncio.create_subprocess_exec", new=AsyncMock(return_value=process)):
+                    with self.assertRaises(NativeError) as caught:
+                        await native({"action": "observe"})
+                self.assertEqual(caught.exception.category, "helper_exit")
+                process.stdin.close.assert_called_once()
+                process.wait.assert_awaited_once()
+
+    async def test_late_observation_after_reset_cannot_restore_snapshot(self):
+        tool = ComputerUseTool()
+        tool.context = {}
+        tool._windows = {"a": {"title": "fixture", "pid": 123}}
+
+        async def observe(*args):
+            tool.reset()
+            return {"bounds": [0, 0, 10, 10], "size": [10, 10], "focus": None, "png": "fixture"}
+
+        with patch("xuloom.computer_use.tool.enabled", return_value=True), patch(
+                "xuloom.computer_use.tool.native", new=observe):
+            result = await tool(action="observe", window="a")
+            self.assertTrue(result["is_error"])
+            self.assertIsNone(tool._target)
+            self.assertIsNone(tool._snapshot)
+
+    async def test_invalid_helper_payload_never_authorizes_input(self):
+        for payload in ({"size": []}, {"size": [1, 2], "bounds": [], "focus": None, "png": ""}):
+            tool = ComputerUseTool()
+            tool.context = {}
+            tool._windows = {"a": {"title": "fixture", "pid": 123}}
+            with patch("xuloom.computer_use.tool.enabled", return_value=True), patch(
+                    "xuloom.computer_use.tool.native", new=AsyncMock(return_value=payload)):
+                result = await tool(action="observe", window="a")
+                self.assertTrue(result["is_error"])
+                self.assertIsNone(tool._target)
+                self.assertIsNone(tool._snapshot)
+                self.assertEqual(tool._native_failures.get(("observe", "protocol")), 1)
+
     async def test_abort_asks_helper_to_release_input_before_teardown(self):
         from xuloom.computer_use.tool import native
         response = asyncio.Event()

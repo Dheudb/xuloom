@@ -42,8 +42,18 @@ def data_directory():
 
 def history_root(cwd=None):
     project = os.path.realpath(cwd or os.getcwd())
+    base = data_directory() / "history"
+    if os.name == "nt" and project.startswith("\\\\?\\"):
+        # IOPath is an I/O spelling, not a new workspace. Preserve existing
+        # histories created under the old key without merging two directories.
+        logical = logical_path(project)
+        legacy = base / hashlib.sha256(project.lower().encode()).hexdigest()[:16]
+        if (not logical.is_absolute() or any(part.endswith((" ", ".")) for part in logical.parts)
+                or IOPath(legacy).exists()):
+            return legacy
+        project = str(logical)
     identity = project.lower() if os.name == "nt" else project
-    return data_directory() / "history" / hashlib.sha256(identity.encode()).hexdigest()[:16]
+    return base / hashlib.sha256(identity.encode()).hexdigest()[:16]
 
 
 def atomic_json(path, payload, *, ensure_ascii=False):

@@ -29,11 +29,11 @@ async def main():
         parent_counts = {"bootstrap": 0, "app": 0, "cli": 0}
         def respond(handler, body):
             if handler.path.endswith("/messages/count_tokens") or body.get("stream") is not True: return model(handler, body)
-            if not any(tool.get("name") == "agent_tool" for tool in body.get("tools", [])): return model(handler, body)
+            if not any(tool.get("name") == "ManageAgent" for tool in body.get("tools", [])): return model(handler, body)
             parent_counts[phase] += 1
             values = {"action": "spawn", "subagent_type": "discoverer", "prompt": "Discover and activate task_list_tool, then list background tasks"} if phase == "bootstrap" else {
                 "action": "followup", "agent_id": worker_id, "prompt": "List background tasks again using the already activated tool"}
-            return model.reply(handler, body, name="agent_tool" if parent_counts[phase] == 1 else None,
+            return model.reply(handler, body, name="ManageAgent" if parent_counts[phase] == 1 else None,
                 values=values, text=phase.upper() + "_CATALOG_COMPLETE", identity="parent_" + phase + "_" + str(parent_counts[phase]))
         fixture.parent_handler = respond
         engine = fixture.engine()

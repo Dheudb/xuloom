@@ -130,6 +130,26 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get(f"/sessions/{sid}")).status_code, 404)
         self.assertEqual((await self.client.get("/nope")).status_code, 404)
 
+    async def test_invalid_controls_do_not_create_a_session_or_start_a_model(self):
+        for body in ({"session_id": []}, {"session_id": False}, {"permission": {}}, {"cwd": "no\0path"}):
+            with self.subTest(body=body):
+                response = await self.client.post("/sessions", json=body)
+                self.assertEqual(response.status_code, 400)
+        with self.subTest(created=len(self.server.sessions)):
+            self.assertEqual(len(self.server.sessions), 0)
+        sid = (await self.session())["session_id"]
+        self.model.script = [model_response(text="valid")] * 6
+        for body in (b'{"text":"run","stream":"false"}', b'{"text":"one","text":"two"}',
+                     b'{"text":"\\ud800"}', b'{"text":"run","stream":NaN}',
+                     b'{"text":"run","extra":' + b'[' * 1500 + b'0' + b']' * 1500 + b'}'):
+            with self.subTest(sample=body[:30]):
+                response = await self.client.post(f"/sessions/{sid}/messages", content=body)
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(len(self.model.requests), 0)
+        response = await self.client.post(f"/sessions/{sid}/messages", json={"text": "valid", "stream": False})
+        self.assertEqual(response.json()["text"], "valid")
+        self.assertEqual(len(self.model.requests), 1)
+
     async def test_saved_session_can_be_reopened_once(self):
         self.model.script = [model_response(text="first")]
         sid = (await self.session(cwd="project"))["session_id"]

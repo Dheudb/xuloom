@@ -2,6 +2,8 @@
 
 ## 从工具读取状态
 
+本地与远程委派在等待审批后复核会话、模式、父级限制和工作区权限配置。等待时收紧限制或来回切换权限，旧的允许答复不能继续授权，也不会新增会话许可。直接从询问切到完全访问仍能放行普通待审批请求，显式询问仍需手动回答。并行审批结束时只清除自己的等待状态，状态面板显示最近仍待答复的一项。
+
 引擎构造时通过 `_init_model_runtime`、`_init_managers`、`_init_tools` 建立资源，`_init_tool_context` 为所有已绑定工具安装同一份 `ToolContext`。在无插件的完整版测试引擎中，v0.3.0 构造后可见 86 个键。当前可见 88 个，其中 52 个由白名单投影，另有 36 个兼容槽。新增的可见键来自运行策略和首次同步前即可读取的权限快照。Core 没有定时任务入口，插件、MCP 与桌面宿主也会改变键集合。键数不能代表持有的状态副本数。
 
 - `messages` 等引用每次从引擎取值。会话加载、压缩、模型切换及失败回滚均可替换容器。跨越这些操作的工具要重新取值，先前取出的列表仍指向旧对象。
@@ -22,7 +24,8 @@
 |`loop_state`、`model_request_attempts`|轮次构建与采样，TurnLoop|请求预算、重试、进度判断、用量|轮次、采样、恢复策略|本次运行，重建|内部局部状态，每个代理独立|
 |`loop_transition_history`、`post_sampling_history`、`token_usage_history`、`session_token_usage`|初始化管理器，引擎|状态摘要、续跑、预算|轮次、用量记账、会话加载|会话，是|引用，按代理分开|
 |`user_inbox`、`applied_user_inputs`、`goal`、`scheduled_deliveries`|初始化管理器，引擎|轮次、调度、恢复|用户输入、应用确认、目标和调度器|会话，是|内部状态，经排队接口提交，事件循环消费|
-|`abort_event`、`user_input_event`、`active_run_task`、`active_stream`、`active_streaming_tool_entries`、`sync_tool_jobs`|引擎、采样和工具运行时|中断、等待、关闭|调度、回收、异常清理|引擎或本轮，重建|事件和任务表供等待，输入事件允许宿主接线。同步工作线程经 Future 回到所属循环|
+|`_tool_bindings`|注册自定义工具时由引擎登记|插件回滚与引擎关闭|注册、回滚、清理|本引擎，重建|跨引擎复用的实例独立绑定上下文，关闭失败保留绑定以便重试|
+|`abort_event`、`user_input_event`、`active_run_task`、`active_stream`、`active_streaming_tool_entries`、`sync_tool_jobs`|引擎、采样和工具运行时|中断、等待、关闭|调度、回收、异常清理|引擎或本轮，重建|事件和任务表供等待，输入事件允许宿主接线。同步工作线程经 Future 回到所属循环。模型流通过 `StreamWatch` 协调停止和关闭；Anthropic 由流的上下文管理器退出|
 |`permission_manager`、`permission_state`、`security_classifier`、`security_classifier_state`|初始化管理器，权限与分类器|审批、执行、恢复|审批接口、分类器和加载|会话，是，恢复仍受当前策略约束|管理器引用和隔离快照，委派按授权范围继承|
 |`execution_sandbox`、`sandbox_manager`、`permission_handler`、`hook_manager`|引擎配置、权限与钩子|工具准入、生命周期|宿主、审批、钩子装配|执行模式、沙箱状态与启动标志入档，回调重建|宿主安装回调，父子按委派策略装配|
 |`file_state_cache`、`file_state_cache_state`、`read_file_state`|文件缓存和工具上下文|读写前置检查、压缩|文件工具、恢复和消息同步|缓存存／复，已读索引按缓存重建|引用、快照、工具兼容索引。文件并发还需写前校验|

@@ -100,10 +100,13 @@ async def authorize_delegated(manager, request, automatic=None, aliases=None, *,
     if forced:
         request.summary += "\nPermission policy notes:\n- " + "\n- ".join(dict.fromkeys(forced))
         request.classifier_input["forced_prompt_reasons"] = forced
+    previous = manager._restriction_state()
     raw = manager.prompt_handler(request)
     if inspect.isawaitable(raw):
         raw = await raw
     raw = str(raw or "").strip().lower()
     if raw in {"allow", "y", "yes", "always", "a"}:
+        if not manager._still_authorized(previous, prompt=True):
+            return answer("deny", manager._changed_decision().reason)
         return answer("allow", "Approved for this delegated call", remember="allow" if raw in {"always", "a"} else None)
     return answer("deny", "Denied by the delegating user", remember="deny" if raw in {"never", "deny_always", "block_always"} else None)

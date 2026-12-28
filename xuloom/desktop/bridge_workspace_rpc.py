@@ -10,6 +10,7 @@ import uuid
 
 from xuloom.core.model_catalog import connections, model_selection, session_config
 from xuloom.core.session_journal import read_checkpoint
+from xuloom.core.session_lock import session_identity
 from xuloom.core.storage import artifact_directory, session_directory
 from xuloom.desktop.activity import restore_activity
 from xuloom.features.file_changes import legacy_changes, preview_file, preview_image_file
@@ -126,9 +127,7 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
         from xuloom.core.session import SessionManager
         from xuloom.core.session_lock import SessionBusyError, SessionLock
 
-        session_id = params.get("sessionId")
-        if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session_id):
-            raise ValueError("Invalid session ID")
+        session_id = session_identity(params.get("sessionId"))
         path = session_directory(bridge.cwd) / (session_id + ".json")
         raw = await asyncio.to_thread(read_checkpoint, path)
         owned = (
@@ -182,16 +181,14 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
                 raise ValueError("请填写目标")
             if bridge.busy():
                 await bridge.dispatch("stop", {})
-            bridge.require_idle()
-            engine = await bridge.ensure_engine(write=True)
+            engine = await bridge.prepare_turn()
             result = goals.update_objective(engine, params["objective"])
             bridge.emit({"type": "goal_changed", "goal": result})
             if params.get("resume"):
                 bridge.stop_requested = False
                 bridge.turn_task = asyncio.create_task(bridge.goal_turn(engine))
             return True, result
-        bridge.require_idle()
-        engine = await bridge.ensure_engine(write=True)
+        engine = await bridge.prepare_turn()
         if method == "goal.create":
             result = goals.create(
                 engine,
@@ -211,7 +208,9 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
             bridge.emit({"type": "goal_changed", "goal": result})
             return True, result
         if method == "goal.run":
-            if engine.goal and not engine.goal.get("continuous"):
+            if not engine.goal or not engine.goal.get("objective"):
+                raise ValueError("This session has no goal")
+            if not engine.goal.get("continuous"):
                 engine.goal.update(continuous=True)
                 goals.save(engine)
             bridge.stop_requested = False
@@ -241,7 +240,7 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
         if method == "schedule.deliver":
             if bridge.busy() or bridge.mcp_testing:
                 return True, {"status": "queued"}
-            engine = await bridge.ensure_engine(write=True)
+            engine = await bridge.prepare_turn(idle=False)
 
             async def execute(text, skills):
                 bridge.stop_requested = False
@@ -361,15 +360,24 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
     if method == "initialize":
         if bridge.attachment_upload is not None:
             raise ValueError("Finish the attachment upload before switching sessions")
-        bridge.approval_policy.set_mode(params.get("permissionMode", "ask"))
         sid = params.get("sessionId")
-        if sid and not re.fullmatch(r"[a-zA-Z0-9_-]+", sid):
-            raise ValueError("Invalid session ID")
+        if sid is not None:
+            session_identity(sid)
+        if bridge.engine is not None and sid != bridge.engine.session_id:
+            raise ValueError("Open another bridge to switch an active engine to a different session")
+        # Compute the view privately. A failed read must never change the live
+        # policy, even temporarily, or expose a half-switched session.
+        owner = bridge
+        generation = owner._stop_generation
+        bridge = copy.copy(owner)
+        bridge.approval_policy = copy.copy(owner.approval_policy)
+        bridge.approval_policy.set_mode(params.get("permissionMode", "ask"))
         bridge.resume_id = sid
         messages: list = []
         init_raw: Any = {"messages": []}
         if sid:
             init_raw = await asyncio.to_thread(read_checkpoint, session_directory(bridge.cwd) / (sid + ".json"))
+            owner.check_start(generation)
             messages = init_raw if isinstance(init_raw, list) else init_raw.get("messages", [])
         metadata = init_raw.get("metadata", {}) if isinstance(init_raw, dict) else {}
         cfg = _bridge_mod.load_config()
@@ -440,7 +448,7 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
             if controlled
             else None
         )
-        return True, {
+        snapshot = {
             "sideChat": {"parentSessionId": bridge.side_chat["parentSessionId"]} if bridge.side_chat else None,
             "sideContext": public_info(bridge.side_chat),
             "steering": True,
@@ -460,6 +468,14 @@ async def dispatch_workspace_rpc(bridge, method: str, params: dict):
             "workers": workers,
             "fileChanges": bridge.file_changes,
         }
+        owner.approval_policy.set_mode(bridge.approval_policy.mode)
+        owner.resume_id = sid
+        owner.side_chat = bridge.side_chat
+        owner.model_selection = bridge.model_selection
+        owner.file_changes = bridge.file_changes
+        owner.collaboration_mode = bridge.collaboration_mode
+        owner.execution_mode = bridge.execution_mode
+        return True, snapshot
 
     if method in {"files.documentInfo", "files.documentPage"}:
         from xuloom.features.document_preview import inspect

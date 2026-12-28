@@ -67,11 +67,13 @@ class EngineState:
     _owned_session_manager: Optional[SessionManager]
     _owns_observability: Any
     _pending_hook_context: Any
+    _protocol_start_lock: Any
     _retired_model_clients: Any
     _shared_managers: dict[str, Any]
     _stream_cleanup_active: Any
     _sync_tool_close_timeout: Any
     _thinking_config_explicit: bool
+    _tool_bindings: list[BaseAgenticTool]
     _tool_result_budget_chars: int
     abort_event: asyncio.Event
     activated_tools: set[str]
@@ -116,7 +118,7 @@ class EngineState:
     local_tokenizer_path: Any
     loop_transition_history: list[dict]
     lsp_manager: LSPManager
-    mcp_bridge: MCPBridge
+    mcp_bridge: MCPBridge | None
     memory_extractor: MemoryExtractor
     memory_file_manager: MemoryFileManager
     messages: list[dict]
@@ -368,6 +370,8 @@ class EngineState:
         async def _recover_empty_response(self, assistant_message, loop_state, turn_count, event_callback):
             ...
         async def _recover_max_tokens(self, streaming_tool_entries, loop_state, turn_count, sys_print_callback, event_callback):
+            ...
+        def _release_tool_bindings(self, start: int=...):
             ...
         def _remaining_output_budget(self, loop_state: LoopState) -> Optional[int]:
             ...

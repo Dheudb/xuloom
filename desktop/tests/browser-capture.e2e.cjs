@@ -29,10 +29,10 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       const chunk = (delta, finish_reason = null) => res.write("data: " + JSON.stringify({ id: "fixture", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] }) + "\n\n");
       let call;
-      if (!(body.tools || []).some(t => t.function.name === "browser_tool")) call = ["tool_search_tool", { query: "hidden browser screenshot", activate: ["browser_tool"] }];
+      if (!(body.tools || []).some(t => t.function.name === "Browser")) call = ["ToolSearch", { query: "hidden browser screenshot", activate: ["Browser"] }];
       else if (!tools.some(m => m.tool_call_id === "render")) {
         const common = { action: "render", width: 800, height: 600, wait_ms: user.content === "CAPTURE_CANCEL" ? 10000 : 0, full_page: false };
-        call = ["browser_tool", { ...common, ...(user.content === "CAPTURE_LOCAL" ? { file_path: path.join(project, "page.html") } : { url: endpoint + (user.content === "CAPTURE_MISSING" ? "/missing" : "/preview") }) }];
+        call = ["Browser", { ...common, ...(user.content === "CAPTURE_LOCAL" ? { file_path: path.join(project, "page.html") } : { url: endpoint + (user.content === "CAPTURE_MISSING" ? "/missing" : "/preview") }) }];
       } else {
         const text = JSON.stringify(after);
         const images = after.flatMap(m => Array.isArray(m.content) ? m.content.filter(c => c.type === "image_url") : []);
@@ -48,7 +48,7 @@ const server = http.createServer((req, res) => {
         captures.push({ task: user.content, images: images.length, text });
         chunk({ role: "assistant", content: "截图检查已完成。" }); chunk({}, "stop");
       }
-      if (call) { const [name, input] = call; chunk({ role: "assistant", tool_calls: [{ index: 0, id: name === "browser_tool" ? "render" : "discover", type: "function", function: { name, arguments: JSON.stringify(input) } }] }); chunk({}, "tool_calls"); }
+      if (call) { const [name, input] = call; chunk({ role: "assistant", tool_calls: [{ index: 0, id: name === "Browser" ? "render" : "discover", type: "function", function: { name, arguments: JSON.stringify(input) } }] }); chunk({}, "tool_calls"); }
       res.end("data: [DONE]\n\n");
     } catch (error) { errors.push(error.stack); res.end(); }
   });

@@ -182,6 +182,88 @@ class CompactionPolicyTests(unittest.IsolatedAsyncioTestCase):
             await ctx.compact(self.engine, lambda _: None, force=True)
         self.assertIn("VERIFIED_PRIOR_CONSTRAINT", json.dumps(model.call_args_list[0].args[0]))
 
+    async def test_summary_checkpoint_keeps_unfinished_answer_outside_model_input_on_restart(self):
+        from xuloom.core.messages import unfinished_answer
+        from xuloom.desktop.turns import conversation_history
+
+        self.setup_history()
+        task = create_user_message("Write a long answer")
+        prefix = "once🌏" * 4000
+        second = "next" * 2000
+        third = "third" * 4000
+        continuation = create_user_message("continue", is_meta=True, origin="system_continuation")
+        self.engine.messages = [task, create_assistant_message(prefix, stop_reason="max_tokens"), continuation,
+                                create_assistant_message([{"type": "text", "text": second}], stop_reason="stream_resume"),
+                                create_user_message("finish", is_meta=True, origin="system_continuation")]
+        self.engine._sync_message_context()
+        with patch.object(type(self.engine.compactor), "compact_history", AsyncMock(return_value="Progress summary")):
+            await ctx.compact(self.engine, lambda _: None, force=True)
+            for n in range(2):
+                self.assertTrue(self.engine.load_session(self.engine.session_id))
+                self.assertTrue(unfinished_answer(self.engine.messages) == [prefix, second] + ([third] if n else []))
+                projected = self.engine._get_messages_after_compact_boundary()
+                self.assertNotIn(prefix, str(projected))
+                self.assertNotIn(second, str(projected))
+                self.assertNotIn(third, str(projected))
+                if n == 0:
+                    self.engine._model_contract = {"context": {"window": 8192, "keepRecent": 512, "backend": "summary"}}
+                    self.engine.messages.extend([
+                        create_assistant_message(third, stop_reason="max_tokens"),
+                        create_user_message("continue", is_meta=True, origin="system_continuation")])
+                    self.engine._sync_message_context()
+                    await ctx.compact(self.engine, lambda _: None, force=True)
+        self.engine.messages.append(create_assistant_message("end", stop_reason="end_turn"))
+        self.assertFalse(unfinished_answer(self.engine.messages))
+        self.assertEqual([m["text"] for m in conversation_history(self.engine.messages)],
+                         ["Write a long answer", prefix + second + third + "end"])
+
+    async def test_single_long_answer_can_be_summarized_before_follow_up(self):
+        self.setup_history()
+        text = "start-" + "a标🌐" * 9000 + "-end"
+        for content in (text, [{"type": "text", "text": text}],
+                        [{"type": "thinking", "thinking": "private reasoning"},
+                         {"type": "redacted_thinking", "data": "redacted"},
+                         {"type": "text", "text": text}]):
+            self.engine.messages = [create_user_message("Task"), create_assistant_message(content),
+                                    create_user_message("Follow up on the answer")]
+            self.engine._compact_boundary_index = 0
+            original = copy.deepcopy(self.engine.messages)
+            chunks = []
+
+            async def summarize(messages, **kwargs):
+                self.assertLessEqual(self.engine.compactor.estimate_tokens(messages), 5120)
+                if chunks:
+                    self.assertIn("running summary", messages[0]["content"])
+                for message in messages:
+                    if message["role"] == "assistant":
+                        chunks.append(message["content"])
+                return "running summary"
+
+            with patch.object(self.engine.compactor, "compact_history", side_effect=summarize):
+                self.assertTrue(await ctx.compact(self.engine, lambda _: None))
+            self.assertGreater(len(chunks), 1)
+            self.assertEqual("".join(chunks), text)
+            from xuloom.core.messages import original_user_message
+            self.assertEqual(original_user_message(self.engine.messages), original[-1])
+            archive = json.loads(Path(self.engine.last_compaction["archive"]).read_text(encoding="utf8"))
+            self.assertEqual(archive["messages"], original)
+
+    async def test_failed_answer_fragment_and_oversized_tool_pair_keep_original(self):
+        self.setup_history()
+        messages = [create_assistant_message("long" * 20000)]
+        original = copy.deepcopy(messages)
+        with patch.object(self.engine.compactor, "compact_history", side_effect=["saved", OSError("interrupted")]):
+            with self.assertRaises(OSError):
+                await ctx.summarize(self.engine, messages, "", 5120)
+        self.assertEqual(messages, original)
+        pair = [create_assistant_message([{"type": "text", "text": "long" * 20000},
+                                          {"type": "tool_use", "id": "t", "name": "read", "input": {}}]),
+                create_user_message([{"type": "tool_result", "tool_use_id": "t", "content": "done"}])]
+        with patch.object(self.engine.compactor, "compact_history", AsyncMock()) as model:
+            with self.assertRaisesRegex(ctx.ContextLimitError, "indivisible"):
+                await ctx.summarize(self.engine, pair, "", 5120)
+            model.assert_not_awaited()
+
     async def test_indivisible_huge_user_input_is_rejected_without_discard_or_model_call(self):
         self.setup_history()
         self.engine.messages = [create_user_message("x"*70000)]

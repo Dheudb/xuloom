@@ -34,6 +34,98 @@ class AuthorityTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    async def test_explicit_switch_to_full_can_resolve_an_ordinary_pending_approval(self):
+        for remote in (False, True):
+            gate = PermissionManager(config_path=str(self.path))
+
+            async def upgrade(_):
+                gate.approval_policy.set_mode("full")
+                return "allow"
+
+            gate.set_prompt_handler(upgrade)
+            if remote:
+                self.assertEqual((await authorize_delegated(gate, self.request))["behavior"], "allow")
+            else:
+                self.assertEqual((await gate.authorize(Tool(), self.request.input_payload)).behavior, "allow")
+            self.assertFalse(gate.always_allow_tools)
+
+    async def test_policy_change_while_awaiting_answer_discards_local_and_delegated_grants(self):
+        for remote in (False, True):
+            for change in ("plan", "deny", "file", "ancestor", "revision"):
+                with self.subTest(remote=remote, change=change):
+                    self.path.unlink(missing_ok=True)
+                    self.mode = "normal"
+                    gate = PermissionManager(config_path=str(self.path), mode_getter=lambda: self.mode)
+                    parent = PermissionManager(config_path=str(self.path))
+                    gate.restriction_parent = parent
+
+                    async def prompt(request):
+                        if change == "plan":
+                            self.mode = "plan"
+                        elif change == "deny":
+                            gate.always_deny_tools.add(Tool.name)
+                        elif change == "ancestor":
+                            parent.always_deny_tools.add(Tool.name)
+                        elif change == "file":
+                            self.path.write_text(json.dumps({"alwaysDeny": [Tool.name]}), encoding="utf8")
+                        else:
+                            gate.approval_policy.set_mode("full")
+                            gate.approval_policy.set_mode("ask")
+                        return "always"
+
+                    gate.set_prompt_handler(prompt)
+                    if remote:
+                        decision = await authorize_delegated(gate, self.request)
+                        self.assertEqual(decision["behavior"], "deny")
+                        self.assertIsNone(decision["remember"])
+                    else:
+                        decision = await gate.authorize(Tool(), self.request.input_payload)
+                        self.assertEqual(decision.behavior, "deny")
+                    self.assertNotIn(Tool.name, gate.always_allow_tools)
+
+    async def test_async_tool_check_and_external_gate_cannot_overrule_late_denial(self):
+        for external in (True, False):
+            gate = PermissionManager(config_path=str(self.path), approval_policy=ApprovalPolicy("full"))
+            tool = Tool()
+
+            async def approve(*args):
+                gate.always_deny_tools.add(Tool.name)
+                return PermissionDecision("allow")
+
+            if external:
+                gate.delegated_authorizer = approve
+            else:
+                tool.check_permissions = approve
+            self.assertEqual((await gate.authorize(tool, {})).behavior, "deny")
+
+    async def test_overlapping_prompts_clear_only_their_own_pending_state(self):
+        self.manager.approval_policy.set_mode("ask")
+        entered = [asyncio.Event(), asyncio.Event()]
+        answers = [asyncio.Future(), asyncio.Future()]
+
+        async def prompt(request):
+            index = request.input_payload["index"]
+            entered[index].set()
+            return await answers[index]
+
+        self.manager.set_prompt_handler(prompt)
+        for first in (0, 1):
+            tasks = []
+            for index in (0, 1):
+                tasks.append(asyncio.create_task(self.manager.authorize(Tool(), {"index": index})))
+                await asyncio.wait_for(entered[index].wait(), timeout=1)
+            try:
+                answers[first].set_result("allow")
+                self.assertEqual((await tasks[first]).behavior, "allow")
+                pending = self.manager.pending_request or {}
+                self.assertEqual(pending.get("input_payload"), {"index": 1 - first})
+            finally:
+                tasks[1 - first].cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            self.assertIsNone(self.manager.pending_request)
+            entered = [asyncio.Event(), asyncio.Event()]
+            answers = [asyncio.Future(), asyncio.Future()]
+
     async def test_full_readonly_and_explicit_allow_must_still_pass_the_external_gate(self):
         for readonly, mode, config in ((False, "full", {}), (True, "ask", {}), (False, "ask", {"alwaysAllow": [Tool.name]})):
             self.path.write_text(json.dumps(config), encoding="utf-8")

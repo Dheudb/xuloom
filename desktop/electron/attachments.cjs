@@ -22,11 +22,19 @@ class Attachments {
   get(row, id) {
     if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) throw new Error("附件 ID 无效");
     const directory = this.directory(row), target = path.join(directory, id + ".json");
-    if (fs.lstatSync(target).isSymbolicLink()) throw new Error("附件记录无效");
+    const manifest = fs.lstatSync(target);
+    if (!manifest.isFile() || manifest.size > 256 * 1024) throw new Error("附件记录无效");
     const item = JSON.parse(fs.readFileSync(target, "utf8"));
-    if (item.id !== id || path.basename(item.file) !== item.file || !item.file.startsWith(id + ".")) throw new Error("附件记录无效");
+    if (item?.id !== id || typeof item.file !== "string" || path.basename(item.file) !== item.file ||
+        !item.file.startsWith(id + ".") || (item.state !== undefined && item.state !== "ready") ||
+        !["image", "file"].includes(item.kind) || typeof item.name !== "string") throw new Error("附件记录无效");
+    if (item.file.toLowerCase() === id + ".json") throw new Error("附件与记录重名，请从原文件重新添加");
     const file = path.join(directory, item.file);
-    if (fs.lstatSync(file).isSymbolicLink() || !fs.statSync(file).isFile()) throw new Error("附件已丢失");
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile()) throw new Error("附件已丢失");
+    if (stat.size !== item.size || stat.size > (item.kind === "image" ? MAX_IMAGE : MAX_FILE)) {
+      throw new Error("附件大小已改变，请重新添加");
+    }
     return { id, name: item.name, size: item.size, kind: item.kind, preview: item.preview || "", path: file };
   }
   list(row, ids = []) {
@@ -55,10 +63,13 @@ class Attachments {
         }
         const extension = path.extname(name).toLowerCase(), kind = IMAGE_TYPES[extension] ? "image" : "file";
         if (size > (kind === "image" ? MAX_IMAGE : MAX_FILE)) throw new Error(name + (kind === "image" ? " 超过图片上限 20 MB" : " 超过文件上限 64 MB"));
-        const file = id + (extension && /^[.a-z0-9_-]{1,20}$/.test(extension) ? extension : ".bin");
-        const destination = path.join(directory, file); created.push(destination);
+        // The transfer protocol reserves <id>.json and <id>.part for bookkeeping.
+        const suffix = /^\.[a-z0-9_-]{1,19}$/.test(extension) ? extension : ".bin";
+        const file = id + ([".json", ".part"].includes(suffix) ? ".data" : "") + suffix;
+        const destination = path.join(directory, file);
         if (bytes) await fs.promises.writeFile(destination, bytes, { flag: "wx" });
         else await fs.promises.copyFile(original, destination, fs.constants.COPYFILE_EXCL);
+        created.push(destination);
         // Enforce the size limit again in case a source file changed during copying.
         size = (await fs.promises.stat(destination)).size;
         if (size > (kind === "image" ? MAX_IMAGE : MAX_FILE)) throw new Error("附件在读取时变大，请重新添加");

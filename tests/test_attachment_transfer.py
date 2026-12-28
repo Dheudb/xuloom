@@ -38,6 +38,70 @@ class AttachmentTransferTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.bridge.close)
         self.client = Client(self.bridge)
 
+    async def test_corrupt_neighbor_does_not_hide_good_attachments(self):
+        import json
+        directory = attachment_directory(self.work, self.sid, create=True)
+        bad, good = str(uuid.uuid4()), str(uuid.uuid4())
+        (directory / (bad + ".json")).write_text("[" * 3000 + "]" * 3000)
+        payload = directory / (good + ".txt")
+        payload.write_bytes(b"hello")
+        manifest = directory / (good + ".json")
+        manifest.write_text(json.dumps({"id": good, "file": payload.name, "name": "good.txt",
+                                        "kind": "file", "size": 5}))
+        listing = await self.bridge.dispatch("attachments.list", {"ids": [bad, good]})
+        self.assertEqual([item["available"] for item in listing["items"]], [False, True])
+        payload.write_bytes(b"partial")
+        with self.assertRaises(ValueError):
+            prepare_attachments(self.work, self.sid, [good])
+
+    async def test_payload_extension_cannot_collide_with_manifest_or_upload(self):
+        for ext in (".json", ".JSON", ".part", ".PART"):
+            with self.subTest(ext=ext):
+                source = self.root / ("模型 配置" + str(int(ext.isupper())) + ext)
+                data = b'{"value":true}'
+                source.write_bytes(data)
+                uid = str(uuid.uuid4())
+                item, = await attachments.upload(self.client, [{"path": str(source)}], [uid])
+                self.assertEqual(item["name"], source.name)
+                self.assertEqual(Path(item["path"]).read_bytes(), data)
+                self.assertEqual(Path(item["path"]).suffix, ext.lower())
+                self.assertNotIn(Path(item["path"]).name, (uid + ".json", uid + ".part"))
+                _, saved = prepare_attachments(self.work, self.sid, [uid])
+                self.assertEqual(saved[0]["path"], item["path"])
+                dest = self.root / "download"
+                await attachments.download(self.client, uid, str(dest))
+                self.assertEqual(dest.read_bytes(), data)
+        listing = await self.bridge.dispatch("attachments.list", {})
+        self.assertEqual(len(listing["items"]), 4)
+
+    async def test_transferred_file_survives_branch_and_move_without_allowing_changed_bytes(self):
+        from xuloom.core.session_mutation import mutate
+        from xuloom.desktop.attachment_transfer import info, read
+
+        source = self.root / "report.json"
+        data = b'{"ok":true}'
+        source.write_bytes(data)
+        uid = str(uuid.uuid4())
+        original, = await attachments.upload(self.client, [{"path": str(source)}], [uid])
+        other = self.root / "other"
+        other.mkdir()
+        spec = {"project": str(self.work), "target": str(other), "session_id": self.sid,
+                "scope": "project", "title": "report", "created": 1}
+        branch = str(uuid.uuid4())
+        mutate({**spec, "action": "fork", "new_id": branch})
+        mutate({**spec, "action": "move"})
+        for sid in (branch, self.sid):
+            with self.subTest(sid=sid):
+                item = info(other, sid, uid)
+                self.assertEqual(item["sha256"], original["sha256"])
+                self.assertNotEqual(item["version"], original["version"])
+                with self.assertRaises(ValueError):
+                    read(other, sid, uid, original["version"], 0, len(data))
+                self.assertEqual(base64.b64decode(read(other, sid, uid, item["version"], 0, len(data))["data"]), data)
+                Path(item["path"]).write_bytes(b"x" * len(data))
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    info(other, sid, uid)
+
     async def test_file_clipboard_and_download_share_real_manifests_without_a_model(self):
         source = self.root / "source.pdf"; content = b"%PDF-" + b"test-data" * 100000; source.write_bytes(content)
         image = io.BytesIO(); Image.new("RGB", (32, 24), "red").save(image, "PNG")
@@ -133,6 +197,31 @@ class AttachmentTransferTests(unittest.IsolatedAsyncioTestCase):
             await attachments.download(self.client, identity, str(target), cancelled=cancelled)
         self.assertEqual(target.read_bytes(), b'original')
         self.assertFalse(list(self.root.glob('.xuloom-download-*')))
+
+    async def test_opening_upload_excludes_turn_until_the_writer_is_released(self):
+        from xuloom.desktop import attachment_transfer
+        original = attachment_transfer.begin
+        entered, release = threading.Event(), threading.Event()
+
+        def delayed(*args):
+            entered.set()
+            release.wait(5)
+            return original(*args)
+
+        with patch.object(attachment_transfer, "begin", delayed):
+            task = asyncio.create_task(self.bridge.dispatch("attachments.begin", {
+                "id": str(uuid.uuid4()), "name": "pending.txt", "size": 2}))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                with patch.object(self.bridge, "ensure_engine", side_effect=AssertionError("opened engine")):
+                    with self.assertRaises(ValueError):
+                        await self.bridge.dispatch("prompt", {"text": "too soon"})
+            finally:
+                release.set()
+                await task
+                await self.bridge.dispatch("stop", {})
+        with SessionManager(cwd=str(self.work)) as manager:
+            manager.acquire_writer(self.sid)
 
     async def test_cancelled_commit_settles_disk_thread_before_releasing_writer(self):
         source = self.root / 'a.txt'; source.write_bytes(b'complete before cancellation')

@@ -48,6 +48,15 @@ Python 依赖和 CLI 入口在 `setup.py`。`requirements.txt` 只引用当前�
 
 ## 验证命令
 
+快速检查停止、回执和流式显示可以运行以下命令。测试使用临时会话和本地替身。
+
+```powershell
+python -m unittest tests.test_bridge_resilience tests.test_steering_transitions tests.test_attachment_transfer tests.test_remote_worker_protocol tests.test_references
+node --test desktop/tests/transport-resilience.test.cjs desktop/tests/attachments.test.cjs
+```
+
+`test_steering_transitions` 在内存中枚举两个请求标识构成的小型状态空间。每个状态都检查追加、冲突、撤回、交付、停止、恢复、压缩，以及保存返回失败或抛出异常时的队列、事件和回执。这个模型只覆盖所列的操作和状态。跨进程、真实文件和桌面交互需要另跑对应测试。
+
 发布候选使用[版本与验证流程](release-process.md)：先提交候选，再运行 `python scripts/check_local.py --jobs 3`，生成与该提交和源码哈希对应的结果。性能可用 `python scripts/benchmark_base.py --samples 3` 测量；不要把本地模拟服务的结果当作真实模型任务成功率。
 
 ```powershell

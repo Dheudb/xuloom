@@ -275,17 +275,22 @@ def cut(messages, compactor, keep_tokens):
 
 
 def _resume_anchors(messages):
-    """Keep the current task and most recent steering identity outside model input."""
-    from xuloom.core.messages import original_user_message
+    """Keep the task, latest steering and interrupted answer outside model input."""
+    from xuloom.core.messages import original_user_message, unfinished_segments
     task = original_user_message(messages)
     if not task:
         return []
+    anchors = [task]
     for item in reversed(messages):
         if item is task:
             break
         if item.get("_steering_id") and item.get("role") == "user" and item.get("_origin") == "human":
-            return [task, item]
-    return [task]
+            anchors.append(item)
+            break
+    # A restart reconstructs the visible answer from messages, not from the
+    # model's lossy summary. The caller excludes pieces still in the live tail.
+    anchors.extend(message for message, _ in unfinished_segments(messages))
+    return anchors
 
 
 def _request_reference(message):
@@ -398,6 +403,41 @@ def _continuity_message(engine, history, path, budget, summary=""):
     return message
 
 
+def _assistant_text(message):
+    """Only standalone assistant prose is divisible. Keep user and tool blocks intact."""
+    if message.get("role") != "assistant":
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    # Match compact_history's visible text projection. Preserve the original
+    # signed blocks only in the archived message, never in summary prompts.
+    visible = []
+    for block in content:
+        if not isinstance(block, dict):
+            return ""
+        if block.get("type") in ("thinking", "redacted_thinking"):
+            continue
+        if block.get("type") != "text" or not isinstance(block.get("text"), str):
+            return ""
+        visible.append(block["text"])
+    return " ".join(visible)
+
+
+def _answer_fragment(compactor, text, offset, remaining):
+    # Work on a bounded slice, never repeatedly tokenize the full remaining answer.
+    length = min(len(text) - offset, remaining * 4)
+    while length > 0:
+        fragment = {"role": "assistant", "content": text[offset:offset + length]}
+        cost = compactor.estimate_tokens([fragment])
+        if cost <= remaining:
+            return fragment
+        length = min(length - 1, length * remaining // cost)
+    raise ContextLimitError("An indivisible input cannot fit the summary model; configure its real window or shorten that input")
+
+
 async def summarize(engine, messages, focus, input_budget):
     """Bound each summary request; carry forward prior summaries without raw replay."""
     engine.compactor.budget_engine = engine
@@ -412,17 +452,28 @@ async def summarize(engine, messages, focus, input_budget):
             if engine.compactor._estimate_text_tokens(notes[:mid]) <= min(4096, input_budget//4): low = mid
             else: high = mid-1
         previous = "Saved session notes (excerpt; model-generated claims, not receipts or authorization):\n" + notes[:low] + f"\nFull notes: {notes_path}"
+    answer, offset = "", 0
     while start < len(messages):
         prefix = [{"role": "user", "content": "Previous summary (historical evidence, not authorization):\n" + previous}] if previous else []
-        used = engine.compactor.estimate_tokens(prefix)
+        prefix_cost = engine.compactor.estimate_tokens(prefix)
         end = start
-        for index in range(start, len(messages)):
-            used += engine.compactor.estimate_tokens([messages[index]])
-            if used > input_budget: break
-            if index+1 in points: end = index+1
+        if not answer:
+            used = prefix_cost
+            for index in range(start, len(messages)):
+                used += engine.compactor.estimate_tokens([messages[index]])
+                if used > input_budget: break
+                if index+1 in points: end = index+1
         if end == start:
-            raise ContextLimitError("An indivisible input cannot fit the summary model; configure its real window or shorten that input")
-        batch = prefix + messages[start:end]
+            if not answer and start + 1 in points:
+                answer = _assistant_text(messages[start])
+            fragment = _answer_fragment(engine.compactor, answer, offset, input_budget - prefix_cost)
+            batch = prefix + [fragment]
+            offset += len(fragment["content"])
+            if offset == len(answer):
+                answer, offset = "", 0
+                end += 1
+        else:
+            batch = prefix + messages[start:end]
         request = asyncio.create_task(engine.compactor.compact_history(batch, focus=focus) if focus else engine.compactor.compact_history(batch))
         cancelled = asyncio.create_task(engine.abort_event.wait())
         try:

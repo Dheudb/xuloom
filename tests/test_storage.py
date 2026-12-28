@@ -9,6 +9,31 @@ from xuloom.core.storage import session_directory, history_root, atomic_text
 
 
 class StorageTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows extended filesystem paths")
+    def test_long_path_spelling_reuses_the_same_history_without_merging_old_stores(self):
+        import hashlib
+        from xuloom.core.storage import IOPath
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"XULOOM_DATA_DIR": home}):
+            project = Path(home) / "workspace"
+            project.mkdir()
+            extended = os.fspath(IOPath(project))
+            normal = history_root(project)
+            self.assertEqual(history_root(extended), normal)
+            self.assertEqual(history_root(IOPath(project)), normal)
+            with SessionManager(cwd=str(project)) as manager:
+                self.assertTrue(manager.save_session_state("existing", [], {"title": "saved"}))
+            with SessionManager(cwd=extended) as manager:
+                self.assertEqual(manager.load_session_state("existing")["metadata"]["title"], "saved")
+            # Older versions could already have two histories. Do not merge
+            # them or write over either when opening an existing legacy path.
+            old_id = hashlib.sha256(os.path.realpath(extended).lower().encode()).hexdigest()[:16]
+            legacy = normal.parent / old_id
+            legacy.mkdir()
+            (legacy / "index.json").write_text("{}")
+            self.assertEqual(history_root(extended), legacy)
+            self.assertEqual(history_root(project), normal)
+
+
     def test_deep_central_data_directory_preserves_sessions_memory_and_writer_lock(self):
         import shutil
         from xuloom.core.storage import IOPath

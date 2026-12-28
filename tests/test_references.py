@@ -43,6 +43,24 @@ class ReferenceTests(unittest.TestCase):
                 self.assertNotIn(';javascript:',output); self.assertNotIn((root.parent/'private').as_uri(),output)
                 self.assertEqual('\x1b]8;' in output,links)
 
+    def test_piped_terminal_keeps_each_reference_once_and_unbroken(self):
+        with tempfile.TemporaryDirectory() as root:
+            doc = Path(root).resolve() / "详细 说明.md"
+            doc.write_text("one\ntwo", encoding="utf8")
+            url = "https://example.org/" + "abc" * 42
+            for text, target in (
+                ("[source](" + url + ")", url), (url, url), ("`" + url + "`", url),
+                ("`详细 说明.md:2`", doc.as_uri() + "#L2"),
+            ):
+                with self.subTest(target=target, text=text[:10]):
+                    output = io.StringIO()
+                    renderer = MarkdownStream(Console(file=output, width=24, color_system=None), root, links=False)
+                    for part in (text[:5], text[5:]):
+                        renderer.append(part)
+                    renderer.finish()
+                    self.assertEqual(output.getvalue().count(target), 1, output.getvalue())
+                    self.assertNotIn("\x1b]8;", output.getvalue())
+
     def test_stream_keeps_split_links_fences_and_reference_definitions(self):
         stream=io.StringIO(); console=Console(file=stream,width=100,color_system=None)
         renderer=MarkdownStream(console,'.',links=False)
@@ -53,6 +71,27 @@ class ReferenceTests(unittest.TestCase):
         self.assertIn('https://example.org/a',stream.getvalue()); self.assertIn('https://example.org/later',stream.getvalue())
         self.assertIn('x += 2',stream.getvalue()); self.assertNotIn('```',stream.getvalue())
         self.assertEqual(stream.getvalue().count('Source'),1)
+
+    def test_code_brackets_do_not_stall_streaming_or_hide_previous_paragraphs(self):
+        for chunks in (["First.\n\n[Later][id]\n\n"], list("First.\r\n\r\n[Later][id]\r\n\r\n")):
+            with self.subTest(split=len(chunks)):
+                renderer = MarkdownStream(None, ".")
+                blocks = []
+                renderer.render = blocks.append
+                for chunk in chunks:
+                    renderer.append(chunk)
+                self.assertEqual([b.strip() for b in blocks], ["First."])
+                renderer.append("[id]: https://example.org\n")
+                renderer.finish()
+                self.assertIn("[Later][id]", blocks[-1])
+                self.assertIn("[id]: https://example.org", blocks[-1])
+                blocks.clear()
+                for chunk in ("~~~py\nvalues[0]\n\n", "values[1]\n~~", "~\n\n", "Next.\n\n"):
+                    renderer.append(chunk)
+                self.assertEqual(len(blocks), 2)
+                self.assertIn("values[0]", blocks[0])
+                self.assertIn("values[1]", blocks[0])
+                self.assertEqual(blocks[1].strip(), "Next.")
 
     def test_remote_paths_are_never_reinterpreted_as_local_files(self):
         stream=io.StringIO(); console=Console(file=stream,force_terminal=True,color_system='standard',legacy_windows=False,width=200)

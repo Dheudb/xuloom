@@ -111,6 +111,55 @@ class ServerOwnershipTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(self.session.response)
             self.engine.request_abort.assert_awaited_once()
 
+    async def test_cancelled_producer_wakes_waiting_http_consumer(self):
+        async def drive(session, text):
+            await session.events.put({"type": "text_delta", "text": "partial"})
+            await asyncio.sleep(0)
+            raise asyncio.CancelledError
+
+        for reader in (None, asyncio.StreamReader()):
+            with patch.object(self.server, '_drive', side_effect=drive), patch.object(
+                    self.server, '_send_json', new_callable=AsyncMock) as send:
+                await asyncio.wait_for(self.server._message(self.session, self.request('stop'), None, reader), 1)
+                result = send.await_args.args[2]["result"]
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["reason"], "cancelled")
+                self.assertFalse(self.session.running)
+
+    async def test_paused_http_consumer_bounds_queue_and_closes_stream_on_disconnect(self):
+        closed = asyncio.Event()
+        sent = []
+
+        async def stream(*args, **kwargs):
+            try:
+                for index in range(4096):
+                    sent.append(index)
+                    yield {"type": "text_delta", "text": str(index)}
+            finally:
+                closed.set()
+
+        self.engine.submit_message = stream
+        self.session.run = asyncio.create_task(self.server._drive(self.session, 'test'))
+        await asyncio.sleep(0)
+        try:
+            self.assertLess(len(sent), 512)
+        finally:
+            await asyncio.wait_for(self.server._abandon(self.session), timeout=2)
+        self.assertTrue(closed.is_set())
+        self.assertTrue(self.session.run.done())
+
+    async def test_cancel_during_approval_enqueue_clears_pending_futures(self):
+        self.session.events = asyncio.Queue(maxsize=1)
+        self.session.events.put_nowait({"type": "text_delta"})
+        task = asyncio.create_task(self.server._ask(self.session, 'approval', {}, default="deny"))
+        await asyncio.sleep(0)
+        self.assertTrue(self.session.pending)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertFalse(self.session.pending)
+        self.assertFalse(self.session.futures)
+
     async def test_close_cancels_pending_question_without_fabricated_answer(self):
         question = asyncio.create_task(self.server._ask(self.session, 'question', {}, default=None))
         await asyncio.wait_for(self.session.events.get(), 2)

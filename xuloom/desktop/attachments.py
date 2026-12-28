@@ -1,5 +1,7 @@
 """Resolve session-owned attachments into model input and local file references."""
 import base64
+import hashlib
+from functools import lru_cache
 import io
 import json
 import os
@@ -37,15 +39,39 @@ def attachment_item(cwd, session_id, identity, *, pending=False):
         return {"id": identity, "name": "未确认附件 " + identity[:8], "kind": "file", "size": 0, "path": "", "preview": "", "available": False, "state": "interrupted"}
 
 
+@lru_cache(maxsize=64)
+def _verified_digest(path, stamp):
+    """A new file identity after move/fork requires one bounded read, not one per range."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        if version(path, os.fstat(stream.fileno())) != stamp:
+            raise ValueError("Attachment changed before verification")
+        for chunk in iter(lambda: stream.read(262144), b""):
+            digest.update(chunk)
+        if version(path, os.fstat(stream.fileno())) != stamp:
+            raise ValueError("Attachment changed during verification")
+    return digest.hexdigest()
+
+
 def _attachment_item(cwd, session_id, identity, *, pending=False):
     directory = attachment_directory(cwd, session_id)
     manifest = directory / (identity + ".json")
     if manifest.is_symlink(): raise ValueError("Linked attachment metadata is not supported")
-    raw = json.loads(manifest.read_text(encoding="utf-8"))
+    with manifest.open("rb") as stream:
+        data = stream.read(256 * 1024 + 1)
+    if len(data) > 256 * 1024:
+        raise ValueError("Attachment metadata is too large")
+    try:
+        raw = json.loads(data.decode("utf-8"))
+    except RecursionError:
+        raise ValueError("Invalid attachment metadata") from None
     if not isinstance(raw, dict): raise ValueError("Invalid attachment metadata")
     name = raw.get("file", "")
-    if raw.get("id") != identity or not isinstance(name, str) or not re.fullmatch(re.escape(identity) + r"\.[a-z0-9_-]{1,19}", name):
+    if raw.get("id") != identity or not isinstance(name, str) or not re.fullmatch(
+            re.escape(identity) + r"\.(?:[a-z0-9_-]{1,19}|data\.(?:json|part))", name):
         raise ValueError("Invalid attachment metadata")
+    if name == manifest.name:
+        raise ValueError("Attachment conflicts with its manifest. Reattach the original file.")
     if raw.get("kind") not in {"image", "file"} or not isinstance(raw.get("name"), str) or len(raw["name"]) > 512:
         raise ValueError("Invalid attachment metadata")
     state = raw.get("state", "ready")
@@ -60,12 +86,19 @@ def _attachment_item(cwd, session_id, identity, *, pending=False):
     with file.open("rb") as stream: stat = os.fstat(stream.fileno())
     if stat.st_size > (20 if raw["kind"] == "image" else 64) * 1024 * 1024:
         raise ValueError("Attachment exceeds the supported size limit")
+    if "size" in raw and (type(raw["size"]) is not int or raw["size"] != stat.st_size):
+        raise ValueError("Attachment size changed after import")
     current = version(file.resolve(), stat)
-    if raw.get("version", current) != current: raise ValueError("Attachment changed after upload")
     preview = raw.get("preview", "")
     if not isinstance(preview, str) or len(preview) > 100_000 or preview and not re.fullmatch(r"data:image/(png|jpeg|webp|gif|bmp);base64,[A-Za-z0-9+/]+={0,2}", preview): raise ValueError("Invalid attachment preview")
     if "sha256" in raw and (not isinstance(raw["sha256"], str) or not re.fullmatch("[a-f0-9]{64}", raw["sha256"])):
         raise ValueError("Invalid attachment digest")
+    if raw.get("version", current) != current:
+        # Session moves and forks copy the bytes, but their path and inode change.
+        # Never accept a stale range token or an unverified replacement.
+        if (not raw.get("sha256") or raw.get("size") != stat.st_size
+                or _verified_digest(file.resolve(), current) != raw["sha256"]):
+            raise ValueError("Attachment changed after upload")
     return {"id": identity, "name": raw["name"], "size": stat.st_size, "kind": raw["kind"], "path": str(file),
         "preview": preview, "available": True, "state": "ready", "version": current, **({"sha256": raw["sha256"]} if raw.get("sha256") else {})}
 

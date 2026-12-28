@@ -1,14 +1,16 @@
-import os
+import asyncio
+from pathlib import Path
+from typing import Literal
 import json
 from pydantic import BaseModel, Field
 from xuloom.tools.base import BaseAgenticTool
 from xuloom.tools.result import ToolErrorText
 
 class LspToolInput(BaseModel):
-    action: str = Field(..., description="Action to perform: 'definition', 'references', or 'hover'")
+    action: Literal["definition", "references", "hover"] = Field(..., description="Action to perform: 'definition', 'references', or 'hover'")
     absolute_path: str = Field(..., description="Absolute path to the target file.")
-    line: int = Field(..., description="0-indexed line number where the cursor should sit.")
-    character: int = Field(..., description="0-indexed character offset from line start.")
+    line: int = Field(..., ge=0, strict=True, description="0-indexed line number where the cursor should sit.")
+    character: int = Field(..., ge=0, strict=True, description="0-indexed character offset from line start.")
 
 class LspTool(BaseAgenticTool):
     workspace_paths = {"absolute_path": False}
@@ -38,57 +40,34 @@ Note: LSP servers must be configured for the file type. If no server is availabl
         if not lsp_manager:
             return ToolErrorText("Error: Language Server Manager is currently offline or unconfigured. Use an available file search tool instead.", error_code="dependency_unavailable", execution_status="not_executed")
             
-        abs_path = os.path.abspath(absolute_path)
-        normalized_path = abs_path.replace('\\\\', '/')
-        uri = f"file://{normalized_path}"
-        
-        if not os.path.exists(abs_path):
-            return ToolErrorText(f"Error: Target file {abs_path} does not exist on disk.", error_code="file_not_found")
-            
-        server_info = await lsp_manager.get_or_create_server(abs_path)
-        if not server_info:
-            return ToolErrorText(f"Error: Cannot find a supported Language Server backend for file '{abs_path}'.", error_code="dependency_unavailable", execution_status="not_executed")
-            
-        lsp, lang_id = server_info
-            
+        path = Path(absolute_path).absolute()
+        if not path.is_file():
+            return ToolErrorText(f"Error: Target file {path} does not exist on disk.", error_code="file_not_found")
+        if action not in ("references", "definition", "hover") or min(line, character) < 0:
+            return ToolErrorText("Invalid LSP action or position.", error_code="invalid_arguments",
+                                 execution_status="not_executed")
+
         try:
-            # Tell the server daemon we "opened" the file so its AST is parsed fresh
-            text_content = ""
-            with open(abs_path, 'r', encoding='utf-8') as f:
-                text_content = f.read()
-                
-            lsp.send_notification("textDocument/didOpen", {
-                "textDocument": {
-                    "uri": uri,
-                    "languageId": "python", # Could be dynamically parsed from ext
-                    "version": 1,
-                    "text": text_content
-                }
-            })
-            
-            params = {
-                "textDocument": {"uri": uri},
-                "position": {"line": line, "character": character}
-            }
-            
-            if action == 'references':
-                params['context'] = {"includeDeclaration": True}
-                res = await lsp.send_request("textDocument/references", params, timeout=15.0)
-            elif action == 'definition':
-                res = await lsp.send_request("textDocument/definition", params, timeout=10.0)
-            elif action == 'hover':
-                res = await lsp.send_request("textDocument/hover", params, timeout=5.0)
-            else:
-                return ToolErrorText(f"Error: Unrecognized LSP action '{action}'", error_code="invalid_arguments", execution_status="not_executed")
-                
-            if not res:
-                return f"LSP daemon returned empty response (No references or definition found for line {line} char {character}). Is it a standard keyword?"
-                
-            # Stringify safely — aligned with Claude Code's maxResultSizeChars: 100_000
-            dump = json.dumps(res, indent=2)
+            server_info = await lsp_manager.get_or_create_server(str(path))
+            if not server_info:
+                return ToolErrorText(f"Error: No available language server for '{path}'.",
+                                     error_code="dependency_unavailable", execution_status="not_executed")
+            lsp, language = server_info
+            uri = path.as_uri()
+            text = await asyncio.to_thread(path.read_text, encoding="utf-8-sig")
+            lsp.sync_document(uri, language, text)
+            params = {"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}
+            if action == "references":
+                params["context"] = {"includeDeclaration": True}
+            timeout = {"references": 15, "definition": 10, "hover": 5}[action]
+            result = await lsp.send_request("textDocument/" + action, params, timeout=timeout)
+            if not result:
+                return f"No {action} result for line {line}, character {character}."
+            dump = json.dumps(result, indent=2, ensure_ascii=False)
             if len(dump) > 100000:
                 dump = dump[:100000] + "\n... [LSP result truncated due to size]"
             return dump
-            
-        except Exception as e:
-            return ToolErrorText(f"Error communicating via JSON-RPC LSP Bridge: {str(e)}")
+        except asyncio.TimeoutError:
+            return ToolErrorText("Language server request timed out.", error_code="timeout")
+        except Exception as error:
+            return ToolErrorText(f"Error communicating with the language server: {error}")

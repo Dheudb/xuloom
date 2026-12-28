@@ -1,3 +1,4 @@
+import copy
 from abc import ABC, abstractmethod
 from collections.abc import MutableMapping
 from dataclasses import replace
@@ -5,6 +6,15 @@ from xuloom.tools.result import ToolErrorText, ToolResult, legacy_envelope
 from typing import Type, Any, Dict
 import os
 from pydantic import BaseModel
+
+
+def copy_for_binding(tool):
+    """Separate context bindings without cloning shared clients and locks."""
+    clone = copy.copy(tool)
+    if clone is tool or (hasattr(tool, "__dict__") and getattr(clone, "__dict__", None) is tool.__dict__):
+        raise TypeError("A reused tool must support an independent copy. Register a tool class or a fresh instance instead.")
+    return clone
+
 
 class BaseAgenticTool(ABC):
     """

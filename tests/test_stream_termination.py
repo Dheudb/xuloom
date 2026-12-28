@@ -286,6 +286,146 @@ class TerminalReceipts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(interrupted.exception.partial_text, "retained")
         self.assertFalse(any(e["type"] == "tool_scheduled" for e in self.events))
 
+    async def test_nested_text_receipts_survive_disconnect_without_duplicate_deltas(self):
+        first = dict(type="output_text", text="开头🌏")
+        last = dict(type="output_text", text="结尾")
+        message = dict(type="message", role="assistant", id="m", content=[first, last])
+        delta = dict(type="response.output_text.delta", delta="开")
+        part = dict(type="response.content_part.done", part=first, item_id="m", output_index=1, content_index=0)
+        item = dict(type="response.output_item.done", item=message, output_index=1)
+        for events, expected in [
+            ([part], "开头🌏"), ([delta, part], "开头🌏"), ([item], "开头🌏结尾"),
+            ([delta, item], "开头🌏结尾"), ([delta, part, item, item], "开头🌏结尾"),
+        ]:
+            with self.subTest(events=events):
+                self.events.clear()
+                with self.assertRaises(StreamInterrupted) as stop:
+                    await self.responses(*events, ConnectionResetError("disconnected"))
+                self.assertEqual(stop.exception.partial_text, expected)
+                self.assertEqual("".join(e["text"] for e in self.events if e["type"] == "text_delta"), expected)
+                self.assertIsNone(self.engine.active_stream)
+
+    async def test_nested_refusal_or_contradiction_never_releases_a_tool(self):
+        call = dict(type="function_call", name="record_tool", call_id="f", arguments='{"value":"x"}')
+        refusal = dict(type="refusal", refusal="declined")
+        block = dict(type="output_text", text="declined")
+        message = dict(type="message", role="assistant", content=[block])
+        receipt = dict(type="response.completed", response=dict(status="completed", output=[message, call]))
+        for event in [
+            dict(type="response.content_part.done", part=refusal, output_index=0, content_index=0),
+            dict(type="response.output_item.done", item=dict(message, content=[refusal]), output_index=0),
+            dict(type="response.output_item.done", item=dict(message, content=[dict(block, text="changed")]), output_index=0),
+            dict(type="response.output_item.done", item=dict(message, role="user"), output_index=0),
+            dict(type="response.content_part.done", part=None, output_index=0, content_index=0),
+        ]:
+            self.events.clear()
+            with self.subTest(event=event):
+                with self.assertRaises(StreamInterrupted):
+                    await self.responses(event, receipt)
+                self.assertFalse(any(e["type"] == "tool_scheduled" for e in self.events))
+
+    async def test_invalid_final_usage_is_checked_before_scheduling_any_call(self):
+        call = dict(type="function_call", name="record_tool", call_id="f", arguments='{"value":"x"}')
+        msg = dict(type="message", role="assistant", content=[dict(type="output_text", text="part")])
+        for usage in (["bad"], {"output_tokens_details": 1}, {"input_tokens": "many"}):
+            self.events.clear()
+            with self.subTest(usage=usage):
+                with self.assertRaises(StreamInterrupted) as stop:
+                    await self.responses(dict(type="response.output_text.delta", delta="part"),
+                        dict(type="response.completed", response=dict(status="completed", output=[msg, call], usage=usage)))
+                self.assertEqual(stop.exception.partial_text, "part")
+                self.assertFalse(any(e["type"] == "tool_scheduled" for e in self.events))
+
+    async def test_invalid_incomplete_receipt_preserves_already_streamed_answer(self):
+        for field, value in [("incomplete_details", 1), ("usage", "invalid"),
+                             ("output", [dict(type="message", role="assistant", content=42)])]:
+            receipt = dict(status="incomplete", incomplete_details=dict(reason="max_output_tokens"))
+            receipt[field] = value
+            with self.subTest(field=field):
+                with self.assertRaises(StreamInterrupted) as stop:
+                    await self.responses(dict(type="response.output_text.delta", delta="retained"),
+                                         dict(type="response.incomplete", response=receipt))
+                self.assertEqual(stop.exception.partial_text, "retained")
+                self.assertFalse(any(e["type"] == "tool_scheduled" for e in self.events))
+
+    async def test_receipts_without_indexes_match_the_preceding_indexed_blocks(self):
+        blocks = [dict(type="output_text", text=text) for text in ("开头", "结尾")]
+        message = dict(type="message", role="assistant", content=blocks)
+        for events in [
+            [dict(type="response.output_text.delta", output_index=0, content_index=0, delta="开"),
+             dict(type="response.output_text.done", text="开头")],
+            [dict(type="response.content_part.done", output_index=0, content_index=i, part=block)
+             for i, block in enumerate(blocks)],
+        ]:
+            self.events.clear()
+            with self.subTest(events=events):
+                await self.responses(*events, dict(type="response.output_item.done", item=message),
+                    dict(type="response.completed", response=dict(status="completed", output=[message])))
+                self.assertEqual("".join(e["text"] for e in self.events if e["type"] == "text_delta"), "开头结尾")
+
+    async def test_non_string_event_tags_do_not_discard_partial_text(self):
+        for malformed in (["message"], {"kind": "message"}):
+            for row in [dict(type=malformed), dict(type="message", role="assistant", content=[dict(type=malformed)])]:
+                with self.subTest(row=row):
+                    with self.assertRaises(StreamInterrupted) as error:
+                        await self.responses(dict(type="response.output_text.delta", delta="part"),
+                            dict(type="response.completed", response=dict(status="completed", output=[row])))
+                    self.assertEqual(error.exception.partial_text, "part")
+
+    async def test_unencodable_text_never_enters_events_or_authorizes_tools(self):
+        invalid = "bad\ud800"
+        message = dict(type="message", role="assistant", content=[dict(type="output_text", text="part" + invalid)])
+        call = dict(type="function_call", name="record_tool", call_id="f", arguments='{"value":"x"}')
+        for item in [dict(type="response.output_text.delta", delta=invalid),
+                     dict(type="response.content_part.done", part=message["content"][0]),
+                     dict(type="response.completed", response=dict(status="completed", output=[message, call]))]:
+            self.events.clear()
+            with self.subTest(kind=item["type"]):
+                with self.assertRaises(StreamInterrupted) as error:
+                    await self.responses(dict(type="response.output_text.delta", delta="part"), item)
+                self.assertEqual(error.exception.partial_text, "part")
+                self.assertEqual("".join(e["text"] for e in self.events if e["type"] == "text_delta"), "part")
+                self.assertFalse(any(e["type"] == "tool_scheduled" for e in self.events))
+
+    async def test_consecutive_message_receipts_use_their_own_prefix_with_or_without_indexes(self):
+        for indexes in (False, True):
+            for ids in (False, True):
+                self.events.clear()
+                output, events = [], []
+                for number, value in enumerate(("前半", "后半", "后半")):
+                    item = dict(type="message", id=f"m{number}", role="assistant",
+                                content=[dict(type="output_text", text=value)])
+                    output.append(item)
+                    events.append(dict(type="response.output_text.delta", delta=value[:1],
+                                       **({"item_id": item["id"]} if ids else {})))
+                    done = dict(type="response.output_item.done", item=item,
+                                **({"output_index": number} if indexes else {}))
+                    events.extend([done, done])
+                with self.subTest(indexes=indexes, ids=ids):
+                    await self.responses(*events, dict(type="response.completed",
+                                                       response=dict(status="completed", output=output)))
+                    self.assertEqual("".join(e["text"] for e in self.events if e["type"] == "text_delta"), "前半后半后半")
+
+    async def test_repeated_unindexed_message_receipts_do_not_publish_twice(self):
+        message = dict(type="message", role="assistant", content=[dict(type="output_text", text="answer")])
+        done = dict(type="response.output_item.done", item=message)
+        await self.responses(done, done, dict(type="response.completed",
+                                             response=dict(status="completed", output=[message])))
+        self.assertEqual([e["text"] for e in self.events if e["type"] == "text_delta"], ["answer"])
+
+    async def test_message_receipt_cannot_reassign_an_existing_item_or_index(self):
+        block = dict(type="output_text", text="part")
+        call = dict(type="function_call", name="record_tool", call_id="f", arguments="{}")
+        for i, identity in ((1, "m0"), (0, "m1")):
+            message = dict(type="message", role="assistant", id=identity, content=[block])
+            with self.subTest(index=i, identity=identity):
+                with self.assertRaises(StreamInterrupted):
+                    await self.responses(
+                        dict(type="response.output_text.delta", output_index=0, item_id="m0", delta="part"),
+                        dict(type="response.output_item.done", output_index=i, item=message),
+                        dict(type="response.completed", response=dict(status="completed", output=[message, call])))
+                self.assertFalse(any(e["type"] == "tool_scheduled" for e in self.events))
+
     async def test_unconfirmed_native_call_is_not_executable(self):
         call = dict(type="function_call", name="record_tool", call_id="f", arguments="{}")
         done = {"type": "response.output_item.done", "item": call}
@@ -293,6 +433,96 @@ class TerminalReceipts(unittest.IsolatedAsyncioTestCase):
             with self.subTest(changed=changed), self.assertRaises(StreamInterrupted):
                 await self.responses(done, {"type": "response.completed", "response": {"status": "completed", "output": [changed]}})
         self.assertFalse(any(e["type"] == "tool_scheduled" for e in self.events))
+
+    async def test_abort_during_open_owns_the_returned_stream(self):
+        from xuloom.core.model_stream import AbortRequestedError
+        for native in (False, True):
+            closed = AsyncMock()
+            async def create(**kwargs):
+                self.engine.abort_event.set()
+                return NS(close=closed)
+
+            provider = self.engine.client.responses if native else self.engine.client.chat.completions
+            with self.subTest(native=native), patch.object(provider, "create", create):
+                self.engine.abort_event.clear()
+                args = dict(system_prompt="", api_messages=[], tools_schema=[], turn_count=1,
+                            model_name="fixture", max_tokens=128, event_callback=self.events.append)
+                with self.assertRaises(AbortRequestedError):
+                    await (receive(self.engine, **args) if native else self.engine._receive_model_response(**args))
+                self.assertIsNone(self.engine.active_stream)
+                closed.assert_awaited_once()
+
+    async def test_user_stop_cannot_stall_or_double_close_a_chat_stream(self):
+        ready, release = asyncio.Event(), asyncio.Event()
+        closes = []
+
+        class Stream:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                ready.set()
+                await release.wait()
+                raise StopAsyncIteration
+
+            async def close(self):
+                closes.append(True)
+                await release.wait()
+
+        with patch.object(self.engine.client.chat.completions, "create", AsyncMock(return_value=Stream())), \
+                patch("xuloom.protocols.stream_watch.stream_limits", return_value=(4, 4, .05)):
+            run = asyncio.create_task(self.engine.run("respond", sys_print_callback=lambda _: None))
+            stopping = []
+            try:
+                await asyncio.wait_for(ready.wait(), 4)
+                stopping = [asyncio.create_task(self.engine.request_abort()) for _ in range(3)]
+                _, pending = await asyncio.wait([run, *stopping], timeout=2)
+                self.assertFalse(pending)
+                self.assertEqual(closes, [True])
+                self.assertFalse(self.engine.has_active_turn())
+                self.assertEqual(run.result().reason, "cancelled")
+            finally:
+                release.set()
+                await asyncio.gather(run, *stopping, return_exceptions=True)
+
+    async def test_provider_cancelling_its_close_does_not_discard_a_completed_message(self):
+        class Stream:
+            async def __aiter__(self):
+                output = [dict(type="message", role="assistant", content=[dict(type="output_text", text="done")])]
+                yield dict(type="response.completed", response=dict(status="completed", output=output))
+
+            async def close(self):
+                raise asyncio.CancelledError("provider already closed")
+
+        with patch.object(self.engine.client.responses, "create", AsyncMock(return_value=Stream())):
+            result, _, _ = await receive(self.engine, system_prompt="", api_messages=[], tools_schema=[],
+                                         turn_count=1, model_name="fixture", max_tokens=128)
+            self.assertEqual(result.content[0].text, "done")
+
+    async def test_consumer_cancellation_during_cleanup_still_reaches_the_owner(self):
+        entered, settled = asyncio.Event(), asyncio.Event()
+
+        class Stream:
+            async def __aiter__(self):
+                output = [dict(type="message", role="assistant", content=[dict(type="output_text", text="done")])]
+                yield dict(type="response.completed", response=dict(status="completed", output=output))
+
+            async def close(self):
+                entered.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    settled.set()
+
+        with patch.object(self.engine.client.responses, "create", AsyncMock(return_value=Stream())):
+            run = asyncio.create_task(receive(self.engine, system_prompt="", api_messages=[], tools_schema=[],
+                                              turn_count=1, model_name="fixture", max_tokens=128))
+            await asyncio.wait_for(entered.wait(), 3)
+            run.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await run
+            self.assertTrue(settled.is_set())
+            self.assertIsNone(self.engine.active_stream)
 
     async def test_stalled_close_cannot_hold_completed_chat_or_responses_hostage(self):
         for native in (False, True):

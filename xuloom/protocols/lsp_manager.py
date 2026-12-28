@@ -1,89 +1,111 @@
+"""Session-scoped language servers and bounded, passive diagnostics."""
+import asyncio
 import os
-from typing import Dict, Optional
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from xuloom.protocols.lsp_client import LSPBridge
 
+
 class LSPManager:
-    """
-    Manages multiple Language Server sub-processes simultaneously.
-    Routes requests to appropriate servers based on file extension.
-    Passive Diagnostics receiver. Provides continuous telemetry back to the LLM agent.
-    """
-    def __init__(self):
-        self.servers: Dict[str, LSPBridge] = {}
-        # absolute_path -> list of diagnostic errors/warnings
-        self.diagnostics_registry: Dict[str, list] = {}
-        self._new_diagnostics_flag = False
-        
-        # Native mapping logic for "Full Stack" ecosystem scaling
+    def __init__(self, cwd=None):
+        self.cwd = cwd
+        self.servers: dict[str, LSPBridge] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._starting: set[asyncio.Task] = set()
+        self._closed = False
+        self.diagnostics_registry: dict[str, list] = {}
         self.language_map = {
             ".py": ("pyright-langserver", ["--stdio"], "python"),
             ".ts": ("typescript-language-server", ["--stdio"], "typescript"),
-            ".tsx": ("typescript-language-server", ["--stdio"], "typescript"),
+            ".tsx": ("typescript-language-server", ["--stdio"], "typescriptreact"),
             ".js": ("typescript-language-server", ["--stdio"], "javascript"),
-            ".jsx": ("typescript-language-server", ["--stdio"], "javascript")
+            ".jsx": ("typescript-language-server", ["--stdio"], "javascriptreact"),
         }
-        
+
     def _diagnostic_callback(self, uri: str, diagnostics: list):
-        """Asynchronous snare tracking 'textDocument/publishDiagnostics'"""
-        if uri and str(uri).startswith("file://"):
-            # Strip standard URL mapping to Windows-compatible Local Path
-            raw_path = uri.replace("file:///", "").replace("file://", "")
-            if os.name == 'nt' and ":" in raw_path[:3]:
-                # Windows disk drive correction
-                raw_path = raw_path
-            
-            # Unescaped URI
-            import urllib.parse
-            file_path = os.path.abspath(urllib.parse.unquote(raw_path))
-            
-            self.diagnostics_registry[file_path] = diagnostics
-            self._new_diagnostics_flag = True
-        
-    async def get_or_create_server(self, file_path: str) -> Optional[tuple[LSPBridge, str]]:
-        """Returns (LSPBridge_Instance, language_id) or None if unsupported file extension."""
-        ext = os.path.splitext(file_path)[1].lower()
-        if ext not in self.language_map:
+        if not isinstance(uri, str) or not isinstance(diagnostics, list):
+            return
+        try:
+            location = urlsplit(uri)
+            if location.scheme != "file" or location.netloc not in {"", "localhost"}:
+                return
+            path = os.path.abspath(url2pathname(location.path))
+        except (ValueError, OSError):
+            return
+        self.diagnostics_registry.pop(path, None)
+        rows = []
+        for diagnostic in diagnostics:
+            if not isinstance(diagnostic, dict) or diagnostic.get("severity", 1) not in (1, 2):
+                continue
+            text = diagnostic.get("message")
+            span = diagnostic.get("range")
+            start = span.get("start") if isinstance(span, dict) else None
+            line = start.get("line", 0) if isinstance(start, dict) else 0
+            if not isinstance(text, str) or type(line) is not int or line < 0:
+                continue
+            level = "ERROR" if diagnostic.get("severity", 1) == 1 else "WARNING"
+            rows.append(f"  [{level}] Line {line+1}: " + " ".join(text[:1000].splitlines()))
+            if len(rows) == 5:
+                break
+        if rows:
+            if len(self.diagnostics_registry) >= 32:
+                self.diagnostics_registry.pop(next(iter(self.diagnostics_registry)))
+            self.diagnostics_registry[path] = rows
+
+    async def get_or_create_server(self, file_path: str) -> tuple[LSPBridge, str] | None:
+        spec = self.language_map.get(Path(file_path).suffix.lower())
+        if spec is None or self._closed:
             return None
-            
-        cmd, args, lang_id = self.language_map[ext]
-        
-        if cmd not in self.servers:
-            bridge = LSPBridge(cmd, args)
-            bridge.set_diagnostic_callback(self._diagnostic_callback)
-            success = await bridge.start()
-            if success:
-                self.servers[cmd] = bridge
-            else:
+        command, args, language = spec
+        async with self._locks.setdefault(command, asyncio.Lock()):
+            if self._closed:
                 return None
-                
-        return self.servers[cmd], lang_id
-        
+            bridge = self.servers.get(command)
+            if bridge and bridge.alive:
+                return bridge, language
+            if bridge:
+                await bridge.stop()
+                if self._closed:
+                    return None
+            bridge = LSPBridge(command, args, cwd=self.cwd or Path(file_path).absolute().parent)
+            bridge.set_diagnostic_callback(self._diagnostic_callback)
+            self.servers[command] = bridge
+            startup = asyncio.create_task(bridge.start())
+            self._starting.add(startup)
+            ready = False
+            try:
+                ready = await startup and not self._closed
+                return (bridge, language) if ready else None
+            finally:
+                self._starting.discard(startup)
+                if not ready:
+                    await bridge.stop()
+                    self.servers.pop(command, None)
+
+    async def close(self):
+        self._closed = True
+        for startup in tuple(self._starting):
+            startup.cancel()
+        # Wait for any in-flight startup before releasing the session owner.
+        for lock in self._locks.values():
+            async with lock:
+                pass
+        results = await asyncio.gather(*(server.stop() for server in self.servers.values()), return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        self.servers.clear()
+        self.diagnostics_registry.clear()
+
     def consume_diagnostics(self) -> str:
-        """Pops aggregated compiler errors formatting a prompt-ready warning snippet for LLM loop injection."""
-        if not self._new_diagnostics_flag:
+        """Publish each changed file once. Empty notifications clear stale diagnostics."""
+        if not self.diagnostics_registry:
             return ""
-            
-        lines = []
-        for path, diags in self.diagnostics_registry.items():
-            if not diags: continue
-            
-            # Severity 1 = Error, Severity 2 = Warning
-            important_diags = [d for d in diags if d.get('severity', 1) in [1, 2]]
-            if not important_diags: continue
-                
-            lines.append(f"File: {path}")
-            # Max 5 diagnostics per file to prevent blowing out Claude's API token limit
-            for d in important_diags[:5]: 
-                sev_type = "ERROR" if d.get('severity', 1) == 1 else "WARNING"
-                msg = d.get('message', '').replace('\\n', ' ')
-                # 0-indexed mapped to 1-indexed for human-like reading
-                line = d.get('range', {}).get('start', {}).get('line', 0) + 1
-                lines.append(f"  [{sev_type}] Line {line}: {msg}")
-                
-        self._new_diagnostics_flag = False
-        
-        if not lines:
-            return ""
-            
-        return "LSP Diagnostics Monitor Alert. The last changes caused new underlying issues:\\n" + "\\n".join(lines)
+        lines = ["Language server diagnostics:"]
+        for path, rows in self.diagnostics_registry.items():
+            lines.extend((f"File: {path}", *rows))
+        self.diagnostics_registry.clear()
+        report = "\n".join(lines)
+        return report[:16000] + "\n[Additional diagnostics omitted]" if len(report) > 16000 else report

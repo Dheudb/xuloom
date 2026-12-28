@@ -100,10 +100,28 @@ async def save_intent(engine, tool_id, *, read_only, digest):
 async def read_checkpoint(engine, row=None, raw_result=None):
     """Coalesce ready reads, retaining a strong owner until their flush settles."""
     group = getattr(engine, "_read_checkpoints", None)
-    if group is None:
+    if group is None or group[1].done():
         queue: list[tuple[asyncio.Future, dict | None, object]] = []
         task = asyncio.create_task(_flush_reads(engine, queue))
         group = engine._read_checkpoints = (queue, task)
+
+        def finish(flush):
+            # A task cancelled before its first tick never enters a try/finally.
+            # Only detach this batch, never a newer one queued during the write.
+            if engine._read_checkpoints is group:
+                engine._read_checkpoints = None
+            error = None if flush.cancelled() else flush.exception()
+            for future, entry, _ in queue:
+                if future.done():
+                    continue
+                if flush.cancelled():
+                    future.cancel()
+                elif error is not None:
+                    future.set_exception(ToolPersistenceError(str(error), entry and entry["tool_result"]))
+                else:
+                    future.set_result(None)
+
+        task.add_done_callback(finish)
     queue, task = group
     waiter = asyncio.get_running_loop().create_future()
     queue.append((waiter, row, raw_result))
@@ -116,6 +134,10 @@ async def read_checkpoint(engine, row=None, raw_result=None):
 
 async def _flush_reads(engine, queue):
     from xuloom.core.tool_execution import _ReceiptStage, _stage_result
+    if not queue:
+        # Eager task factories may run inline before the first caller has
+        # attached its waiter and published ownership of this batch.
+        await asyncio.sleep(0)
     engine._read_checkpoints = None
     async with _lock(engine):
         active = [item for item in queue if not item[0].cancelled()]
@@ -131,15 +153,8 @@ async def _flush_reads(engine, queue):
                     engine.in_progress_tools.pop(row["tool_use_id"])
                 engine._sync_message_context()
             await checkpoint(engine, "Could not persist the read-only tool checkpoint.")
-        except Exception as error:
-            try:
-                if stage is not None:
-                    stage.rollback(engine)
-            finally:
-                for waiter, row, _ in active:
-                    if not waiter.done():
-                        waiter.set_exception(ToolPersistenceError(str(error), row and row["tool_result"]))
-        else:
-            for waiter, _, _ in active:
-                if not waiter.done():
-                    waiter.set_result(None)
+        except BaseException:
+            if stage is not None:
+                stage.rollback(engine)
+                engine._sync_message_context()
+            raise

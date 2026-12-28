@@ -131,6 +131,7 @@ class QueryEngine(
             raise ValueError("Invalid shared runtime managers")
         config = (config or EngineConfig()).replace(**options)
         # Plugins load first: they may register the model adapter named by the config.
+        self._tool_bindings: list[BaseAgenticTool] = []
         self.plugins = self._load_plugins(config)
         try:
             config = config.resolved()
@@ -141,6 +142,8 @@ class QueryEngine(
             self.agent_depth: int = config.agent_depth
             self.agent_role: str = config.agent_role
             self._init_managers(config, permission_handler)
+            self._protocol_start_lock = asyncio.Lock()
+            self.mcp_bridge: MCPBridge | None = None
             self._init_tools(config)
             self._init_tool_context(permission_handler)
             self._init_observability(config)
@@ -149,6 +152,7 @@ class QueryEngine(
             self._apply_plugins()
         except BaseException:
             # A failed construction leaves no plugin adapters or open clients behind.
+            self._release_tool_bindings()
             for plugin in reversed(self.plugins):
                 plugin.rollback_adapters()
             self._discard_model_clients()
@@ -174,6 +178,7 @@ class QueryEngine(
             if not plugin.ok:
                 continue
             tools, hooks, roots, exporters = [], [], [], []
+            binding_start = len(self._tool_bindings)
             try:
                 for tool, latent in plugin.api.tools:
                     if tool.name in self.config.disabled_tools:
@@ -190,6 +195,7 @@ class QueryEngine(
                             registry.plugin_roots[kind].append(directory)
                             roots.append((registry.plugin_roots[kind], directory))
             except Exception as error:
+                self._release_tool_bindings(binding_start)
                 for name in tools:
                     self.available_tools.pop(name, None)
                     self.latent_tools.pop(name, None)
@@ -748,29 +754,45 @@ class QueryEngine(
         return True
             
     async def start_protocols(self, sys_print=print):
-        self._assert_open()
-        if self.execution_sandbox.enabled:
-            sys_print("System workspace isolation: external MCP and LSP processes are disabled")
-            return
-        # 1. Start LSP Daemon Support
-        self.lsp_manager = LSPManager()
-        self.tool_context["lsp_manager"] = self.lsp_manager
-        lsp_t = LspTool()
-        lsp_t.context = self.tool_context
-        self.latent_tools["lsp_tool"] = lsp_t
-        sys_print("[dim green]↳ LSP Manager Established (Passive Telemetry & AST active)[/dim green]")
-        
-        # 2. Start MCP Background Connections
-        self.mcp_bridge = MCPBridge(str(configuration_file(self.session_cwd, "mcp_servers.json")))
-        remote_tools = await self.mcp_bridge.load_and_connect()
-        for issue in self.mcp_bridge.configuration_issues:
-            sys_print("MCP configuration: " + issue["path"] + ": " + issue["error"])
-        for name, status in self.mcp_bridge.statuses.items():
-            if status.get("status") == "error":
-                sys_print("MCP " + name + ": " + status["error"])
-        if remote_tools:
-            self.register_mcp_tools(remote_tools)
-            sys_print(f"[dim green]↳ Protocol Matrix Online: Discovered {len(remote_tools)} MCP tools; load details with tool_search_tool.[/dim green]")
+        async with self._protocol_start_lock:
+            self._assert_open()
+            if self.execution_sandbox.enabled:
+                sys_print("System workspace isolation: external MCP and LSP processes are disabled")
+                return
+            if self.mcp_bridge is not None:
+                return
+            if not hasattr(self, "lsp_manager"):
+                self.lsp_manager = LSPManager(self.session_cwd)
+            self.tool_context["lsp_manager"] = self.lsp_manager
+            if "lsp_tool" not in self.available_tools and "lsp_tool" not in self.latent_tools:
+                lsp = LspTool()
+                lsp.context = self.tool_context
+                self.latent_tools["lsp_tool"] = lsp
+                sys_print("[dim green]↳ LSP Manager ready[/dim green]")
+
+            # Publish the owner before discovery so shutdown can interrupt a stalled handshake.
+            bridge = MCPBridge(str(configuration_file(self.session_cwd, "mcp_servers.json")))
+            self.mcp_bridge = bridge
+            try:
+                remote_tools = await bridge.load_and_connect()
+                self._assert_open()
+                if self.mcp_bridge is not bridge or self.execution_sandbox.enabled:
+                    await bridge.cleanup()
+                    return
+                for issue in bridge.configuration_issues:
+                    sys_print("MCP configuration: " + issue["path"] + ": " + issue["error"])
+                for name, status in bridge.statuses.items():
+                    if status.get("status") == "error":
+                        sys_print("MCP " + name + ": " + status["error"])
+                if remote_tools:
+                    self.register_mcp_tools(remote_tools)
+            except BaseException:
+                await bridge.cleanup()
+                if self.mcp_bridge is bridge:
+                    self.mcp_bridge = None
+                raise
+            if remote_tools:
+                sys_print(f"[dim green]↳ Discovered {len(remote_tools)} MCP tools. Load details with tool_search_tool.[/dim green]")
 
     def _assert_open(self):
         if getattr(self, "_close_task", None) is not None:
@@ -818,8 +840,12 @@ class QueryEngine(
         cleanup.extend(client.close() for client in self._retired_model_clients if not client.is_closed)
         if self.agent_depth == 0:
             cleanup.append(self.browser_manager.close())
-            cleanup.extend(server.stop() for server in getattr(getattr(self, "lsp_manager", None), "servers", {}).values())
-            if getattr(self, "mcp_bridge", None):
+            lsp = getattr(self, "lsp_manager", None)
+            if isinstance(lsp, LSPManager):
+                cleanup.append(lsp.close())
+            elif lsp is not None:
+                cleanup.extend(server.stop() for server in lsp.servers.values())
+            if self.mcp_bridge is not None:
                 cleanup.append(self.mcp_bridge.cleanup())
         failures.extend(await asyncio.gather(*cleanup, return_exceptions=True))
         from xuloom.models.registry import unbind_client
@@ -832,6 +858,7 @@ class QueryEngine(
         # a parent's manager, but must never release its leases.
         if self._owned_session_manager is not None:
             self._owned_session_manager.release_writer()
+        self._release_tool_bindings()
 
     async def __aenter__(self):
         self._assert_open()
@@ -891,10 +918,29 @@ class QueryEngine(
             result = RunResult('Resume the stopped task or withdraw its queued instructions before starting another task.', 'input_required')
             yield {'type':'final','text':result.text,'result':result.to_dict()}
             return
-        queue: asyncio.Queue = asyncio.Queue()
+        # Preserve event boundaries and apply backpressure to slow consumers.
+        queue: asyncio.Queue = asyncio.Queue(maxsize=128)
+        ready, space = asyncio.Event(), asyncio.Event()
+        sending = asyncio.Lock()
+        closed = False
 
         async def emit(payload: dict):
-            await queue.put(payload)
+            # A concurrent tool callback must not overtake an earlier blocked delta.
+            async with sending:
+                if queue.full() and not closed and not self.abort_event.is_set():
+                    space.clear()
+                    waiting = {asyncio.create_task(space.wait()), asyncio.create_task(self.abort_event.wait())}
+                    try:
+                        await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        for pending in waiting:
+                            if not pending.done():
+                                pending.cancel()
+                        await asyncio.gather(*waiting, return_exceptions=True)
+                # After stop/close, cleanup must not wait on an absent reader.
+                if not closed and not queue.full():
+                    queue.put_nowait(payload)
+                    ready.set()
 
         if resume:
             from xuloom.core.messages import original_user_message
@@ -909,20 +955,24 @@ class QueryEngine(
             attachments=attachments, display_text=display_text, selected_skills=selected_skills,
             resume=resume, review_scope=review_scope, takeover=takeover))
         self.active_run_task = task
+        task.add_done_callback(lambda _: ready.set())
 
         try:
             while True:
-                if task.done() and queue.empty():
+                if not queue.empty():
+                    space.set()
+                    yield queue.get_nowait()
+                elif task.done():
                     break
-                try:
-                    payload = await asyncio.wait_for(queue.get(), timeout=0.05)
-                    yield payload
-                except asyncio.TimeoutError:
-                    continue
+                else:
+                    ready.clear()
+                    await ready.wait()
 
             result = await task
             yield {"type": "final", "text": result.text, "result": result.to_dict()}
         finally:
+            closed = True
+            space.set()
             # A consumer may close an old final stream after a newer turn starts.
             # Only the stream that still owns the engine may clear its live state.
             owns_turn = self.active_run_task is task

@@ -95,6 +95,8 @@ class PermissionManager:
         self.consecutive_denials: Dict[str, int] = {}
         self.denial_escalation_threshold = 3
         self.pending_request: Optional[Dict[str, Any]] = None
+        self._pending_requests: dict[int, dict] = {}
+        self._state_epoch = object()
         # Live restrictive ancestry, never an inherited approval memory.
         self.restriction_parent = None
         # Optional cross-process authority. Every locally permissible call must
@@ -133,8 +135,52 @@ class PermissionManager:
             str(key): int(value)
             for key, value in dict(payload.get("consecutive_denials", {}) or {}).items()
         }
+        self._state_epoch = object()
+        self._pending_requests.clear()
         pending_request = payload.get("pending_request")
         self.pending_request = copy.deepcopy(pending_request) if isinstance(pending_request, dict) else None
+
+    def _restriction_state(self):
+        """Snapshot live restrictions across an approval wait, including ancestors."""
+        chain = []
+        seen = set()
+        manager = self
+        while manager is not None:
+            if not isinstance(manager, PermissionManager) or id(manager) in seen:
+                return None
+            seen.add(id(manager))
+            try:
+                config = manager._load_config()
+            except PermissionConfigError:
+                return None
+            policy = manager.approval_policy
+            mode = manager.mode_getter() if callable(manager.mode_getter) else "normal"
+            session = manager.session_id_getter() if callable(manager.session_id_getter) else None
+            restrictions = (manager, manager._state_epoch, session, mode, manager.config_path, config,
+                            frozenset(manager.always_ask_tools), frozenset(manager.always_deny_tools),
+                            manager.delegated_authorizer, id(policy))
+            chain.append((restrictions, policy.mode, policy.revision))
+            manager = manager.restriction_parent
+        return chain
+
+    def _still_authorized(self, previous, *, prompt=False):
+        current = self._restriction_state()
+        if previous is None or current is None or len(previous) != len(current):
+            return False
+        for (before, mode, revision), (after, new_mode, new_revision) in zip(previous, current):
+            if before != after:
+                return False
+            # The desktop resolves ordinary prompts when the user selects Full.
+            # Switching back, or any additional transition, invalidates the reply.
+            if (mode, revision) != (new_mode, new_revision) and not (
+                    prompt and mode == "ask" and new_mode == "full" and new_revision == revision + 1):
+                return False
+        return True
+
+    @staticmethod
+    def _changed_decision():
+        return PermissionDecision("deny", "Permission settings changed during approval. Review the new settings and retry.",
+                                  source="permission_changed")
 
     async def authorize(
         self,
@@ -241,11 +287,17 @@ class PermissionManager:
                 delegated_automatic = next((decision for decision in (rule_decision, tool_check_decision, plan_decision)
                     if decision and decision.behavior == "allow"), automatic)
             try:
+                previous = self._restriction_state()
+                had_grant = tool_name in self.always_allow_tools
                 decision = self.delegated_authorizer(request, delegated_automatic, copy.deepcopy(getattr(tool, "permission_aliases", {})))
                 if inspect.isawaitable(decision):
                     decision = await decision
                 if not isinstance(decision, PermissionDecision) or decision.behavior not in {"allow", "deny"}:
                     raise ValueError("Delegating authority did not return a final decision")
+                if decision.behavior == "allow" and not self._still_authorized(previous):
+                    if not had_grant:
+                        self.always_allow_tools.discard(tool_name)
+                    return self._changed_decision()
             except Exception:
                 decision = PermissionDecision("deny", "Delegating authority is unavailable; no operation was authorized.", source="delegation_unavailable")
             return self._finalize_permission_decision(tool_name, decision, request)
@@ -264,17 +316,18 @@ class PermissionManager:
             request.summary += "\nPermission policy notes:\n- " + "\n- ".join(forced_prompt_reasons)
             request.classifier_input["forced_prompt_reasons"] = forced_prompt_reasons
 
-        await self._set_pending_request(request)
+        previous = self._restriction_state()
         try:
+            await self._set_pending_request(request)
             raw_decision = self.prompt_handler(request)
             if inspect.isawaitable(raw_decision):
                 raw_decision = await raw_decision
-        except BaseException:
-            raise
-        else:
-            await self._clear_pending_request()
+        finally:
+            await self._clear_pending_request(request)
 
         normalized = str(raw_decision or "").strip().lower()
+        if normalized in {"allow", "y", "yes", "always", "a"} and not self._still_authorized(previous, prompt=True):
+            return self._changed_decision()
         if normalized in {"allow", "y", "yes"} or (side_write and normalized in {"always", "a"}):
             return self._finalize_permission_decision(tool_name, PermissionDecision(
                 "allow",
@@ -282,8 +335,18 @@ class PermissionManager:
                 source="prompt",
             ), request)
         if normalized in {"always", "a"}:
+            previous = self._restriction_state()
+            had_grant = tool_name in self.always_allow_tools
             self.always_allow_tools.add(tool_name)
-            await self._notify_state_change()
+            try:
+                await self._notify_state_change()
+                if not self._still_authorized(previous) or tool_name not in self.always_allow_tools:
+                    self.always_allow_tools.discard(tool_name)
+                    return self._changed_decision()
+            except BaseException:
+                if not had_grant:
+                    self.always_allow_tools.discard(tool_name)
+                raise
             return self._finalize_permission_decision(tool_name, PermissionDecision(
                 "allow",
                 "Approved and remembered for this session.",
@@ -641,7 +704,11 @@ class PermissionManager:
 
         raw_decision = checker(request.classifier_input)
         if inspect.isawaitable(raw_decision):
+            previous = self._restriction_state()
+            grants = self.always_allow_tools.copy()
             raw_decision = await raw_decision
+            if not self._still_authorized(previous) or not grants.issubset(self.always_allow_tools):
+                return self._changed_decision()
 
         if raw_decision is None:
             return None
@@ -737,12 +804,14 @@ class PermissionManager:
             "classifier_input": copy.deepcopy(request.classifier_input),
             "denial_count": request.denial_count,
         }
+        self._pending_requests[id(request)] = self.pending_request
         await self._notify_state_change()
 
-    async def _clear_pending_request(self):
-        if self.pending_request is None:
+    async def _clear_pending_request(self, request):
+        removed = self._pending_requests.pop(id(request), None)
+        if removed is None or removed is not self.pending_request:
             return
-        self.pending_request = None
+        self.pending_request = next(reversed(self._pending_requests.values()), None)
         await self._notify_state_change()
 
     async def _notify_state_change(self):

@@ -2,6 +2,7 @@
 import asyncio
 import json
 import threading
+import unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -245,6 +246,69 @@ class RuntimeCheckpointTests(AdapterFixture):
                 self.assertFalse(engine.in_progress_tools)
                 self.assertFalse(engine.recent_tool_activity)
                 self.assertFalse(engine.artifact_tracker.references)
+
+    async def test_cancelled_read_flush_releases_every_waiter_and_rolls_back(self):
+        invoked = []
+
+        @tool(read_only=True)
+        async def lookup(index: int):
+            """Return the index."""
+            invoked.append(index)
+            return str(index)
+
+        async with self.engine(extra_tools=(lookup,)) as engine:
+            engine.messages.append(create_user_message("query"))
+            calls = [{"id": str(i), "name": "lookup", "input": {"index": i}} for i in range(3)]
+            for replies, expected in [([asyncio.CancelledError()], []),
+                                      ([True, asyncio.CancelledError()], [0, 1, 2])]:
+                invoked.clear()
+                with patch.object(engine, "_persist_checkpoint", side_effect=replies):
+                    tasks = [asyncio.create_task(engine._execute_tool_wrapper(call, quiet)) for call in calls]
+                    _, stuck = await asyncio.wait(tasks, timeout=1)
+                    for task in stuck:
+                        task.cancel()
+                    results = await asyncio.gather(*tasks, return_exceptions=True)
+                self.assertFalse(stuck, "Shared checkpoint cancellation left a read waiter blocked")
+                self.assertTrue(all(isinstance(value, asyncio.CancelledError) for value in results), results)
+                self.assertEqual(invoked, expected)
+                self.assertFalse(engine.in_progress_tools)
+                self.assertFalse(engine.recent_tool_activity)
+                self.assertFalse(engine.artifact_tracker.references)
+            results = await engine._execute_tool_batches(calls, quiet)
+            self.assertEqual([result["content"] for result in results], ["0", "1", "2"])
+
+    @unittest.skipUnless(hasattr(asyncio, "eager_task_factory"), "Python 3.12 eager task factory")
+    async def test_eager_host_cannot_skip_the_first_read_checkpoint(self):
+        from xuloom.core import tool_publication
+
+        async with self.engine() as engine:
+            loop = asyncio.get_running_loop()
+            original = loop.get_task_factory()
+            with patch.object(engine, "_persist_checkpoint", return_value=False) as save:
+                try:
+                    loop.set_task_factory(asyncio.eager_task_factory)
+                    with self.assertRaises(PersistenceError):
+                        await tool_publication.read_checkpoint(engine)
+                finally:
+                    loop.set_task_factory(original)
+                save.assert_awaited_once()
+            self.assertIsNone(engine._read_checkpoints)
+
+    async def test_read_flush_cancelled_before_first_tick_allows_new_batch(self):
+        from xuloom.core import tool_publication
+
+        async with self.engine() as engine:
+            waiting = asyncio.create_task(tool_publication.read_checkpoint(engine))
+            await asyncio.sleep(0)
+            engine._read_checkpoints[1].cancel()
+            _, stuck = await asyncio.wait({waiting}, timeout=1)
+            if stuck:
+                waiting.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await waiting
+            self.assertFalse(stuck)
+            self.assertIsNone(engine._read_checkpoints)
+            await asyncio.wait_for(tool_publication.read_checkpoint(engine), timeout=1)
 
     async def test_cancelled_receipt_waiter_does_not_cancel_its_sibling(self):
         @tool(read_only=True)

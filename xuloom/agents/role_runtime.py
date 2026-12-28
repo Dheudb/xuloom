@@ -1,6 +1,7 @@
 """Apply one frozen native role to an engine, locally or on its execution host."""
-import copy
 import json
+
+from xuloom.tools.base import copy_for_binding
 
 ALL_AGENT_DISALLOWED_TOOLS = frozenset({"agent_tool", "spawn_agent", "ask_user_question_tool", "send_message_tool",
     "team_create_tool", "team_delete_tool", "enter_plan_mode", "exit_plan_mode"})
@@ -8,7 +9,7 @@ ALL_AGENT_DISALLOWED_TOOLS = frozenset({"agent_tool", "spawn_agent", "ask_user_q
 
 def filter_tools(tools, allowed_tools, disallowed_tools=()):
     blocked = ALL_AGENT_DISALLOWED_TOOLS | set(disallowed_tools or ())
-    return {name: copy.copy(tool) for name, tool in tools.items() if name not in blocked
+    return {name: copy_for_binding(tool) for name, tool in tools.items() if name not in blocked
         and (allowed_tools is None or "*" in allowed_tools or name in allowed_tools)}
 
 
@@ -49,7 +50,7 @@ def configure_role(engine, definition, *, allowed_tools, parent_tools=None, late
             not definition.get("read_only") or getattr(tool, "is_read_only", False))
     engine.available_tools = filter_tools({name: tool for name, tool in active.items() if eligible(tool)}, allowed_tools, blocked)
     if team_tool is not None and eligible(team_tool) and "send_message_tool" not in blocked and (allowed_tools is None or "*" in allowed_tools or "send_message_tool" in allowed_tools):
-        engine.available_tools["send_message_tool"] = copy.copy(team_tool)
+        engine.available_tools["send_message_tool"] = copy_for_binding(team_tool)
     engine.latent_tools = filter_tools({name: tool for name, tool in latent.items()
         if name not in engine.available_tools and eligible(tool)}, allowed_tools, blocked)
     engine.activated_tools = {name for name in activated if name in engine.available_tools or name not in previous_catalog}

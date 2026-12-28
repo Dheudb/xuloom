@@ -1,7 +1,7 @@
 """The plugin operation slot must be claimed after asynchronous preparation."""
 import asyncio
 import unittest
-from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -10,9 +10,22 @@ from xuloom.media.plugin import _control_rpc
 
 
 class PluginOperationOwnershipTests(unittest.IsolatedAsyncioTestCase):
+    async def test_malformed_controls_are_rejected_before_opening_files(self):
+        from xuloom.maintenance.plugin import handler
+
+        context = SimpleNamespace(require_idle=lambda: None, session_id="session")
+        for action, field in (("backup", "output"), ("inspect", "archive"), ("diagnose", "output")):
+            for params in ({}, {field: []}, {field: ""}):
+                with self.subTest(action=action, params=params), self.assertRaises(ValueError):
+                    await handler(action)(params, context)
+        for params in ({"action": []}, {"action": "cancel"}, {"action": "status", "jobId": {}}):
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                await _control_rpc(params, context)
+
     async def test_two_prepared_controls_cannot_replace_the_current_operation(self):
-        bridge = DesktopBridge.__new__(DesktopBridge)
-        bridge.cwd = Path('.')
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        bridge = DesktopBridge(lambda _: None, folder.name)
         bridge.resume_id = 'session'
         bridge.turn_task = None
         bridge.attachment_upload = None
